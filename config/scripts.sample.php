@@ -139,9 +139,9 @@ return [
         'he' => ['type' => 'tts', 'text' => 'מנוי {plan}. סטטוס {status}. מ-{start} עד {end}. כתובת משלוח: {address}. חידוש אוטומטי: {auto_renew}. אין כרטיס רשום למנוי זה.'],
     ],
     'subscription_purpose' => [
-        'en' => ['type' => 'tts', 'text' => 'This subscription is for: {purpose}. Your options are still on the phone now. Press 1 to hear that again. Press 2 to change the delivery address. Press 3 to change auto renew. Press 4 for renewal prices. Press 5 to go back to the main menu. Press 0 to speak with our office.'],
-        'yi' => ['type' => 'tts', 'text' => 'דער אבאנעמענט איז פאר: {purpose}. אייערע אפציעס זענען נאך אויפן טעלעפאן. דריקט 1 עסכאמאל צו הערן. דריקט 2 צו טוישן די דעליווערי אדרעס. דריקט 3 צו טוישן אויטא ריניו. דריקט 4 פאר ריניו פרייזן. דריקט 5 צוריק צום הויפט מעני. דריקט 0 צו רעדן מיט אונזער אפיס.'],
-        'he' => ['type' => 'tts', 'text' => 'המנוי מיועד ל: {purpose}. האפשרויות עדיין זמינות. לחץ 1 לשמוע זאת שוב. לחץ 2 לשינוי כתובת משלוח. לחץ 3 לשינוי חידוש אוטומטי. לחץ 4 למחירי חידוש. לחץ 5 לחזרה לתפריט הראשי. לחץ 0 לדבר עם המשרד שלנו.'],
+        'en' => ['type' => 'tts', 'text' => 'This subscription is for: {purpose}.'],
+        'yi' => ['type' => 'tts', 'text' => 'דער אבאנעמענט איז פאר: {purpose}.'],
+        'he' => ['type' => 'tts', 'text' => 'המנוי מיועד ל: {purpose}.'],
     ],
     'renew_now_prompt' => [
         'en' => ['type' => 'tts', 'text' => 'This subscription has ended and will not renew by itself. Would you like to renew it right away? Press 1 to renew now, or press 2 to hear your other options.'],
