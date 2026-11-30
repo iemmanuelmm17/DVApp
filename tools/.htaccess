@@ -1,0 +1,2 @@
+# Never serve CLI tools over HTTP.
+Require all denied

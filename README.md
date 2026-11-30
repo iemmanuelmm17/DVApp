@@ -121,8 +121,13 @@ d:/www/dvapp/
 ## Setup on Windows
 
 1. Install PHP 8.5 (XAMPP or standalone) with the **cURL** extension enabled.
-2. Point Apache DocumentRoot at `d:/www/dvapp/public` (not the project root).
-   The root `.htaccess` denies everything if you point at the root by mistake.
+2. Point Apache at the app. Two options:
+   - **DocumentRoot = `d:/www`** (like your other apps): open
+     `http://<IP>/dvapp/public/` — note the `/public/` in the URL.
+     `http://<IP>/dvapp/` alone has no index file and returns 403.
+   - **DocumentRoot = `d:/www/dvapp/public`**: open `http://<IP>/`.
+   Either way, `config/`, `src/`, `storage/`, `docs/`, `tools/` are blocked
+   by `.htaccess` files and can never be served over HTTP.
 3. Make `storage/logs` and `storage/state` writable by the web-server user.
 4. Edit `config/config.php`:
    - `deevoch_api.api_key` — paste the key Dee Voch sends you.
@@ -149,6 +154,12 @@ Open `http://127.0.0.1:8000/` and log in. Use **Call simulator** to step
 through the IVR (same `OrigCallID`/`TermCallID` across steps keeps state),
 **API tester** to call Dee Voch endpoints directly, and **Logs** to read
 `storage/logs/*.log`. CLI tester:
+
+> **Getting 403 Forbidden on the public IP?** You are probably opening
+> `http://<IP>/dvapp/` (project root, no index file). Open
+> `http://<IP>/dvapp/public/` instead. If that still 403s, check that
+> Apache `AllowOverride` is `All` for `d:/www` (so `.htaccess` is read)
+> and restart Apache after pulling the fix.
 
 ```bat
 php tools/test-api.php lookup 7185550199

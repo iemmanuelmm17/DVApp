@@ -1,4 +1,5 @@
 # DVApp public folder — only index.php, responder.php, router.php and assets
 # are web-accessible. Config, src/ and storage/ live outside this folder.
 Options -Indexes
+DirectoryIndex index.php
 php_flag display_errors Off

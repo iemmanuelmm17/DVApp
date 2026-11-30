@@ -1,10 +1,9 @@
 # DVApp — project root guard.
-# If Apache's DocumentRoot points at the project root (d:/www/dvapp) instead of
-# d:/www/dvapp/public, block everything except public/.
-# Recommended setup: point DocumentRoot at public/ and this file is unused.
+# Works when Apache DocumentRoot is d:/www (DVApp at /dvapp/public/)
+# AND when DocumentRoot is d:/www/dvapp/public (this file is then unused).
+# Allows ONLY the public/ subtree; denies config/, src/, storage/, etc.
+# Requires mod_rewrite (enabled by default in XAMPP).
 
-Require all denied
-
-<FilesMatch "^\.">
-    Require all denied
-</FilesMatch>
+RewriteEngine On
+RewriteCond %{REQUEST_URI} !/public/
+RewriteRule ^ - [F,L]

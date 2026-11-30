@@ -1,0 +1,2 @@
+# Never serve config (API key, users.txt) over HTTP.
+Require all denied

@@ -1,0 +1,2 @@
+# Never serve logs or call state over HTTP.
+Require all denied
