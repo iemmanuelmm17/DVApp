@@ -212,12 +212,27 @@ d:/www/dvapp/
      `<Play>` WAV URLs; leave empty for relative `<Gather action>` URLs).
    - `flow.transfer_number` — office number for `<Forward>`.
    - `audio.wav_base_url` — base URL for WAV files (if you use WAV prompts).
-6. Edit `config/users.txt` (copy from `users.txt.example`):
+6. Create `config/users.txt` (copy from `users.txt.example`) — one login per
+   line, `username:password`:
    ```
    admin:your-password
    ```
-   Default in this repo: `admin:admin123` — **change it before going live.**
-7. Edit prompts in the web UI (Admin → Scripts), or in `config/scripts.php`.
+   It is git-ignored, so it never leaves your server.
+7. Edit prompts in the web UI (Admin → Scripts), or in `config/scripts.php`.",1)
+
+t = t.replace(### Updating an existing install
+
+`git pull` never touches your settings or prompts: `config/config.php`,
+`config/scripts.php`, `config/users.txt` and `public/audio/*.wav` are
+git-ignored. Settings/prompts missing from your files are filled in from
+`config.sample.php` / `scripts.sample.php`, so new options from an update work
+without a manual merge. To see what changed in the reference config:
+
+```bat
+git diff HEAD~1 -- config/config.sample.php
+```
+
+### Test without a phone
 
 ### Test without a phone
 
