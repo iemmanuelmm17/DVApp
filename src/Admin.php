@@ -33,6 +33,19 @@ final class Admin
         $this->xml = $xml;
     }
 
+    /** Build marker, so it is obvious which copy of the files is live. */
+    private function version(): string
+    {
+        $file = __DIR__ . '/../VERSION';
+        $v = is_file($file) ? trim((string)@file_get_contents($file)) : '';
+        if ($v === '') {
+            $v = 'unknown';
+        }
+        // Also show when this copy of the UI code was last modified.
+        $mtime = @filemtime(__FILE__);
+        return $v . ($mtime !== false ? ' (' . date('Y-m-d H:i', $mtime) . ')' : '');
+    }
+
     private function esc(string $value): string
     {
         return htmlspecialchars($value, ENT_QUOTES, 'UTF-8');
@@ -59,7 +72,8 @@ final class Admin
             . '<a href="index.php?page=flow">Call flow</a>'
             . '<a href="index.php?page=simulate">Call simulator</a>'
             . '<form method="post" action="index.php?page=logout" style="display:inline"><input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '"><button type="submit">Logout' . $user . '</button></form></nav><hr>'
-            . $body . '</body></html>';
+            . $body
+            . '<hr><p class="muted">DVApp build ' . $this->esc($this->version()) . ' · loaded from ' . $this->esc(__DIR__) . '</p></body></html>';
     }
 
     public function handle(): string
@@ -136,6 +150,7 @@ final class Admin
                 . $this->esc((string)($lang['tts_language'] ?? '')) . '</td></tr>';
         }
         $body = '<div class="card"><h2>System</h2><table>'
+            . '<tr><th>Build</th><td>' . $this->esc($this->version()) . '</td></tr>'
             . '<tr><th>PHP</th><td>' . $this->esc(PHP_VERSION) . '</td></tr>'
             . '<tr><th>API base URL</th><td>' . $this->esc((string)$this->config->get('deevoch_api.base_url', '')) . '</td></tr>'
             . '<tr><th>API key</th><td>' . ($apiKeySet ? 'set' : '<strong>NOT SET — edit config/config.php</strong>') . '</td></tr>'
