@@ -16,9 +16,11 @@ final class Admin
     private Auth $auth;
     private StateStore $state;
     private Flow $flow;
+    private AudioConverter $audio;
+    private Xml $xml;
 
     /** @param array<string,mixed> $scripts */
-    public function __construct(Config $config, array $scripts, Logger $logger, DeeVochApi $api, Auth $auth, StateStore $state, Flow $flow)
+    public function __construct(Config $config, array $scripts, Logger $logger, DeeVochApi $api, Auth $auth, StateStore $state, Flow $flow, AudioConverter $audio, Xml $xml)
     {
         $this->config = $config;
         $this->scripts = $scripts;
@@ -27,6 +29,8 @@ final class Admin
         $this->auth = $auth;
         $this->state = $state;
         $this->flow = $flow;
+        $this->audio = $audio;
+        $this->xml = $xml;
     }
 
     private function esc(string $value): string
@@ -77,7 +81,7 @@ final class Admin
         return match ($page) {
             'api' => $this->apiPage($method),
             'logs' => $this->logsPage(),
-            'scripts' => $this->scriptsPage(),
+            'scripts' => $this->scriptsPage($method),
             'simulate' => $this->simulatePage($method),
             'cleanup' => $this->cleanupPage($method),
             default => $this->dashboardPage(),
@@ -215,8 +219,73 @@ final class Admin
         return $this->layout('Logs', $body);
     }
 
-    private function scriptsPage(): string
+    private function scriptsPage(string $method): string
     {
+        $message = '';
+        $error = '';
+
+        // --- Save edited TTS/WAV scripts --------------------------------
+        if ($method === 'POST' && (string)($_POST['action'] ?? '') === 'save_scripts') {
+            if (!$this->auth->csrfValid((string)($_POST['csrf'] ?? ''))) {
+                $error = 'Invalid CSRF token.';
+            } else {
+                [$ok, $msg] = $this->saveScriptsFromPost();
+                if ($ok) {
+                    $message = $msg;
+                } else {
+                    $error = $msg;
+                }
+            }
+        }
+
+        // --- Upload + convert audio --------------------------------------
+        if ($method === 'POST' && (string)($_POST['action'] ?? '') === 'upload_audio') {
+            if (!$this->auth->csrfValid((string)($_POST['csrf'] ?? ''))) {
+                $error = 'Invalid CSRF token.';
+            } else {
+                [$ok, $msg] = $this->handleAudioUpload();
+                if ($ok) {
+                    $message = $msg;
+                } else {
+                    $error = $msg;
+                }
+            }
+        }
+
+        $uploadDir = (string)$this->config->get('audio.upload_dir', __DIR__ . '/../public/audio');
+        $encoding = (string)$this->config->get('audio.target_encoding', 'pcm_s16le');
+        $rate = (int)$this->config->get('audio.target_sample_rate', 8000);
+        $channels = (int)$this->config->get('audio.target_channels', 1);
+        $maxMb = (int)$this->config->get('audio.upload_max_mb', 10);
+
+        $audioFiles = '';
+        $files = glob(rtrim($uploadDir, '/\\') . DIRECTORY_SEPARATOR . '*.wav') ?: [];
+        sort($files);
+        if ($files === []) {
+            $audioFiles = '<p class="muted">No WAV files yet. Upload one above, then pick it in a script.</p>';
+        } else {
+            $audioFiles = '<table><tr><th>File</th><th>Size</th><th>Modified</th></tr>';
+            foreach ($files as $file) {
+                $audioFiles .= '<tr><td>' . $this->esc(basename($file)) . '</td><td>'
+                    . $this->esc(number_format(((int)@filesize($file)) / 1024, 1) . ' KB') . '</td><td>'
+                    . $this->esc(date('Y-m-d H:i', (int)@filemtime($file))) . '</td></tr>';
+            }
+            $audioFiles .= '</table>';
+        }
+
+        $uploadForm = '<div class="card"><h2>Upload audio (WAV)</h2>'
+            . '<p>Upload a <code>.wav</code> file. It is converted to NetSapiens format: '
+            . $channels . ' channel (mono), ' . $rate . ' Hz, encoding <code>' . $this->esc($encoding) . '</code> '
+            . '(16-bit PCM; PCMU/PCMA needs ffmpeg). Max ' . $maxMb . ' MB. '
+            . 'Converted files land in <code>public/audio/</code>.</p>'
+            . '<form method="post" action="index.php?page=scripts" enctype="multipart/form-data">'
+            . '<input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '">'
+            . '<input type="hidden" name="action" value="upload_audio">'
+            . '<input type="file" name="audio" accept=".wav,audio/wav,audio/x-wav" required> '
+            . '<button type="submit">Upload &amp; convert</button></form>'
+            . $audioFiles . '</div>';
+
+        // --- Scripts editor ----------------------------------------------
         $rows = '';
         foreach ($this->scripts as $key => $byLang) {
             if (!is_array($byLang)) {
@@ -226,14 +295,143 @@ final class Admin
                 if (!is_array($entry)) {
                     continue;
                 }
-                $type = (string)($entry['type'] ?? '');
-                $text = $type === 'wav' ? (string)($entry['file'] ?? '') : (string)($entry['text'] ?? '');
-                $rows .= '<tr><td>' . $this->esc((string)$key) . '</td><td>' . $this->esc((string)$lang) . '</td><td>'
-                    . $this->esc($type) . '</td><td>' . $this->esc($text) . '</td></tr>';
+                $type = (string)($entry['type'] ?? $this->config->get('audio.default_type', 'tts'));
+                $text = (string)($entry['text'] ?? '');
+                $file = (string)($entry['file'] ?? '');
+                $voice = (string)($entry['voice'] ?? '');
+                $language = (string)($entry['language'] ?? '');
+                $name = 'scripts[' . $key . '][' . $lang . ']';
+                $preview = $type === 'wav' && $file !== ''
+                    ? $this->xml->play($this->xml->wavUrl($file))
+                    : $this->xml->say($text !== '' ? $text : '(empty)', null, $voice !== '' ? $voice : null);
+                $rows .= '<tr><td>' . $this->esc((string)$key) . '</td><td>' . $this->esc((string)$lang) . '</td>'
+                    . '<td><select name="' . $this->esc($name) . '[type]" class="type-select">'
+                    . '<option value="tts"' . ($type === 'tts' ? ' selected' : '') . '>TTS</option>'
+                    . '<option value="wav"' . ($type === 'wav' ? ' selected' : '') . '>WAV</option></select></td>'
+                    . '<td><textarea name="' . $this->esc($name) . '[text]" rows="2" cols="45" class="text-field">' . $this->esc($text) . '</textarea>'
+                    . '<input name="' . $this->esc($name) . '[file]" value="' . $this->esc($file) . '" placeholder="file.wav" size="18" class="file-field"></td>'
+                    . '<td><input name="' . $this->esc($name) . '[voice]" value="' . $this->esc($voice) . '" placeholder="voice" size="10"><br>'
+                    . '<input name="' . $this->esc($name) . '[language]" value="' . $this->esc($language) . '" placeholder="language" size="10"></td>'
+                    . '<td><code>' . $this->esc($preview) . '</code></td></tr>';
             }
         }
-        return $this->layout('Scripts', '<p>Edit scripts in <code>config/scripts.php</code> and settings in <code>config/config.php</code>.</p>'
-            . '<table><tr><th>Key</th><th>Language</th><th>Type</th><th>Text / file</th></tr>' . $rows . '</table>');
+
+        $editor = '<div class="card"><h2>Prompt scripts (TTS / WAV)</h2>'
+            . '<p>Edit text for TTS, or pick a WAV file. Saving writes <code>config/scripts.php</code> '
+            . '(a backup is kept as <code>config/scripts.php.bak</code>). '
+            . 'Add new keys/languages by editing the file directly.</p>'
+            . '<form method="post" action="index.php?page=scripts">'
+            . '<input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '">'
+            . '<input type="hidden" name="action" value="save_scripts">'
+            . '<table><tr><th>Key</th><th>Lang</th><th>Type</th><th>Text (TTS) / File (WAV)</th><th>Voice / Language</th><th>Preview XML</th></tr>'
+            . $rows . '</table>'
+            . '<p><button type="submit">Save scripts</button></p></form>'
+            . '<script>document.querySelectorAll(".type-select").forEach(function(s){function t(){var r=s.closest("tr");r.querySelector(".text-field").style.display=s.value==="tts"?"":"none";r.querySelector(".file-field").style.display=s.value==="wav"?"":"none";}s.addEventListener("change",t);t();});</script></div>';
+
+        $flash = ($message !== '' ? '<p><strong>' . $this->esc($message) . '</strong></p>' : '')
+            . ($error !== '' ? '<p><strong>' . $this->esc($error) . '</strong></p>' : '');
+
+        return $this->layout('Scripts', $flash . $uploadForm . $editor);
+    }
+
+    /** @return array{0:bool,1:string} */
+    private function saveScriptsFromPost(): array
+    {
+        $posted = $_POST['scripts'] ?? null;
+        if (!is_array($posted)) {
+            return [false, 'No scripts submitted.'];
+        }
+        $new = [];
+        foreach ($this->scripts as $key => $byLang) {
+            if (!is_array($byLang)) {
+                continue;
+            }
+            $new[(string)$key] = [];
+            foreach ($byLang as $lang => $entry) {
+                if (!is_array($entry)) {
+                    continue;
+                }
+                $input = $posted[(string)$key][(string)$lang] ?? null;
+                if (!is_array($input)) {
+                    return [false, 'Missing data for ' . $key . ' / ' . $lang . '.'];
+                }
+                $type = (string)($input['type'] ?? 'tts');
+                if (!in_array($type, ['tts', 'wav'], true)) {
+                    return [false, 'Invalid type for ' . $key . ' / ' . $lang . '.'];
+                }
+                $text = trim((string)($input['text'] ?? ''));
+                $file = trim((string)($input['file'] ?? ''));
+                $voice = trim((string)($input['voice'] ?? ''));
+                $language = trim((string)($input['language'] ?? ''));
+                if ($type === 'tts' && $text === '') {
+                    return [false, 'TTS text is empty for ' . $key . ' / ' . $lang . '.'];
+                }
+                if ($type === 'wav' && $file === '') {
+                    return [false, 'WAV file is empty for ' . $key . ' / ' . $lang . '.'];
+                }
+                $entryOut = ['type' => $type];
+                if ($type === 'tts') {
+                    $entryOut['text'] = $text;
+                } else {
+                    $entryOut['file'] = $file;
+                }
+                if ($voice !== '') {
+                    $entryOut['voice'] = $voice;
+                }
+                if ($language !== '') {
+                    $entryOut['language'] = $language;
+                }
+                $new[(string)$key][(string)$lang] = $entryOut;
+            }
+        }
+
+        $scriptsFile = __DIR__ . '/../config/scripts.php';
+        if (is_file($scriptsFile)) {
+            @copy($scriptsFile, $scriptsFile . '.bak');
+        }
+        $exported = var_export($new, true);
+        $header = "<?php\n/**\n * DVApp prompt scripts — edited via web UI on " . date('Y-m-d H:i:s')
+            . ".\n * Backup of previous version: config/scripts.php.bak\n *\n * Format per script: 'key' => ['en' => ['type' => 'tts', 'text' => '...'], ...]\n * type: 'tts' (<Say>) or 'wav' (<Play> with 'file').\n * Placeholders: {name} {phone} {email} {count} {options} {plan} {status}\n * {start} {end} {address} {auto_renew} {card} {price} {currency}\n * {warnings} {attempts_left} {message} {zip}\n */\n\ndeclare(strict_types=1);\n\nreturn " . $exported . ";\n";
+        if (@file_put_contents($scriptsFile, $header) === false) {
+            return [false, 'Could not write config/scripts.php. Check file permissions.'];
+        }
+        $this->scripts = $new;
+        $this->logger->info((string)$this->config->get('logging.admin_log', 'admin.log'), 'Scripts saved via web UI');
+        return [true, 'Scripts saved to config/scripts.php (backup: config/scripts.php.bak).'];
+    }
+
+    /** @return array{0:bool,1:string} */
+    private function handleAudioUpload(): array
+    {
+        $file = $_FILES['audio'] ?? null;
+        if (!is_array($file) || (int)($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            return [false, 'No audio file uploaded.'];
+        }
+        $maxMb = (int)$this->config->get('audio.upload_max_mb', 10);
+        if ((int)($file['size'] ?? 0) > $maxMb * 1024 * 1024) {
+            return [false, 'File too large (max ' . $maxMb . ' MB).'];
+        }
+        $tmp = (string)($file['tmp_name'] ?? '');
+        if (!is_uploaded_file($tmp)) {
+            return [false, 'Upload failed.'];
+        }
+        // WAV magic check (RIFF....WAVE).
+        $head = @file_get_contents($tmp, false, null, 0, 12);
+        if ($head === false || substr($head, 0, 4) !== 'RIFF' || substr($head, 8, 4) !== 'WAVE') {
+            return [false, 'Not a WAV file. Upload a .wav file.'];
+        }
+        $uploadDir = (string)$this->config->get('audio.upload_dir', __DIR__ . '/../public/audio');
+        if (!is_dir($uploadDir)) {
+            @mkdir($uploadDir, 0770, true);
+        }
+        $name = AudioConverter::safeWavName((string)($file['name'] ?? 'audio.wav'));
+        $dest = rtrim($uploadDir, '/\\') . DIRECTORY_SEPARATOR . $name;
+        $result = $this->audio->convert($tmp, $dest);
+        if (!$result['ok']) {
+            return [false, $result['message']];
+        }
+        $this->logger->info((string)$this->config->get('logging.admin_log', 'admin.log'), 'Audio uploaded', ['file' => $name, 'method' => $result['method']]);
+        return [true, 'Uploaded ' . $name . ' — ' . $result['message'] . ' Now pick it in a WAV script above.'];
     }
 
     private function simulatePage(string $method): string

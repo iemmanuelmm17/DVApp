@@ -14,7 +14,8 @@ $auth = new Auth($app['config']);
 $api = new DeeVochApi($app['config'], $app['logger']);
 $state = new StateStore($app['config']);
 $xml = new Xml($app['config']);
+$audio = new AudioConverter($app['config']);
 $flow = new Flow($app['config'], $app['scripts'], $api, $state, $app['logger'], $xml);
-$admin = new Admin($app['config'], $app['scripts'], $app['logger'], $api, $auth, $state, $flow);
+$admin = new Admin($app['config'], $app['scripts'], $app['logger'], $api, $auth, $state, $flow, $audio, $xml);
 
 echo $admin->handle();

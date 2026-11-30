@@ -96,6 +96,57 @@ flowchart TD
 
 Source: `docs/flow.mmd` (renders on GitHub; paste into [mermaid.live](https://mermaid.live) to preview/edit).
 
+## End-user guide (plain language)
+
+What the caller hears at each step. No technical terms — share this with
+office staff or testers. Source: `docs/flow-enduser.mmd`.
+
+```mermaid
+flowchart TD
+    A([Caller rings]) --> B["Hears: Thank you for calling Dee Voch.<br/>Press 1 for English · 2 for Yiddish · 3 for Hebrew"]
+    B --> C{Do we know<br/>this number?}
+    C -- No --> D["Hears: We do not have an account for this phone number.<br/>I will transfer you to our office."]
+    C -- Yes --> E["Hears: Thank you. I found your account. Let us verify you first."]
+    E --> F{Email on file?}
+    F -- Yes --> G["Hears: To verify you, we will send a 6 digit code.<br/>For a text message, press 1. For email, press 2."]
+    F -- No --> H["Hears: We sent a code by text message. Please read it to me."]
+    G --> H
+    H --> I["Hears: Please enter the 6 digit code now."]
+    I --> J{Code<br/>correct?}
+    J -- Wrong --> K["Hears: That code is not correct. You have tries left.<br/>Please enter the code again."]
+    K --> I
+    J -- Expired --> L["Hears: The code has expired. We will send a new code."]
+    L --> H
+    J -- Yes --> M["Hears: Thank you, you are verified."]
+    M --> N{More than one<br/>person on this number?}
+    N -- Yes --> O["Hears: This phone number has more than one account.<br/>Press 1 for name 1 · Press 2 for name 2"]
+    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices · 0 Office"]
+    O --> P
+
+    P -- "1" --> Q["Hears: You have N subscriptions.<br/>Press the number of the subscription you want."]
+    Q --> R["Hears: Subscription 1 Year. Status active.<br/>From ... to ... Delivery address: ...<br/>Auto renew is on. Card ends in ..."]
+    R --> S["Hears: Press 1 to change address · 2 Auto-renew<br/>3 Renewal prices · 4 Back to main menu"]
+
+    P -- "2" --> T["Hears: We will change the delivery address.<br/>Please say the new address when asked."]
+    T --> U["ZIP code (keypad) → Street (say it) → Apartment (say it or skip)<br/>→ City (say it) → State (say it)"]
+    U --> V["Hears: The new address is ...<br/>Press 1 to confirm · 2 to change again · 3 to cancel"]
+    V -- "1" --> W["Hears: Your delivery address has been updated.<br/>+ any warnings"]
+
+    P -- "3" --> X["Hears: Auto renew is currently on.<br/>Press 1 to turn on · 2 to turn off · 3 to go back"]
+    X -- "1 or 2" --> Y["Hears: Auto renew is now on/off."]
+
+    P -- "4" --> Z["Hears: To renew the 1 Year plan, the price is ...<br/>It would run from ... to ...<br/>To renew, please call our office."]
+
+    W --> AA["Hears: Press 1 for main menu · 0 for office"]
+    Y --> AA
+    Z --> AA
+    S --> AA
+    AA -- "1" --> P
+    AA -- "0" --> AB["Hears: I will transfer you to our office. Please hold."]
+    P -- "0" --> AB
+    AB --> AC([Call ends<br/>Thank you for calling Dee Voch. Goodbye.])
+```
+
 ## Layout (Windows: project at `d:/www/dvapp`)
 
 ```
@@ -114,7 +165,8 @@ d:/www/dvapp/
   storage/
     logs/            ivr.log, api.log, admin.log, errors.log
     state/           per-call JSON state (outside web root)
-  docs/flow.mmd      call flow diagram (Mermaid)
+  docs/flow.mmd      technical call flow diagram (Mermaid)
+  docs/flow-enduser.mmd  plain-language flow + scripts (Mermaid)
   tools/test-api.php CLI tester for the Dee Voch API
 ```
 
@@ -204,7 +256,9 @@ Everything is configurable — no code edits needed for normal changes:
   (1/2/3…), `tts_language` (BCP-47 for `<Say language>`), `speech_language`
   (for `<Gather language>`), `voice` (for `<Say voice>`). Add a language by
   adding a line here **and** a translation for every key in `scripts.php`.
-- `audio.*` — `default_type` (`tts`|`wav`), `wav_base_url`, TTS defaults.
+- `audio.*` — `default_type` (`tts`|`wav`), `wav_base_url`, TTS defaults,
+  upload dir/size, target format (8000 Hz, mono, 16-bit, encoding),
+  `ffmpeg_path`.
 - `gather.*` — DTMF timeout, speech model / smartFormat / numerals.
 - `flow.*` — transfer number, code length, max attempts/loops, verification
   channel, email fallback, close session on hangup.
@@ -229,6 +283,20 @@ Placeholders replaced at runtime: `{name} {phone} {email} {count} {options}
 {currency} {warnings} {attempts_left} {message} {zip}`. Missing translations
 fall back to English. **Please have a native speaker review the Yiddish and
 Hebrew prompts** — they are drafts.
+
+### Edit scripts + upload audio in the web UI
+
+Admin → **Scripts** page (login required):
+
+- **Prompt scripts**: change TTS text, switch any prompt between TTS and WAV,
+  set voice/language, and see the exact XML (`<Say>` / `<Play>`) it will
+  produce. Save writes `config/scripts.php` (backup: `config/scripts.php.bak`).
+- **Upload audio**: upload a `.wav`. It is converted to NetSapiens format —
+  **mono, 8000 Hz, 16-bit** — and saved to `public/audio/`. Encoding is
+  `pcm_s16le` by default; set `audio.target_encoding` to `pcm_mulaw` (PCMU)
+  or `pcm_alaw` (PCMA) if NetSapiens requires G.711. ffmpeg is used when
+  available (set `audio.ffmpeg_path`, e.g. `C:/ffmpeg/bin/ffmpeg.exe`);
+  otherwise a built-in converter handles 16-bit PCM WAV input.
 
 ## Logging
 

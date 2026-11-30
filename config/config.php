@@ -80,6 +80,17 @@ return [
         'wav_dir' => '', // optional local dir to serve WAVs from (public/audio)
         'tts_default_voice' => 'female', // 'male'|'female'|voice name|voice id
         'tts_default_language' => 'en-US',
+        // Uploaded WAVs are converted to NetSapiens format on upload:
+        // mono, 8000 Hz, 16-bit. Encoding: 'pcm_s16le' (16-bit PCM, default),
+        // 'pcm_mulaw' (PCMU) or 'pcm_alaw' (PCMA) — the latter two need ffmpeg.
+        'upload_dir' => __DIR__ . '/../public/audio',
+        'upload_max_mb' => 10,
+        'target_sample_rate' => 8000,
+        'target_channels' => 1,
+        'target_encoding' => 'pcm_s16le', // pcm_s16le | pcm_mulaw | pcm_alaw
+        // Path to ffmpeg (for mu-law/alaw + non-PCM input). '' = auto-detect.
+        // Windows example: 'C:/ffmpeg/bin/ffmpeg.exe'
+        'ffmpeg_path' => '',
     ],
 
     // ------------------------------------------------------------------
