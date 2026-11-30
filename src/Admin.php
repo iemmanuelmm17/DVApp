@@ -56,6 +56,7 @@ final class Admin
             . '<body><h1>DVApp — ' . $this->esc($title) . '</h1>'
             . '<nav><a href="index.php">Dashboard</a><a href="index.php?page=api">API tester</a>'
             . '<a href="index.php?page=logs">Logs</a><a href="index.php?page=scripts">Scripts</a>'
+            . '<a href="index.php?page=flow">Call flow</a>'
             . '<a href="index.php?page=simulate">Call simulator</a>'
             . '<form method="post" action="index.php?page=logout" style="display:inline"><input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '"><button type="submit">Logout' . $user . '</button></form></nav><hr>'
             . $body . '</body></html>';
@@ -82,6 +83,7 @@ final class Admin
             'api' => $this->apiPage($method),
             'logs' => $this->logsPage(),
             'scripts' => $this->scriptsPage($method),
+            'flow' => $this->flowPage(),
             'simulate' => $this->simulatePage($method),
             'cleanup' => $this->cleanupPage($method),
             default => $this->dashboardPage(),
@@ -131,8 +133,7 @@ final class Admin
             $langRows .= '<tr><td>' . $this->esc((string)($lang['option'] ?? '')) . '</td><td>'
                 . $this->esc((string)($lang['label'] ?? '')) . '</td><td>'
                 . $this->esc((string)($lang['key'] ?? '')) . '</td><td>'
-                . $this->esc((string)($lang['tts_language'] ?? '')) . '</td><td>'
-                . $this->esc((string)($lang['voice'] ?? '')) . '</td></tr>';
+                . $this->esc((string)($lang['tts_language'] ?? '')) . '</td></tr>';
         }
         $body = '<div class="card"><h2>System</h2><table>'
             . '<tr><th>PHP</th><td>' . $this->esc(PHP_VERSION) . '</td></tr>'
@@ -143,7 +144,8 @@ final class Admin
             . '<tr><th>Log dir writable</th><td>' . (is_writable($logDir) ? 'yes' : 'NO — check permissions') . '</td></tr>'
             . '<tr><th>State dir writable</th><td>' . (is_writable($stateDir) ? 'yes' : 'NO — check permissions') . '</td></tr>'
             . '</table></div>'
-            . '<div class="card"><h2>Languages (phone menu)</h2><table><tr><th>Option</th><th>Label</th><th>Key</th><th>TTS language</th><th>Voice</th></tr>'
+            . '<div class="card"><h2>Languages (phone menu)</h2><table><tr><th>Option</th><th>Label</th><th>Key</th><th>TTS language</th></tr>'
+            . '<tr><td colspan="4" class="muted">Read-only here — change languages and voice in config/config.php.</td></tr>'
             . $langRows . '</table></div>'
             . '<div class="card"><h2>Maintenance</h2>'
             . '<form method="post" action="index.php?page=cleanup"><input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '"><button type="submit">Clean expired call state</button></form>'
@@ -261,6 +263,9 @@ final class Admin
         $audioFiles = '';
         $files = glob(rtrim($uploadDir, '/\\') . DIRECTORY_SEPARATOR . '*.wav') ?: [];
         sort($files);
+        // Names for the WAV dropdowns. Rebuilt on every page load, so a new
+        // upload shows up in the dropdown immediately after it finishes.
+        $wavNames = array_map(static fn(string $f): string => basename($f), $files);
         if ($files === []) {
             $audioFiles = '<p class="muted">No WAV files yet. Upload one above, then pick it in a script.</p>';
         } else {
@@ -298,20 +303,28 @@ final class Admin
                 $type = (string)($entry['type'] ?? $this->config->get('audio.default_type', 'tts'));
                 $text = (string)($entry['text'] ?? '');
                 $file = (string)($entry['file'] ?? '');
-                $voice = (string)($entry['voice'] ?? '');
-                $language = (string)($entry['language'] ?? '');
                 $name = 'scripts[' . $key . '][' . $lang . ']';
+                // WAV choices: every uploaded file, plus the current value in
+                // case it points at a file not in the upload folder.
+                $choices = $wavNames;
+                if ($file !== '' && !in_array($file, $choices, true)) {
+                    $choices[] = $file;
+                }
+                $fileOptions = '';
+                foreach ($choices as $choice) {
+                    $fileOptions .= '<option value="' . $this->esc($choice) . '"'
+                        . ($choice === $file ? ' selected' : '') . '>' . $this->esc($choice) . '</option>';
+                }
                 $preview = $type === 'wav' && $file !== ''
                     ? $this->xml->play($this->xml->wavUrl($file))
-                    : $this->xml->say($text !== '' ? $text : '(empty)', null, $voice !== '' ? $voice : null);
+                    : $this->xml->say($text !== '' ? $text : '(empty)');
                 $rows .= '<tr><td>' . $this->esc((string)$key) . '</td><td>' . $this->esc((string)$lang) . '</td>'
                     . '<td><select name="' . $this->esc($name) . '[type]" class="type-select">'
                     . '<option value="tts"' . ($type === 'tts' ? ' selected' : '') . '>TTS</option>'
                     . '<option value="wav"' . ($type === 'wav' ? ' selected' : '') . '>WAV</option></select></td>'
                     . '<td><textarea name="' . $this->esc($name) . '[text]" rows="2" cols="45" class="text-field">' . $this->esc($text) . '</textarea>'
-                    . '<input name="' . $this->esc($name) . '[file]" value="' . $this->esc($file) . '" placeholder="file.wav" size="18" class="file-field"></td>'
-                    . '<td><input name="' . $this->esc($name) . '[voice]" value="' . $this->esc($voice) . '" placeholder="voice" size="10"><br>'
-                    . '<input name="' . $this->esc($name) . '[language]" value="' . $this->esc($language) . '" placeholder="language" size="10"></td>'
+                    . '<select name="' . $this->esc($name) . '[file]" class="file-field">'
+                    . '<option value="">— choose a WAV —</option>' . $fileOptions . '</select></td>'
                     . '<td><code>' . $this->esc($preview) . '</code></td></tr>';
             }
         }
@@ -323,7 +336,7 @@ final class Admin
             . '<form method="post" action="index.php?page=scripts">'
             . '<input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '">'
             . '<input type="hidden" name="action" value="save_scripts">'
-            . '<table><tr><th>Key</th><th>Lang</th><th>Type</th><th>Text (TTS) / File (WAV)</th><th>Voice / Language</th><th>Preview XML</th></tr>'
+            . '<table><tr><th>Key</th><th>Lang</th><th>Type</th><th>Text (TTS) / WAV file</th><th>Preview XML</th></tr>'
             . $rows . '</table>'
             . '<p><button type="submit">Save scripts</button></p></form>'
             . '<script>document.querySelectorAll(".type-select").forEach(function(s){function t(){var r=s.closest("tr");r.querySelector(".text-field").style.display=s.value==="tts"?"":"none";r.querySelector(".file-field").style.display=s.value==="wav"?"":"none";}s.addEventListener("change",t);t();});</script></div>';
@@ -361,8 +374,6 @@ final class Admin
                 }
                 $text = trim((string)($input['text'] ?? ''));
                 $file = trim((string)($input['file'] ?? ''));
-                $voice = trim((string)($input['voice'] ?? ''));
-                $language = trim((string)($input['language'] ?? ''));
                 if ($type === 'tts' && $text === '') {
                     return [false, 'TTS text is empty for ' . $key . ' / ' . $lang . '.'];
                 }
@@ -375,11 +386,13 @@ final class Admin
                 } else {
                     $entryOut['file'] = $file;
                 }
-                if ($voice !== '') {
-                    $entryOut['voice'] = $voice;
+                // Voice/language are not editable in the UI any more; keep the
+                // values already in config/scripts.php so nothing is lost.
+                if (isset($entry['voice']) && (string)$entry['voice'] !== '') {
+                    $entryOut['voice'] = (string)$entry['voice'];
                 }
-                if ($language !== '') {
-                    $entryOut['language'] = $language;
+                if (isset($entry['language']) && (string)$entry['language'] !== '') {
+                    $entryOut['language'] = (string)$entry['language'];
                 }
                 $new[(string)$key][(string)$lang] = $entryOut;
             }
@@ -432,6 +445,42 @@ final class Admin
         }
         $this->logger->info((string)$this->config->get('logging.admin_log', 'admin.log'), 'Audio uploaded', ['file' => $name, 'method' => $result['method']]);
         return [true, 'Uploaded ' . $name . ' — ' . $result['message'] . ' Now pick it in a WAV script above.'];
+    }
+
+    /**
+     * Call flow tab: the plain-language chart (what the caller hears) and the
+     * technical chart, rendered from docs/*.mmd.
+     */
+    private function flowPage(): string
+    {
+        $docsDir = __DIR__ . '/../docs';
+        $endUser = @file_get_contents($docsDir . '/flow-enduser.mmd');
+        $technical = @file_get_contents($docsDir . '/flow.mmd');
+        $endUser = is_string($endUser) ? trim($endUser) : '';
+        $technical = is_string($technical) ? trim($technical) : '';
+
+        if ($endUser === '' && $technical === '') {
+            return $this->layout('Call flow', '<p><strong>docs/flow-enduser.mmd and docs/flow.mmd were not found.</strong></p>');
+        }
+
+        $section = static function (string $title, string $hint, string $src): string {
+            if ($src === '') {
+                return '<div class="card"><h2>' . $title . '</h2><p class="muted">File not found.</p></div>';
+            }
+            $safe = htmlspecialchars($src, ENT_QUOTES, 'UTF-8');
+            return '<div class="card"><h2>' . $title . '</h2><p class="muted">' . $hint . '</p>'
+                . '<div class="diagram"><pre class="mermaid">' . $safe . '</pre></div>'
+                . '<details><summary>Show diagram source (edit in docs/)</summary><pre>' . $safe . '</pre></details></div>';
+        };
+
+        $body = '<p>These charts are generated from the Mermaid files in <code>docs/</code>.</p>'
+            . $section('End-user view', 'Plain language: what the caller hears at each step. Safe to share with staff and testers.', $endUser)
+            . $section('Technical view', 'Same call, with the API calls and step names.', $technical)
+            . '<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>'
+            . '<script>if(window.mermaid){mermaid.initialize({startOnLoad:true,theme:"default",flowchart:{useMaxWidth:true}});}'
+            . 'else{document.querySelectorAll(".mermaid").forEach(function(p){p.insertAdjacentHTML("afterend","<p class=\\"muted\\">Diagram library could not load (no internet?). Use the source below.</p>");});}</script>';
+
+        return $this->layout('Call flow', $body);
     }
 
     private function simulatePage(string $method): string

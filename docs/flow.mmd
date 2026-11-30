@@ -7,7 +7,7 @@ flowchart TD
     HasEmail -- Yes --> Channel[Choose channel<br/>1 Text · 2 Email]
     HasEmail -- No --> SendSMS["POST /verifications<br/>type=phone"]
     Channel --> SendCode["POST /verifications<br/>type=phone or email"]
-    SendSMS --> EnterCode[Enter 6-digit code<br/>DTMF Gather]
+    SendSMS --> EnterCode[Enter 6-digit code<br/>DTMF, digitEndTimeout multi]
     SendCode --> EnterCode
     EnterCode --> Check["POST /verifications/{id}/check"]
     Check --> CodeOK{Code OK?}
@@ -21,12 +21,21 @@ flowchart TD
     PickCustomer --> MainMenu
 
     MainMenu -- "1" --> ListSubs["GET /customers/{id}/subscriptions"]
-    ListSubs --> PickSub[Choose subscription<br/>1..N]
+    ListSubs --> SubCount[Say count<br/>+ read each subscription<br/>number, plan, status, end]
+    SubCount --> PickSub[Choose subscription<br/>1..N · 0 Office]
     PickSub --> Detail["GET .../subscriptions/{sid}<br/>read plan, dates, address, card"]
-    Detail --> SubMenu[Sub menu<br/>1 Address · 2 Auto-renew<br/>3 Renewal · 4 Back]
+    Detail --> NeedsRenew{Ended and<br/>auto-renew off?}
+    NeedsRenew -- Yes --> RenewNow[Hear detail<br/>1 Renew now · 2 Other options]
+    RenewNow -- "1" --> RenewFlow["GET .../renewal<br/>read price + dates"]
+    RenewFlow --> RenewTransfer[Transfer to office<br/>to complete the renewal]
+    RenewNow -- "2" --> SubMenu
+    NeedsRenew -- No --> SubMenu[Sub menu<br/>1 What it includes · 2 Address<br/>3 Auto-renew · 4 Renewal price<br/>5 Main menu · 0 Office]
+
+    SubMenu -- "1" --> Purpose[Hear what the<br/>subscription includes]
+    Purpose --> SubMenu
 
     MainMenu -- "2" --> AddrList["GET subscriptions<br/>(pick one)"]
-    SubMenu -- "1" --> AddrList
+    SubMenu -- "2" --> AddrList
     AddrList --> AddrZIP[ZIP code<br/>5 digits, keypad]
     AddrZIP --> AddrStreet[Street address<br/>speech]
     AddrStreet --> AddrApt[Apartment / suite<br/>speech, or say skip]
@@ -39,20 +48,20 @@ flowchart TD
     AddrConfirm -- "3" --> Back
 
     MainMenu -- "3" --> AutoList["GET subscriptions<br/>(pick one)"]
-    SubMenu -- "2" --> AutoList
+    SubMenu -- "3" --> AutoList
     AutoList --> AutoShow["GET .../subscriptions/{sid}<br/>read current auto-renew"]
-    AutoShow --> AutoMenu[1 Turn on · 2 Turn off · 3 Back]
+    AutoShow --> AutoMenu[1 Turn on · 2 Turn off<br/>3 Main menu · 0 Office]
     AutoMenu -- "1 or 2" --> AutoPatch["PATCH .../subscriptions/{sid}<br/>auto_renew"]
     AutoPatch --> AutoDone[Auto-renew updated<br/>+ warnings → Back]
     AutoMenu -- "3" --> Back
 
     MainMenu -- "4" --> RenList["GET subscriptions<br/>(pick one)"]
-    SubMenu -- "3" --> RenList
+    SubMenu -- "4" --> RenList
     RenList --> RenQuote["GET .../subscriptions/{sid}/renewal<br/>read price + dates + warnings"]
     RenQuote --> RenOffice[To renew: call the office<br/>no card taking → Back]
     RenOffice --> Back
 
-    SubMenu -- "4" --> MainMenu
+    SubMenu -- "5" --> MainMenu
     AddrDone --> Back[Back menu<br/>1 Main menu · 0 Office]
     AutoDone --> Back
     Back -- "1" --> MainMenu

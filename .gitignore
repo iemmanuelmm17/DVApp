@@ -1,10 +1,21 @@
 # Secrets and runtime data — never commit these
 config/users.txt
-config/config.local.php
 storage/logs/*.log
 storage/state/*.json
 storage/state/*.lock
 *.log
+
+# Local config — copied from config/*.sample.php, edited on the server,
+# never committed. Settings missing from a local file fall back to the
+# sample, so updates never overwrite your edits.
+config/config.php
+config/config.local.php
+config/scripts.php
+config/*.bak
+config/*.tmp
+
+# Uploaded audio is content, not code (public/audio/*.wav)
+public/audio/*.wav
 
 # Local tooling
 .idea/

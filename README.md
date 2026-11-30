@@ -123,27 +123,41 @@ flowchart TD
     N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices · 0 Office"]
     O --> P
 
-    P -- "1" --> Q["Hears: You have N subscriptions.<br/>Press the number of the subscription you want."]
-    Q --> R["Hears: Subscription 1 Year. Status active.<br/>From ... to ... Delivery address: ...<br/>Auto renew is on. Card ends in ..."]
-    R --> S["Hears: Press 1 to change address · 2 Auto-renew<br/>3 Renewal prices · 4 Back to main menu"]
+    P -- "1" --> Q["Hears: You have 2 subscriptions on your account. Here they are.<br/>Subscription 1: 1 Year plan. It is active. It ends on January 1, 2027.<br/>Subscription 2: 6 Month plan. It is expired. It ends on March 3, 2026."]
+    Q --> Q2["Hears: Press the number of the subscription you would like,<br/>or press 0 to speak with our office."]
+    Q2 --> R["Hears: Subscription 1 Year plan. Status active.<br/>From ... to ... Delivery address: ...<br/>Auto renew is on. Card on file ends in 4242."]
+    R --> R2{Ended and<br/>not auto-renewing?}
+    R2 -- Yes --> R3["Hears: This subscription has ended and will not renew by itself.<br/>Would you like to renew it right away?<br/>Press 1 to renew now, or press 2 to hear your other options."]
+    R3 -- "1" --> R4["Hears: Great. The renewal price is $120.00 USD,<br/>covering January 1 to December 31.<br/>I will connect you with our office to complete the renewal right now. Please hold."]
+    R3 -- "2" --> S
+    R2 -- No --> S["Hears: What would you like to do with this subscription?<br/>1 Hear what it includes · 2 Change address<br/>3 Auto renew · 4 Renewal price · 5 Main menu · 0 Office"]
+
+    S -- "1" --> T0["Hears: This subscription is for: 1 Year plan, delivered every 12 months.<br/>(then the same options are repeated)"]
+    T0 --> S
 
     P -- "2" --> T["Hears: We will change the delivery address.<br/>Please say the new address when asked."]
+    S -- "2" --> T
     T --> U["ZIP code (keypad) → Street (say it) → Apartment (say it or skip)<br/>→ City (say it) → State (say it)"]
     U --> V["Hears: The new address is ...<br/>Press 1 to confirm · 2 to change again · 3 to cancel"]
     V -- "1" --> W["Hears: Your delivery address has been updated.<br/>+ any warnings"]
 
-    P -- "3" --> X["Hears: Auto renew is currently on.<br/>Press 1 to turn on · 2 to turn off · 3 to go back"]
+    P -- "3" --> X["Hears: Auto renew is currently on.<br/>Press 1 to turn on · 2 to turn off · 3 main menu · 0 Office"]
+    S -- "3" --> X
     X -- "1 or 2" --> Y["Hears: Auto renew is now on/off."]
 
     P -- "4" --> Z["Hears: To renew the 1 Year plan, the price is ...<br/>It would run from ... to ...<br/>To renew, please call our office."]
+    S -- "4" --> Z
 
-    W --> AA["Hears: Press 1 for main menu · 0 for office"]
+    W --> AA["Hears: Press 1 to go back to the main menu.<br/>Press 0 to speak with our office."]
     Y --> AA
     Z --> AA
-    S --> AA
+    S -- "5" --> P
     AA -- "1" --> P
     AA -- "0" --> AB["Hears: I will transfer you to our office. Please hold."]
     P -- "0" --> AB
+    S -- "0" --> AB
+    X -- "0" --> AB
+    Q2 -- "0" --> AB
     AB --> AC([Call ends<br/>Thank you for calling Dee Voch. Goodbye.])
 ```
 
@@ -157,9 +171,11 @@ d:/www/dvapp/
     router.php       PHP built-in server router (dev only)
     audio/           optional WAV files for <Play>
   config/            <- OUTSIDE web root (never serve this)
-    config.php       every setting (API key, languages, voices, ...)
-    scripts.php      every spoken prompt, per language, TTS or WAV
-    users.txt        admin login: username:password per line
+    config.sample.php  reference copy of every setting (tracked in git)
+    config.php        YOUR settings (git-ignored; copy of the sample + edits)
+    scripts.sample.php reference prompts (tracked in git)
+    scripts.php       YOUR prompts (git-ignored; edited in the web UI)
+    users.txt         admin login: username:password per line
     users.txt.example
   src/               engine (no Composer, no DB, plain PHP 8.5)
   storage/
@@ -181,7 +197,14 @@ d:/www/dvapp/
    Either way, `config/`, `src/`, `storage/`, `docs/`, `tools/` are blocked
    by `.htaccess` files and can never be served over HTTP.
 3. Make `storage/logs` and `storage/state` writable by the web-server user.
-4. Edit `config/config.php`:
+4. Create your local config (it is git-ignored, so updates never overwrite it):
+   ```bat
+   copy config\config.sample.php config\config.php
+   copy config\scripts.sample.php config\scripts.php
+   ```
+   Settings you leave out of `config.php` fall back to `config.sample.php`,
+   so new settings added by an update apply automatically.
+5. Edit `config/config.php`:
    - `deevoch_api.api_key` — paste the key Dee Voch sends you.
    - `deevoch_api.base_url` — dev: `https://dev.deevoch.com/api/phone/v1`;
      change to the live URL when you go live.
@@ -189,12 +212,12 @@ d:/www/dvapp/
      `<Play>` WAV URLs; leave empty for relative `<Gather action>` URLs).
    - `flow.transfer_number` — office number for `<Forward>`.
    - `audio.wav_base_url` — base URL for WAV files (if you use WAV prompts).
-5. Edit `config/users.txt` (copy from `users.txt.example`):
+6. Edit `config/users.txt` (copy from `users.txt.example`):
    ```
    admin:your-password
    ```
    Default in this repo: `admin:admin123` — **change it before going live.**
-6. Edit prompts in `config/scripts.php` (see below).
+7. Edit prompts in the web UI (Admin → Scripts), or in `config/scripts.php`.
 
 ### Test without a phone
 
@@ -267,7 +290,9 @@ Everything is configurable — no code edits needed for normal changes:
 
 ## Scripts (`config/scripts.php`)
 
-Every prompt, in every language. Per-script `type: tts|wav`:
+Every prompt, in every language. The live file is git-ignored — edit it in the
+web UI. `config/scripts.sample.php` is the tracked reference (and the fallback
+if `scripts.php` is missing). Per-script `type: tts|wav`:
 
 ```php
 'welcome' => [
@@ -279,8 +304,8 @@ Every prompt, in every language. Per-script `type: tts|wav`:
 ```
 
 Placeholders replaced at runtime: `{name} {phone} {email} {count} {options}
-{plan} {status} {start} {end} {address} {auto_renew} {card} {price}
-{currency} {warnings} {attempts_left} {message} {zip}`. Missing translations
+{number} {plan} {status} {start} {end} {end_note} {address} {auto_renew} {card}
+{price} {currency} {purpose} {warnings} {attempts_left} {message} {zip}`. Missing translations
 fall back to English. **Please have a native speaker review the Yiddish and
 Hebrew prompts** — they are drafts.
 
@@ -289,14 +314,19 @@ Hebrew prompts** — they are drafts.
 Admin → **Scripts** page (login required):
 
 - **Prompt scripts**: change TTS text, switch any prompt between TTS and WAV,
-  set voice/language, and see the exact XML (`<Say>` / `<Play>`) it will
-  produce. Save writes `config/scripts.php` (backup: `config/scripts.php.bak`).
+  and see the exact XML (`<Say>` / `<Play>`) it will produce. WAV files come
+  from a dropdown of everything in `public/audio/` — refreshed on every page
+  load, so a fresh upload is selectable immediately. Voice and language are
+  not editable per script in the UI (they come from `config/config.php`).
+  Save writes `config/scripts.php` (backup: `config/scripts.php.bak`).
 - **Upload audio**: upload a `.wav`. It is converted to NetSapiens format —
   **mono, 8000 Hz, 16-bit** — and saved to `public/audio/`. Encoding is
   `pcm_s16le` by default; set `audio.target_encoding` to `pcm_mulaw` (PCMU)
   or `pcm_alaw` (PCMA) if NetSapiens requires G.711. ffmpeg is used when
   available (set `audio.ffmpeg_path`, e.g. `C:/ffmpeg/bin/ffmpeg.exe`);
   otherwise a built-in converter handles 16-bit PCM WAV input.
+- **Call flow** tab: renders both charts — the plain-language end-user view
+  (what the caller hears) and the technical view — from `docs/*.mmd`.
 
 ## Logging
 

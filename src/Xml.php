@@ -67,11 +67,15 @@ final class Xml
     }
 
     /**
-     * @param array{numDigits?:string,input?:string,timeout?:string,language?:string,model?:string,smartFormat?:string,numerals?:string,hints?:string} $attrs
+     * @param array{numDigits?:string,input?:string,timeout?:string,digitEndTimeout?:string,language?:string,model?:string,smartFormat?:string,numerals?:string,hints?:string} $attrs
      */
     public function gather(string $action, array $attrs, string $inner): string
     {
         $attrStr = ' action="' . $this->esc($action) . '"';
+        // NetSapiens accepts 'digitEndTimeout'; older docs use 'digitEndTimeOut'.
+        if (isset($attrs['digitEndTimeout']) && (string)$attrs['digitEndTimeout'] !== '') {
+            $attrStr .= ' digitEndTimeout="' . $this->esc((string)$attrs['digitEndTimeout']) . '"';
+        }
         foreach (['numDigits', 'input', 'timeout', 'language', 'model', 'smartFormat', 'numerals', 'hints'] as $name) {
             if (isset($attrs[$name]) && (string)$attrs[$name] !== '') {
                 $attrStr .= ' ' . $name . '="' . $this->esc((string)$attrs[$name]) . '"';

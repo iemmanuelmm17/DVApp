@@ -85,8 +85,22 @@ final class Flow
         }
         $text = $this->renderText((string)($entry['text'] ?? $key), $vars);
         $language = (string)($entry['language'] ?? $langInfo['tts_language'] ?? $this->config->get('audio.tts_default_language', 'en-US'));
-        $voice = (string)($entry['voice'] ?? $langInfo['voice'] ?? $this->config->get('audio.tts_default_voice', 'female'));
+        $voice = (string)($entry['voice'] ?? $langInfo['voice'] ?? $this->config->get('audio.tts_default_voice', 'male'));
         return $this->xml->say($text, $language, $voice);
+    }
+
+    /**
+     * How long to wait after the last digit. Single-digit menus end the
+     * moment one key is pressed; multi-digit entry (code, ZIP) waits for
+     * the caller to finish typing.
+     */
+    private function digitEndTimeout(string $numDigits): string
+    {
+        $isSingle = $numDigits !== '' && (int)$numDigits === 1;
+        return (string)$this->config->get(
+            $isSingle ? 'gather.digit_end_timeout_single' : 'gather.digit_end_timeout_multi',
+            $isSingle ? '1' : '3'
+        );
     }
 
     /** @param array<string,string> $vars */
@@ -95,7 +109,8 @@ final class Flow
         $attrs = [
             'numDigits' => $numDigits,
             'input' => 'dtmf',
-            'timeout' => (string)$this->config->get('gather.default_timeout', '5'),
+            'timeout' => (string)$this->config->get('gather.default_timeout', '3'),
+            'digitEndTimeout' => $this->digitEndTimeout($numDigits),
         ];
         return $this->xml->gather($this->xml->actionUrl($step, $extra), $attrs, $this->say($promptKey, $lang, $vars));
     }
@@ -107,6 +122,7 @@ final class Flow
         $attrs = [
             'input' => 'speech',
             'language' => (string)($langInfo['speech_language'] ?? 'en-US'),
+            'timeout' => (string)$this->config->get('gather.default_timeout', '3'),
         ];
         $model = (string)$this->config->get('gather.speech_model', '');
         if ($model !== '') {
@@ -217,6 +233,8 @@ final class Flow
             'main_menu' => $this->stepMainMenu($state, $digits, $key),
             'sub_select' => $this->stepSubSelect($state, $digits, $key),
             'sub_action' => $this->stepSubAction($state, $digits, $key),
+            'sub_purpose' => $this->stepSubPurpose($state, $digits, $key),
+            'renew_now' => $this->stepRenewNow($state, $digits, $key),
             'addr_zip' => $this->stepAddrZip($state, $digits, $key),
             'addr_line1' => $this->stepAddrLine1($state, $speech, $key),
             'addr_line2' => $this->stepAddrLine2($state, $speech, $key),
@@ -538,11 +556,113 @@ final class Flow
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);
         }
+        // Friendly: say how many there are, then read each one out, then ask.
+        $verbs = [$this->say('subscriptions_header', $lang, ['count' => (string)count($subs)])];
+        foreach ($subs as $i => $sub) {
+            $end = $this->fmtDate((string)($sub['end'] ?? ''));
+            $verbs[] = $this->say('subscription_list_item', $lang, [
+                'number' => (string)($i + 1),
+                'plan' => $this->planName($sub),
+                'status' => $this->statusWord((string)($sub['status'] ?? '')),
+                'end_note' => $end === '' ? 'It has no end date.' : 'It ends on ' . $end . '.',
+            ]);
+        }
+        // One key is enough for up to 9 subscriptions.
+        $numDigits = count($subs) > 9 ? '2' : '1';
+        $verbs[] = $this->gatherDtmf('sub_select', $numDigits, 'subscription_select', $lang);
         $this->save($state, 'sub_select', $key);
-        return $this->xml->response([
-            $this->say('subscriptions_header', $lang, ['count' => (string)count($subs)]),
-            $this->gatherDtmf('sub_select', '2', 'subscription_select', $lang),
-        ]);
+        return $this->xml->response($verbs);
+    }
+
+    /** Plan name from a subscription (defensive: API shape may vary). */
+    private function planName(array $sub): string
+    {
+        if (is_array($sub['plan'] ?? null)) {
+            return (string)($sub['plan']['name'] ?? $sub['plan']['title'] ?? 'your plan');
+        }
+        return (string)($sub['plan_name'] ?? $sub['plan'] ?? 'your plan');
+    }
+
+    /** Turn API status codes into words that sound natural when spoken. */
+    private function statusWord(string $status): string
+    {
+        $status = strtolower(trim($status));
+        return match ($status) {
+            '', 'active' => 'active',
+            'expired', 'ended', 'lapsed' => 'expired',
+            'cancelled', 'canceled' => 'cancelled',
+            'paused', 'hold', 'on_hold' => 'paused',
+            'pending' => 'pending',
+            default => str_replace('_', ' ', $status),
+        };
+    }
+
+    /**
+     * Plain-language description of what a subscription includes.
+     * Uses whichever fields the API returns; never fails.
+     */
+    private function describeSubscription(array $sub): string
+    {
+        $parts = [];
+        $plan = is_array($sub['plan'] ?? null) ? $sub['plan'] : [];
+        $name = $this->planName($sub);
+        if ($name !== '' && $name !== 'your plan') {
+            $parts[] = $name . ' plan';
+        }
+        $description = trim((string)($plan['description'] ?? $sub['description'] ?? ''));
+        if ($description !== '') {
+            $parts[] = $description;
+        }
+        $qty = (int)($sub['quantity'] ?? $plan['quantity'] ?? 0);
+        if ($qty > 1) {
+            $parts[] = $qty . ' copies';
+        }
+        // Delivery frequency, when present (e.g. interval = month, count = 1).
+        $interval = (string)($plan['interval'] ?? $sub['interval'] ?? '');
+        if ($interval !== '') {
+            $count = (int)($plan['interval_count'] ?? $sub['interval_count'] ?? 1);
+            $parts[] = 'delivered every ' . ($count > 1 ? $count . ' ' : '') . $interval . ($count > 1 ? 's' : '');
+        }
+        // Line items, when present.
+        $items = $sub['items'] ?? $plan['items'] ?? null;
+        if (is_array($items)) {
+            $names = [];
+            foreach ($items as $item) {
+                if (is_array($item)) {
+                    $label = trim((string)($item['name'] ?? $item['title'] ?? ''));
+                    if ($label !== '') {
+                        $names[] = $label;
+                    }
+                } elseif (is_string($item) && trim($item) !== '') {
+                    $names[] = trim($item);
+                }
+            }
+            if ($names !== []) {
+                $parts[] = implode(', ', $names);
+            }
+        }
+        return implode('. ', $parts);
+    }
+
+    /** True when the subscription has ended and will not renew by itself. */
+    private function needsRenewalFirst(array $sub): bool
+    {
+        $status = strtolower((string)($sub['status'] ?? ''));
+        $autoRenew = !empty($sub['auto_renew']);
+        if ($autoRenew) {
+            return false;
+        }
+        if (in_array($status, ['expired', 'ended', 'lapsed', 'cancelled', 'canceled', 'paused', 'pending'], true)) {
+            return true;
+        }
+        $end = (string)($sub['end'] ?? '');
+        if ($end !== '') {
+            $ts = strtotime($end);
+            if ($ts !== false && $ts < strtotime('today')) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @param array<string,mixed> $state */
@@ -588,12 +708,15 @@ final class Flow
     {
         $lang = (string)$state['language'];
         $subs = is_array($state['subscriptions'] ?? null) ? $state['subscriptions'] : [];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
         $index = (int)$digits - 1;
         if (!isset($subs[$index])) {
             $this->save($state, 'sub_select', $key);
             return $this->xml->response([
                 $this->say('subscription_not_found', $lang),
-                $this->gatherDtmf('sub_select', '2', 'subscription_select', $lang),
+                $this->gatherDtmf('sub_select', count($subs) > 9 ? '2' : '1', 'subscription_select', $lang),
             ]);
         }
         $state['subscription_id'] = (int)($subs[$index]['id'] ?? 0);
@@ -631,20 +754,115 @@ final class Flow
         }
         $sub = is_array($res['data']) ? $res['data'] : [];
         $state['subscription_detail'] = $sub;
-        $plan = is_array($sub['plan'] ?? null) ? (string)($sub['plan']['name'] ?? '') : '';
         $delivery = is_array($sub['delivery'] ?? null) ? $sub['delivery'] : [];
         $card = is_array($sub['card'] ?? null) ? (string)($sub['card']['last_four'] ?? '') : '';
+        $vars = [
+            'plan' => $this->planName($sub),
+            'status' => $this->statusWord((string)($sub['status'] ?? '')),
+            'start' => $this->fmtDate((string)($sub['start'] ?? '')),
+            'end' => $this->fmtDate((string)($sub['end'] ?? '')),
+            'address' => $this->fmtAddress($delivery),
+            'auto_renew' => !empty($sub['auto_renew']) ? 'on' : 'off',
+            'card' => $card,
+        ];
+        // No card on file: don't say "card on file ends in ." — say something useful.
+        $detailKey = $card === '' ? 'subscription_detail_no_card' : 'subscription_detail';
+
+        // If it has ended and won't renew itself, offer to renew right away
+        // instead of dropping the caller back to the main menu.
+        if ($this->needsRenewalFirst($sub)) {
+            $this->save($state, 'renew_now', $key);
+            return $this->xml->response([
+                $this->say($detailKey, $lang, $vars),
+                $this->gatherDtmf('renew_now', '1', 'renew_now_prompt', $lang, $vars),
+            ]);
+        }
+
         $this->save($state, 'sub_action', $key);
         return $this->xml->response([
-            $this->say('subscription_detail', $lang, [
-                'plan' => $plan,
-                'status' => (string)($sub['status'] ?? ''),
-                'start' => $this->fmtDate((string)($sub['start'] ?? '')),
-                'end' => $this->fmtDate((string)($sub['end'] ?? '')),
-                'address' => $this->fmtAddress($delivery),
-                'auto_renew' => !empty($sub['auto_renew']) ? 'on' : 'off',
-                'card' => $card,
-            ]),
+            $this->say($detailKey, $lang, $vars),
+            $this->gatherDtmf('sub_action', '1', 'sub_action_menu', $lang),
+        ]);
+    }
+
+    /**
+     * "Do you want to renew right away?" after telling the caller the
+     * subscription has ended. 1 = renew now (office completes the charge),
+     * 2 = hear the rest of the options.
+     * @param array<string,mixed> $state
+     */
+    private function stepRenewNow(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        if ($digits === '1') {
+            return $this->renewNow($state, $key);
+        }
+        if ($digits === '2') {
+            $this->save($state, 'sub_action', $key);
+            return $this->xml->response([
+                $this->gatherDtmf('sub_action', '1', 'sub_action_menu', $lang),
+            ]);
+        }
+        $this->save($state, 'renew_now', $key);
+        return $this->xml->response([
+            $this->say('invalid_input', $lang),
+            $this->gatherDtmf('renew_now', '1', 'renew_now_prompt', $lang),
+        ]);
+    }
+
+    /**
+     * Renew right away: read the renewal price/dates, then hand off to the
+     * office (card charging is disabled — the office completes the charge).
+     * @param array<string,mixed> $state
+     */
+    private function renewNow(array $state, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $customerId = (int)($state['customer_id'] ?? 0);
+        $subId = (int)($state['subscription_id'] ?? 0);
+        $token = (string)($state['session_token'] ?? '');
+        $res = $this->api->getRenewal($customerId, $subId, $token);
+        $vars = ['plan' => '', 'price' => '', 'currency' => '', 'start' => '', 'end' => ''];
+        if ($res['ok'] && is_array($res['data'])) {
+            $data = $res['data'];
+            $vars = [
+                'plan' => (string)($data['plan'] ?? ''),
+                'price' => $this->fmtMoney($data['price'] ?? ''),
+                'currency' => (string)($data['currency'] ?? ''),
+                'start' => $this->fmtDate((string)($data['start'] ?? '')),
+                'end' => $this->fmtDate((string)($data['end'] ?? '')),
+            ];
+        }
+        $state['subscription_id'] = 0;
+        $this->save($state, 'goodbye', $key);
+        // Only quote a price when the API gave us one.
+        $prompt = ($vars['price'] !== '') ? 'renew_now_transfer' : 'renew_now_transfer_simple';
+        return $this->xml->response([
+            $this->say($prompt, $lang, $vars),
+            $this->transferNumberVerb(),
+        ]);
+    }
+
+    /**
+     * Read what the subscription is for, then come back to the same menu.
+     * @param array<string,mixed> $state
+     */
+    private function stepSubPurpose(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $sub = is_array($state['subscription_detail'] ?? null) ? $state['subscription_detail'] : [];
+        $purpose = $sub === [] ? '' : $this->describeSubscription($sub);
+        if ($purpose === '') {
+            $purpose = 'this plan';
+        }
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        $this->save($state, 'sub_action', $key);
+        $verb = $this->say('subscription_purpose', $lang, ['purpose' => $purpose]);
+        // Replay the menu after the description so the caller isn't stranded.
+        return $this->xml->response([
+            $verb,
             $this->gatherDtmf('sub_action', '1', 'sub_action_menu', $lang),
         ]);
     }
@@ -653,7 +871,12 @@ final class Flow
     private function stepSubAction(array $state, string $digits, string $key): string
     {
         $lang = (string)$state['language'];
+        // 1 = what the subscription includes
         if ($digits === '1') {
+            return $this->stepSubPurpose($state, '', $key);
+        }
+        // 2 = change delivery address
+        if ($digits === '2') {
             $state['purpose'] = 'address';
             $state['address_draft'] = [];
             $this->save($state, 'addr_zip', $key);
@@ -662,11 +885,23 @@ final class Flow
                 $this->gatherDtmf('addr_zip', '5', 'address_zip_prompt', $lang),
             ]);
         }
-        if ($digits === '2') {
+        // 3 = auto renew
+        if ($digits === '3') {
             return $this->showAutoMenu($state, $key);
         }
-        if ($digits === '3') {
+        // 4 = renewal price
+        if ($digits === '4') {
             return $this->showRenewal($state, $key);
+        }
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($digits !== '5' && $digits !== '') {
+            $this->save($state, 'sub_action', $key);
+            return $this->xml->response([
+                $this->say('invalid_input', $lang),
+                $this->gatherDtmf('sub_action', '1', 'sub_action_menu', $lang),
+            ]);
         }
         return $this->goMainMenu($state, $key);
     }
@@ -847,6 +1082,9 @@ final class Flow
         $lang = (string)$state['language'];
         if ($digits === '3') {
             return $this->goMainMenu($state, $key);
+        }
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
         }
         if ($digits !== '1' && $digits !== '2') {
             $this->save($state, 'auto_menu', $key);
