@@ -1,0 +1,4 @@
+# DVApp admin login — copy to users.txt (same folder) and edit.
+# Format: one user per line: username:password
+# Keep this file OUTSIDE public/ (it already is). Never commit users.txt.
+admin:change-me-now

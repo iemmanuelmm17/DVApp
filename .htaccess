@@ -1,0 +1,10 @@
+# DVApp — project root guard.
+# If Apache's DocumentRoot points at the project root (d:/www/dvapp) instead of
+# d:/www/dvapp/public, block everything except public/.
+# Recommended setup: point DocumentRoot at public/ and this file is unused.
+
+Require all denied
+
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>

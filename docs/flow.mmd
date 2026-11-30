@@ -1,0 +1,62 @@
+flowchart TD
+    Start([Caller arrives<br/>NmsAni = caller ID]) --> Lang[Language menu<br/>1 English · 2 Yiddish · 3 Hebrew]
+    Lang --> Lookup["POST /callers/lookup"]
+    Lookup --> IsCustomer{is_customer?}
+    IsCustomer -- No --> NotFound[Not found<br/>Transfer to office]
+    IsCustomer -- Yes --> HasEmail{Email on file?}
+    HasEmail -- Yes --> Channel[Choose channel<br/>1 Text · 2 Email]
+    HasEmail -- No --> SendSMS["POST /verifications<br/>type=phone"]
+    Channel --> SendCode["POST /verifications<br/>type=phone or email"]
+    SendSMS --> EnterCode[Enter 6-digit code<br/>DTMF Gather]
+    SendCode --> EnterCode
+    EnterCode --> Check["POST /verifications/{id}/check"]
+    Check --> CodeOK{Code OK?}
+    CodeOK -- Wrong --> Wrong[Wrong code<br/>attempts_left → re-enter]
+    Wrong --> EnterCode
+    CodeOK -- Expired --> Resend[Code expired<br/>send new code]
+    Resend --> EnterCode
+    CodeOK -- OK --> Multi{More than<br/>one customer?}
+    Multi -- Yes --> PickCustomer[Choose customer<br/>1..N]
+    Multi -- No --> MainMenu[Main menu<br/>1 Subscriptions · 2 Address<br/>3 Auto-renew · 4 Renewal · 0 Office]
+    PickCustomer --> MainMenu
+
+    MainMenu -- "1" --> ListSubs["GET /customers/{id}/subscriptions"]
+    ListSubs --> PickSub[Choose subscription<br/>1..N]
+    PickSub --> Detail["GET .../subscriptions/{sid}<br/>read plan, dates, address, card"]
+    Detail --> SubMenu[Sub menu<br/>1 Address · 2 Auto-renew<br/>3 Renewal · 4 Back]
+
+    MainMenu -- "2" --> AddrList["GET subscriptions<br/>(pick one)"]
+    SubMenu -- "1" --> AddrList
+    AddrList --> AddrZIP[ZIP code<br/>5 digits, keypad]
+    AddrZIP --> AddrStreet[Street address<br/>speech]
+    AddrStreet --> AddrApt[Apartment / suite<br/>speech, or say skip]
+    AddrApt --> AddrCity[City<br/>speech]
+    AddrCity --> AddrState[State<br/>speech]
+    AddrState --> AddrConfirm[Confirm address<br/>1 Yes · 2 Again · 3 Cancel]
+    AddrConfirm -- "1" --> AddrPatch["PATCH .../subscriptions/{sid}<br/>delivery"]
+    AddrPatch --> AddrDone[Address updated<br/>+ warnings → Back]
+    AddrConfirm -- "2" --> AddrZIP
+    AddrConfirm -- "3" --> Back
+
+    MainMenu -- "3" --> AutoList["GET subscriptions<br/>(pick one)"]
+    SubMenu -- "2" --> AutoList
+    AutoList --> AutoShow["GET .../subscriptions/{sid}<br/>read current auto-renew"]
+    AutoShow --> AutoMenu[1 Turn on · 2 Turn off · 3 Back]
+    AutoMenu -- "1 or 2" --> AutoPatch["PATCH .../subscriptions/{sid}<br/>auto_renew"]
+    AutoPatch --> AutoDone[Auto-renew updated<br/>+ warnings → Back]
+    AutoMenu -- "3" --> Back
+
+    MainMenu -- "4" --> RenList["GET subscriptions<br/>(pick one)"]
+    SubMenu -- "3" --> RenList
+    RenList --> RenQuote["GET .../subscriptions/{sid}/renewal<br/>read price + dates + warnings"]
+    RenQuote --> RenOffice[To renew: call the office<br/>no card taking → Back]
+    RenOffice --> Back
+
+    SubMenu -- "4" --> MainMenu
+    AddrDone --> Back[Back menu<br/>1 Main menu · 0 Office]
+    AutoDone --> Back
+    Back -- "1" --> MainMenu
+    Back -- "0" --> Transfer[Transfer to office<br/>Forward]
+    MainMenu -- "0" --> Transfer
+    Transfer --> End([End call<br/>DELETE /session])
+    NotFound --> End

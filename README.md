@@ -1,1 +1,252 @@
-# DVApp
+# DVApp — Dee Voch phone IVR (NetSapiens Web Responder)
+
+PHP 8.5 web app that lets callers do what a Dee Voch customer can do in their
+online account, via a NetSapiens Web Responder. It talks to the
+[Dee Voch phone API](https://dev.deevoch.com/api/phone/v1) and returns
+NetSapiens XML verbs (`Response` / `Say` / `Play` / `Gather` / `Forward` /
+`Hangup`).
+
+**v1 scope (as requested): existing customers only, no credit-card taking.**
+New-customer signup, renew charges, and all card endpoints are disabled in
+code (`features.card_taking_enabled = false`). Callers who need those are
+transferred to the office.
+
+## What it does
+
+| Caller can… | API used |
+|---|---|
+| Pick language: 1 English, 2 Yiddish, 3 Hebrew (configurable) | — |
+| Verify with a 6-digit code by text or email | `POST /callers/lookup`, `POST /verifications`, `POST /verifications/{id}/check` |
+| Pick account (if the number has several) | session `customers[]` |
+| Hear subscriptions and full detail of one | `GET /customers/{id}/subscriptions`, `GET .../{sid}` |
+| Change delivery address (ZIP by keypad, street/city/state by voice) | `PATCH .../{sid}` |
+| Turn auto-renew on/off | `PATCH .../{sid}` |
+| Hear renewal price/dates for an ended subscription | `GET .../{sid}/renewal` |
+| Talk to the office / hang up | `<Forward>` / `<Hangup>` |
+
+Not in v1 (transfer to office): cancel/refund/pause, plan changes, paying by
+check/cash, new-customer signup, renewing/charging, missed/damaged issues.
+
+## Call flow diagram
+
+```mermaid
+flowchart TD
+    Start([Caller arrives<br/>NmsAni = caller ID]) --> Lang[Language menu<br/>1 English · 2 Yiddish · 3 Hebrew]
+    Lang --> Lookup["POST /callers/lookup"]
+    Lookup --> IsCustomer{is_customer?}
+    IsCustomer -- No --> NotFound[Not found<br/>Transfer to office]
+    IsCustomer -- Yes --> HasEmail{Email on file?}
+    HasEmail -- Yes --> Channel[Choose channel<br/>1 Text · 2 Email]
+    HasEmail -- No --> SendSMS["POST /verifications<br/>type=phone"]
+    Channel --> SendCode["POST /verifications<br/>type=phone or email"]
+    SendSMS --> EnterCode[Enter 6-digit code<br/>DTMF Gather]
+    SendCode --> EnterCode
+    EnterCode --> Check["POST /verifications/{id}/check"]
+    Check --> CodeOK{Code OK?}
+    CodeOK -- Wrong --> Wrong[Wrong code<br/>attempts_left → re-enter]
+    Wrong --> EnterCode
+    CodeOK -- Expired --> Resend[Code expired<br/>send new code]
+    Resend --> EnterCode
+    CodeOK -- OK --> Multi{More than<br/>one customer?}
+    Multi -- Yes --> PickCustomer[Choose customer<br/>1..N]
+    Multi -- No --> MainMenu[Main menu<br/>1 Subscriptions · 2 Address<br/>3 Auto-renew · 4 Renewal · 0 Office]
+    PickCustomer --> MainMenu
+
+    MainMenu -- "1" --> ListSubs["GET /customers/{id}/subscriptions"]
+    ListSubs --> PickSub[Choose subscription<br/>1..N]
+    PickSub --> Detail["GET .../subscriptions/{sid}<br/>read plan, dates, address, card"]
+    Detail --> SubMenu[Sub menu<br/>1 Address · 2 Auto-renew<br/>3 Renewal · 4 Back]
+
+    MainMenu -- "2" --> AddrList["GET subscriptions<br/>(pick one)"]
+    SubMenu -- "1" --> AddrList
+    AddrList --> AddrZIP[ZIP code<br/>5 digits, keypad]
+    AddrZIP --> AddrStreet[Street address<br/>speech]
+    AddrStreet --> AddrApt[Apartment / suite<br/>speech, or say skip]
+    AddrApt --> AddrCity[City<br/>speech]
+    AddrCity --> AddrState[State<br/>speech]
+    AddrState --> AddrConfirm[Confirm address<br/>1 Yes · 2 Again · 3 Cancel]
+    AddrConfirm -- "1" --> AddrPatch["PATCH .../subscriptions/{sid}<br/>delivery"]
+    AddrPatch --> AddrDone[Address updated<br/>+ warnings → Back]
+    AddrConfirm -- "2" --> AddrZIP
+    AddrConfirm -- "3" --> Back
+
+    MainMenu -- "3" --> AutoList["GET subscriptions<br/>(pick one)"]
+    SubMenu -- "2" --> AutoList
+    AutoList --> AutoShow["GET .../subscriptions/{sid}<br/>read current auto-renew"]
+    AutoShow --> AutoMenu[1 Turn on · 2 Turn off · 3 Back]
+    AutoMenu -- "1 or 2" --> AutoPatch["PATCH .../subscriptions/{sid}<br/>auto_renew"]
+    AutoPatch --> AutoDone[Auto-renew updated<br/>+ warnings → Back]
+    AutoMenu -- "3" --> Back
+
+    MainMenu -- "4" --> RenList["GET subscriptions<br/>(pick one)"]
+    SubMenu -- "3" --> RenList
+    RenList --> RenQuote["GET .../subscriptions/{sid}/renewal<br/>read price + dates + warnings"]
+    RenQuote --> RenOffice[To renew: call the office<br/>no card taking → Back]
+    RenOffice --> Back
+
+    SubMenu -- "4" --> MainMenu
+    AddrDone --> Back[Back menu<br/>1 Main menu · 0 Office]
+    AutoDone --> Back
+    Back -- "1" --> MainMenu
+    Back -- "0" --> Transfer[Transfer to office<br/>Forward]
+    MainMenu -- "0" --> Transfer
+    Transfer --> End([End call<br/>DELETE /session])
+    NotFound --> End
+```
+
+Source: `docs/flow.mmd` (renders on GitHub; paste into [mermaid.live](https://mermaid.live) to preview/edit).
+
+## Layout (Windows: project at `d:/www/dvapp`)
+
+```
+d:/www/dvapp/
+  public/            <- DocumentRoot (Apache/XAMPP)
+    index.php        admin web UI
+    responder.php    NetSapiens Web Responder (returns XML)
+    router.php       PHP built-in server router (dev only)
+    audio/           optional WAV files for <Play>
+  config/            <- OUTSIDE web root (never serve this)
+    config.php       every setting (API key, languages, voices, ...)
+    scripts.php      every spoken prompt, per language, TTS or WAV
+    users.txt        admin login: username:password per line
+    users.txt.example
+  src/               engine (no Composer, no DB, plain PHP 8.5)
+  storage/
+    logs/            ivr.log, api.log, admin.log, errors.log
+    state/           per-call JSON state (outside web root)
+  docs/flow.mmd      call flow diagram (Mermaid)
+  tools/test-api.php CLI tester for the Dee Voch API
+```
+
+## Setup on Windows
+
+1. Install PHP 8.5 (XAMPP or standalone) with the **cURL** extension enabled.
+2. Point Apache DocumentRoot at `d:/www/dvapp/public` (not the project root).
+   The root `.htaccess` denies everything if you point at the root by mistake.
+3. Make `storage/logs` and `storage/state` writable by the web-server user.
+4. Edit `config/config.php`:
+   - `deevoch_api.api_key` — paste the key Dee Voch sends you.
+   - `deevoch_api.base_url` — dev: `https://dev.deevoch.com/api/phone/v1`;
+     change to the live URL when you go live.
+   - `app.public_base_url` — e.g. `https://phone.example.com` (needed for
+     `<Play>` WAV URLs; leave empty for relative `<Gather action>` URLs).
+   - `flow.transfer_number` — office number for `<Forward>`.
+   - `audio.wav_base_url` — base URL for WAV files (if you use WAV prompts).
+5. Edit `config/users.txt` (copy from `users.txt.example`):
+   ```
+   admin:your-password
+   ```
+   Default in this repo: `admin:admin123` — **change it before going live.**
+6. Edit prompts in `config/scripts.php` (see below).
+
+### Test without a phone
+
+```bat
+php -S 127.0.0.1:8000 -t public public/router.php
+```
+
+Open `http://127.0.0.1:8000/` and log in. Use **Call simulator** to step
+through the IVR (same `OrigCallID`/`TermCallID` across steps keeps state),
+**API tester** to call Dee Voch endpoints directly, and **Logs** to read
+`storage/logs/*.log`. CLI tester:
+
+```bat
+php tools/test-api.php lookup 7185550199
+php tools/test-api.php zone 11219
+```
+
+## NetSapiens setup (v44.4)
+
+1. **Voice Services**: enable Text-To-Speech (for `<Say>`) and Speech
+   Recognition with Deepgram (for `<Gather input="speech">` — required for
+   address entry, since DTMF cannot enter letters). See NetSapiens docs:
+   “How Do I Configure and Use Text-To-Speech?” / “Speech Recognition?”.
+   Web Responders inherit these from the system user/domain.
+2. **System user**: route inbound calls through a system user (takes
+   ownership of the call — required for `<Forward>` to work), then forward
+   to a Dial Translation using the **To-Web** application.
+3. **Dial Translation**: destination = full URL of `responder.php`
+   (e.g. `https://phone.example.com/responder.php`), with tokens:
+   - `<HttpMethod=POST>` — POST the parameters (recommended).
+   - `<HttpSecret=...>` — optional; set the same value in
+     `config.php` → `netsapiens.http_secret` to verify signed requests.
+4. **WAV prompts** (optional): put `.wav` files in `public/audio/`, set
+   `audio.wav_base_url`, and change script entries to
+   `['type' => 'wav', 'file' => 'welcome.wav']`.
+
+### Why file-based call state (not PHP session)
+
+NetSapiens Core posts to the Web Responder without cookies, so
+`session_id()` cannot track a call. DVApp stores per-call state in
+`storage/state/<hash>.json`, keyed by `OrigCallID` + `TermCallID`
+(TTL 30 min, matching the Dee Voch session). Session tokens and
+verification IDs are never put in URLs.
+
+## Config reference (`config/config.php`)
+
+Everything is configurable — no code edits needed for normal changes:
+
+- `deevoch_api.*` — base URL, API key, timeout, SSL verify.
+- `features.*` — card taking / signup / address / auto-renew / renewal quote
+  switches. Card taking is **off** and the IVR never calls charge endpoints.
+- `languages[]` — phone menu options. Each entry: `key`, `label`, `option`
+  (1/2/3…), `tts_language` (BCP-47 for `<Say language>`), `speech_language`
+  (for `<Gather language>`), `voice` (for `<Say voice>`). Add a language by
+  adding a line here **and** a translation for every key in `scripts.php`.
+- `audio.*` — `default_type` (`tts`|`wav`), `wav_base_url`, TTS defaults.
+- `gather.*` — DTMF timeout, speech model / smartFormat / numerals.
+- `flow.*` — transfer number, code length, max attempts/loops, verification
+  channel, email fallback, close session on hangup.
+- `state.*`, `logging.*`, `admin.*` (users file, session lifetime, login
+  throttle), `netsapiens.http_secret`.
+
+## Scripts (`config/scripts.php`)
+
+Every prompt, in every language. Per-script `type: tts|wav`:
+
+```php
+'welcome' => [
+    'en' => ['type' => 'tts', 'text' => 'Thank you for calling Dee Voch.'],
+    'yi' => ['type' => 'tts', 'text' => '...'],
+    'he' => ['type' => 'tts', 'text' => '...'],
+    // WAV example: 'en' => ['type' => 'wav', 'file' => 'welcome.wav'],
+],
+```
+
+Placeholders replaced at runtime: `{name} {phone} {email} {count} {options}
+{plan} {status} {start} {end} {address} {auto_renew} {card} {price}
+{currency} {warnings} {attempts_left} {message} {zip}`. Missing translations
+fall back to English. **Please have a native speaker review the Yiddish and
+Hebrew prompts** — they are drafts.
+
+## Logging
+
+`storage/logs/ivr.log` (call steps), `api.log` (every Dee Voch request +
+response), `admin.log` (logins), `errors.log` (exceptions). Card numbers,
+security codes, one-time codes, session tokens, API keys and passwords are
+always redacted. Add log rotation (e.g. Windows Task Scheduler) if volume
+grows. Clean expired state from the admin dashboard or
+`StateStore::cleanup()`.
+
+## Security notes
+
+- `config/`, `src/`, `storage/` live outside `public/`; root `.htaccess`
+  denies access if DocumentRoot is misconfigured.
+- API key stays server-side only. Never log full card numbers/codes.
+- Admin: text-file login + CSRF + login throttling + HttpOnly session cookie.
+- `users.txt` is git-ignored — never commit it.
+
+## Open questions / recommendations
+
+1. **Speech recognition is required for address changes** (street/city/state
+   cannot be entered by keypad). If Deepgram is not available, set
+   `features.address_change_needs_speech = false` and callers transfer to
+   the office for address changes instead.
+2. **Yiddish/Hebrew TTS voices**: confirm `yi-US` / `he-IL` voice names in
+   your NetSapiens Voice Services config; adjust `voice` per language.
+3. **Landline callers**: SMS fails on landlines — DVApp offers email
+   verification when an email is on file, else transfers to the office.
+4. **Dev API**: card charges always decline on dev and SMS is not sent
+   (ask Dee Voch for test codes). All read-only flows work on dev.
+5. **WAV vs TTS**: TTS is configured everywhere for now; switch any prompt
+   to WAV by changing its `type` — no code change needed.

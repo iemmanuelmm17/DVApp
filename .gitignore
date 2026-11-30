@@ -1,0 +1,13 @@
+# Secrets and runtime data — never commit these
+config/users.txt
+config/config.local.php
+storage/logs/*.log
+storage/state/*.json
+storage/state/*.lock
+*.log
+
+# Local tooling
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
