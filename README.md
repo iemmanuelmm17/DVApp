@@ -20,7 +20,7 @@ false`) and those callers are transferred to the office.
 | Verify with a 6-digit code by text or email | `POST /callers/lookup`, `POST /verifications`, `POST /verifications/{id}/check` |
 | Pick account (if the number has several) | session `customers[]` |
 | Hear subscriptions and full detail of one | `GET /customers/{id}/subscriptions`, `GET .../{sid}` |
-| Change delivery address (ZIP by keypad, street/city/state by voice) | `PATCH .../{sid}` |
+| Change delivery address — ZIP by keypad, then **street + suite/floor by voice** (city/state filled in from the ZIP) | `GET /zones/{zip}` (or zippopotam.us), `PATCH .../{sid}` |
 | Turn auto-renew on/off | `PATCH .../{sid}` |
 | Hear renewal price/dates for an ended subscription | `GET .../{sid}/renewal` |
 | **Renew now, charging the card on file** (with amount confirmation) | `POST .../{sid}/renew` (configurable, `Idempotency-Key`) |
@@ -107,9 +107,10 @@ flowchart TD
 
     P -- "2" --> T["Hears: We will change the delivery address.<br/>Please say the new address when asked."]
     S -- "2" --> T
-    T --> U["ZIP code (keypad) → Street (say it) → Apartment (say it or skip)<br/>→ City (say it) → State (say it)"]
+    T --> U["ZIP code (keypad)<br/>→ Hears: Zip code 11219 is Brooklyn, New York.<br/>→ Street address (say it)<br/>→ Suite or floor (say it, or say skip)"]
     U --> V["Hears: The new address is ...<br/>Press 1 to confirm · 2 to change again · 3 to cancel"]
     V -- "1" --> W["Hears: Your delivery address has been updated.<br/>+ any warnings"]
+    U -. "ZIP not found" .-> U2["City (say it) → State (say it), then confirm as usual"]
 
     P -- "3" --> X["Hears: Auto renew is currently on.<br/>Press 1 to turn on · 2 to turn off · 3 main menu · 0 Office"]
     S -- "3" --> X
@@ -336,6 +337,9 @@ Everything is configurable — no code edits needed for normal changes:
   auto-renew / renewal quote
 - `renewal.*` — renew endpoint (method, path, extra body), idempotency prefix,
   confirmation and quote-only switch
+- `address.*` — ZIP → city/state lookup: `zip_lookup`
+  (`auto`/`deevoch_zones`/`zippopotam`/`none`), `zippopotam_url`, timeout,
+  `multiple_cities` (`first`/`ask`), `announce`
   switches. Card taking is **off** and the IVR never calls charge endpoints.
 - `languages[]` — phone menu options. Each entry: `key`, `label`, `option`
   (1/2/3…), `tts_language` (BCP-47 for `<Say language>`), `speech_language`
@@ -367,7 +371,8 @@ if `scripts.php` is missing). Per-script `type: tts|wav`:
 
 Placeholders replaced at runtime: `{name} {phone} {email} {count} {options}
 {number} {plan} {status} {start} {end} {end_note} {address} {auto_renew} {card}
-{price} {currency} {purpose} {warnings} {attempts_left} {message} {zip}`. Missing translations
+{price} {currency} {purpose} {warnings} {attempts_left} {message} {zip} {city}
+{state}`. Missing translations
 fall back to English. **Please have a native speaker review the Yiddish and
 Hebrew prompts** — they are drafts.
 
@@ -414,10 +419,15 @@ grows. Clean expired state from the admin dashboard or
 
 ## Open questions / recommendations
 
-1. **Speech recognition is required for address changes** (street/city/state
+1. **Speech recognition is required for address changes** (a street address
    cannot be entered by keypad). If Deepgram is not available, set
    `features.address_change_needs_speech = false` and callers transfer to
    the office for address changes instead.
+1a. **ZIP → city/state** uses `GET /zones/{zip}` when it returns a city/state,
+   otherwise `api.zippopotam.us`. Confirm which one you want with
+   `address.zip_lookup` (`auto` tries Dee Voch first). If neither is reachable
+   from the server, set it to `none` and callers are asked for city and state
+   by voice, as before.
 2. **Yiddish/Hebrew TTS voices**: confirm `yi-US` / `he-IL` voice names in
    your NetSapiens Voice Services config; adjust `voice` per language.
 3. **Landline callers**: SMS fails on landlines — DVApp offers email

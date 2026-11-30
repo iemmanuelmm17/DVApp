@@ -36,11 +36,17 @@ flowchart TD
     MainMenu -- "2" --> AddrList["GET subscriptions<br/>(pick one)"]
     SubMenu -- "2" --> AddrList
     AddrList --> AddrZIP[ZIP code<br/>5 digits, keypad]
-    AddrZIP --> AddrStreet[Street address<br/>speech]
-    AddrStreet --> AddrApt[Apartment / suite<br/>speech, or say skip]
-    AddrApt --> AddrCity[City<br/>speech]
-    AddrCity --> AddrState[State<br/>speech]
-    AddrState --> AddrConfirm[Confirm address<br/>1 Yes · 2 Again · 3 Cancel]
+    AddrZIP --> ZipLookup{"GET /zones/{zip}<br/>(fallback zippopotam.us)"}
+    ZipLookup -- "city + state found" --> AddrStreet["Street address<br/>speech"]
+    ZipLookup -- "not found" --> AddrStreet
+    AddrStreet --> AddrApt["Suite / floor / apt<br/>speech, or say skip"]
+    AddrApt --> NeedMore{"City / state<br/>still missing?"}
+    NeedMore -- "city" --> AddrCity["City<br/>speech"]
+    NeedMore -- "state" --> AddrState["State<br/>speech"]
+    NeedMore -- "no" --> AddrConfirm["Confirm address<br/>1 Yes · 2 Again · 3 Cancel"]
+    AddrCity --> AddrState
+    AddrCity --> AddrConfirm
+    AddrState --> AddrConfirm
     AddrConfirm -- "1" --> AddrPatch["PATCH .../subscriptions/{sid}<br/>delivery"]
     AddrPatch --> AddrDone[Address updated<br/>+ warnings → Back]
     AddrConfirm -- "2" --> AddrZIP

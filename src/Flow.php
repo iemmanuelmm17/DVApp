@@ -22,9 +22,10 @@ final class Flow
     private StateStore $state;
     private Logger $logger;
     private Xml $xml;
+    private ?ZipLookup $zipLookup;
 
     /** @param array<string,mixed> $scripts */
-    public function __construct(Config $config, array $scripts, DeeVochApi $api, StateStore $state, Logger $logger, Xml $xml)
+    public function __construct(Config $config, array $scripts, DeeVochApi $api, StateStore $state, Logger $logger, Xml $xml, ?ZipLookup $zipLookup = null)
     {
         $this->config = $config;
         $this->scripts = $scripts;
@@ -32,6 +33,7 @@ final class Flow
         $this->state = $state;
         $this->logger = $logger;
         $this->xml = $xml;
+        $this->zipLookup = $zipLookup;
     }
 
     // -- Script helpers -------------------------------------------------
@@ -77,15 +79,29 @@ final class Flow
         $langInfo = $this->config->languageByKey($lang);
         if ($entry === null) {
             $text = $this->renderText($key, $vars);
-            return $this->xml->say($text, $langInfo['tts_language'] ?? null, $langInfo['voice'] ?? null);
+            $language = trim((string)($langInfo['tts_language'] ?? ''));
+            $voice = trim((string)($langInfo['voice'] ?? ''));
+            return $this->xml->say(
+                $text,
+                $language !== '' ? $language : (string)$this->config->get('audio.tts_default_language', 'en-US'),
+                $voice !== '' ? $voice : (string)$this->config->get('audio.tts_default_voice', 'male')
+            );
         }
         $type = (string)($entry['type'] ?? $this->config->get('audio.default_type', 'tts'));
         if ($type === 'wav' && !empty($entry['file'])) {
             return $this->xml->play($this->xml->wavUrl((string)$entry['file']));
         }
         $text = $this->renderText((string)($entry['text'] ?? $key), $vars);
-        $language = (string)($entry['language'] ?? $langInfo['tts_language'] ?? $this->config->get('audio.tts_default_language', 'en-US'));
-        $voice = (string)($entry['voice'] ?? $langInfo['voice'] ?? $this->config->get('audio.tts_default_voice', 'male'));
+        // Voice and language come from config only (languages[] then
+        // audio.tts_default_*). Values left over in a script entry are ignored.
+        $language = trim((string)($langInfo['tts_language'] ?? ''));
+        if ($language === '') {
+            $language = (string)$this->config->get('audio.tts_default_language', 'en-US');
+        }
+        $voice = trim((string)($langInfo['voice'] ?? ''));
+        if ($voice === '') {
+            $voice = (string)$this->config->get('audio.tts_default_voice', 'male');
+        }
         return $this->xml->say($text, $language, $voice);
     }
 
@@ -928,11 +944,40 @@ final class Flow
         }
         $draft = is_array($state['address_draft'] ?? null) ? $state['address_draft'] : [];
         $draft['zip'] = $digits;
+        $draft['city'] = '';
+        $draft['state'] = '';
         $state['address_draft'] = $draft;
+
+        // Look the ZIP up so we only have to ask for the street.
+        $lookup = $this->zipLookup !== null
+            ? $this->zipLookup->resolve($digits)
+            : ['ok' => false, 'city' => '', 'state' => '', 'source' => '', 'multiple' => false, 'message' => ''];
+        $multiple = (bool)($lookup['multiple'] ?? false);
+        $askWhenMultiple = (string)$this->config->get('address.multiple_cities', 'first') === 'ask';
+        $resolved = (bool)($lookup['ok'] ?? false) && !($multiple && $askWhenMultiple);
+        $lookedUpCity = $resolved ? (string)($lookup['city'] ?? '') : '';
+        $lookedUpState = $resolved ? (string)($lookup['state'] ?? '') : '';
+
+        // Keep whatever the lookup did give us; anything missing is asked for.
+        $draft['city'] = $lookedUpCity;
+        $draft['state'] = $lookedUpState;
+        $state['address_draft'] = $draft;
+        $state['address_zip_known'] = $lookedUpCity !== '' && $lookedUpState !== '';
         $this->save($state, 'addr_line1', $key);
-        return $this->xml->response([
-            $this->gatherSpeech('addr_line1', 'address_line1_prompt', $lang),
-        ]);
+
+        $verbs = [];
+        if ($state['address_zip_known'] && (bool)$this->config->get('address.announce', true)) {
+            $verbs[] = $this->say('address_zip_found', $lang, [
+                'zip' => $digits,
+                'city' => $lookedUpCity,
+                'state' => $lookedUpState,
+            ]);
+        } elseif ($lookedUpCity === '' && $lookedUpState === '') {
+            // Nothing found: tell the caller we will ask for city and state.
+            $verbs[] = $this->say('address_zip_unknown', $lang);
+        }
+        $verbs[] = $this->gatherSpeech('addr_line1', 'address_line1_prompt', $lang);
+        return $this->xml->response($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -963,10 +1008,7 @@ final class Flow
         $value = trim($speech);
         $draft['address_line_2'] = (strtolower($value) === 'skip' || $value === '') ? '' : $value;
         $state['address_draft'] = $draft;
-        $this->save($state, 'addr_city', $key);
-        return $this->xml->response([
-            $this->gatherSpeech('addr_city', 'address_city_prompt', $lang),
-        ]);
+        return $this->continueAddress($state, $key);
     }
 
     /** @param array<string,mixed> $state */
@@ -983,10 +1025,7 @@ final class Flow
         $draft = is_array($state['address_draft'] ?? null) ? $state['address_draft'] : [];
         $draft['city'] = trim($speech);
         $state['address_draft'] = $draft;
-        $this->save($state, 'addr_state', $key);
-        return $this->xml->response([
-            $this->gatherSpeech('addr_state', 'address_state_prompt', $lang),
-        ]);
+        return $this->continueAddress($state, $key);
     }
 
     /** @param array<string,mixed> $state */
@@ -1004,10 +1043,33 @@ final class Flow
         $draft = is_array($state['address_draft'] ?? null) ? $state['address_draft'] : [];
         $draft['state'] = $value;
         $state['address_draft'] = $draft;
+        return $this->continueAddress($state, $key);
+    }
+
+    /**
+     * Ask only for the pieces we still need: city and state are skipped when
+     * the ZIP lookup already supplied them.
+     * @param array<string,mixed> $state
+     */
+    private function continueAddress(array $state, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $draft = is_array($state['address_draft'] ?? null) ? $state['address_draft'] : [];
+        if (trim((string)($draft['city'] ?? '')) === '') {
+            $this->save($state, 'addr_city', $key);
+            return $this->xml->response([
+                $this->gatherSpeech('addr_city', 'address_city_prompt', $lang),
+            ]);
+        }
+        if (trim((string)($draft['state'] ?? '')) === '') {
+            $this->save($state, 'addr_state', $key);
+            return $this->xml->response([
+                $this->gatherSpeech('addr_state', 'address_state_prompt', $lang),
+            ]);
+        }
         $this->save($state, 'addr_confirm', $key);
-        $address = $this->fmtAddress($draft);
         return $this->xml->response([
-            $this->gatherDtmf('addr_confirm', '1', 'address_confirm', $lang, ['address' => $address]),
+            $this->gatherDtmf('addr_confirm', '1', 'address_confirm', $lang, ['address' => $this->fmtAddress($draft)]),
         ]);
     }
 
@@ -1018,6 +1080,7 @@ final class Flow
         $draft = is_array($state['address_draft'] ?? null) ? $state['address_draft'] : [];
         if ($digits === '2') {
             $state['address_draft'] = [];
+            $state['address_zip_known'] = false;
             $this->save($state, 'addr_zip', $key);
             return $this->xml->response([
                 $this->gatherDtmf('addr_zip', '5', 'address_zip_prompt', $lang),

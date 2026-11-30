@@ -38,9 +38,10 @@ flowchart TD
 
     P -- "2" --> T["Hears: We will change the delivery address.<br/>Please say the new address when asked."]
     S -- "2" --> T
-    T --> U["ZIP code (keypad) → Street (say it) → Apartment (say it or skip)<br/>→ City (say it) → State (say it)"]
+    T --> U["ZIP code (keypad)<br/>→ Hears: Zip code 11219 is Brooklyn, New York.<br/>→ Street address (say it)<br/>→ Suite or floor (say it, or say skip)"]
     U --> V["Hears: The new address is ...<br/>Press 1 to confirm · 2 to change again · 3 to cancel"]
     V -- "1" --> W["Hears: Your delivery address has been updated.<br/>+ any warnings"]
+    U -. "ZIP not found" .-> U2["City (say it) → State (say it), then confirm as usual"]
 
     P -- "3" --> X["Hears: Auto renew is currently on.<br/>Press 1 to turn on · 2 to turn off · 3 main menu · 0 Office"]
     S -- "3" --> X

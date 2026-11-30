@@ -155,6 +155,7 @@ final class Admin
             . '<tr><th>API base URL</th><td>' . $this->esc((string)$this->config->get('deevoch_api.base_url', '')) . '</td></tr>'
             . '<tr><th>API key</th><td>' . ($apiKeySet ? 'set' : '<strong>NOT SET — edit config/config.php</strong>') . '</td></tr>'
             . '<tr><th>Card taking (new cards)</th><td>' . ((bool)$this->config->get('features.card_taking_enabled', false) ? 'ENABLED' : 'disabled') . '</td></tr>'
+            . '<tr><th>ZIP lookup (address)</th><td>' . $this->esc((string)$this->config->get('address.zip_lookup', 'auto')) . '</td></tr>'
             . '<tr><th>Renewal charge (card on file)</th><td>' . ((bool)$this->config->get('features.renewal_charge_enabled', true) ? 'enabled — ' : 'disabled — ')
             . $this->esc((string)$this->config->get('renewal.method', 'POST') . ' ' . (string)$this->config->get('renewal.path', '')) . '</td></tr>'
             . '<tr><th>Admin users</th><td>' . count($users) . ' (file: ' . $this->esc($this->auth->usersFile()) . ')</td></tr>'
@@ -455,14 +456,9 @@ final class Admin
                 } else {
                     $entryOut['file'] = $file;
                 }
-                // Voice/language are not editable in the UI any more; keep the
-                // values already in config/scripts.php so nothing is lost.
-                if (isset($entry['voice']) && (string)$entry['voice'] !== '') {
-                    $entryOut['voice'] = (string)$entry['voice'];
-                }
-                if (isset($entry['language']) && (string)$entry['language'] !== '') {
-                    $entryOut['language'] = (string)$entry['language'];
-                }
+                // Voice/language are not part of a script any more: they come
+                // from config/config.php (languages[] / audio.tts_default_*),
+                // so they are dropped here and never written back.
                 $new[(string)$key][(string)$lang] = $entryOut;
             }
         }
@@ -473,7 +469,7 @@ final class Admin
         }
         $exported = var_export($new, true);
         $header = "<?php\n/**\n * DVApp prompt scripts — edited via web UI on " . date('Y-m-d H:i:s')
-            . ".\n * Backup of previous version: config/scripts.php.bak\n *\n * Format per script: 'key' => ['en' => ['type' => 'tts', 'text' => '...'], ...]\n * type: 'tts' (<Say>) or 'wav' (<Play> with 'file').\n * Placeholders: {name} {phone} {email} {count} {options} {plan} {status}\n * {start} {end} {address} {auto_renew} {card} {price} {currency}\n * {warnings} {attempts_left} {message} {zip}\n */\n\ndeclare(strict_types=1);\n\nreturn " . $exported . ";\n";
+            . ".\n * Backup of previous version: config/scripts.php.bak\n *\n * Format per script: 'key' => ['en' => ['type' => 'tts', 'text' => '...'], ...]\n * type: 'tts' (<Say>) or 'wav' (<Play> with 'file').\n * Voice and language are NOT set per script — they come from the languages[]\n * list and audio.tts_default_* in config/config.php.\n * Placeholders: {name} {phone} {email} {count} {options} {plan} {status}\n * {start} {end} {address} {auto_renew} {card} {price} {currency}\n * {warnings} {attempts_left} {message} {zip}\n */\n\ndeclare(strict_types=1);\n\nreturn " . $exported . ";\n";
         if (@file_put_contents($scriptsFile, $header) === false) {
             return [false, 'Could not write config/scripts.php. Check file permissions.'];
         }

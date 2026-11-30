@@ -13,6 +13,7 @@ require_once __DIR__ . '/DeeVochApi.php';
 require_once __DIR__ . '/StateStore.php';
 require_once __DIR__ . '/Xml.php';
 require_once __DIR__ . '/AudioConverter.php';
+require_once __DIR__ . '/ZipLookup.php';
 require_once __DIR__ . '/Auth.php';
 require_once __DIR__ . '/Flow.php';
 require_once __DIR__ . '/Admin.php';

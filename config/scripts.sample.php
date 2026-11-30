@@ -10,20 +10,25 @@
  *
  * Format per script:
  *   'script_key' => [
- *       'en' => ['type' => 'tts', 'text' => '...', 'voice' => 'male', 'language' => 'en-US'],
+ *       'en' => ['type' => 'tts', 'text' => '...'],
  *       'yi' => ['type' => 'tts', 'text' => '...'],
  *       'he' => ['type' => 'tts', 'text' => '...'],
  *   ]
  *
  * type: 'tts' (<Say> text-to-speech) or 'wav' (<Play> audio file).
  *   tts needs 'text'. wav needs 'file' (filename under audio.wav_base_url
- *   or a full URL). 'voice'/'language' override config.php per script.
+ *   or a full URL).
+ *
+ * Voice and language are NOT set per script: they come from the selected
+ * language entry in config.php (languages[]: tts_language + voice), falling
+ * back to audio.tts_default_language and audio.tts_default_voice.
  *   Example wav entry:
  *   'en' => ['type' => 'wav', 'file' => 'welcome.wav'],
  *
  * Placeholders (replaced at runtime): {name} {phone} {email} {count}
- * {options} {plan} {status} {start} {end} {address} {auto_renew} {card}
- * {price} {currency} {warnings} {attempts_left} {message} {zip}
+ * {options} {number} {plan} {status} {start} {end} {end_note} {address}
+ * {auto_renew} {card} {price} {currency} {purpose} {warnings}
+ * {attempts_left} {message} {zip} {city} {state}
  *
  * Add a language: add it to config.php 'languages' and add an entry
  * for every key below. Missing entries fall back to English.
@@ -178,13 +183,23 @@ return [
         'yi' => ['type' => 'tts', 'text' => 'ביטע אריין דעם 5 שטעליגן זיפ קאוד.'],
         'he' => ['type' => 'tts', 'text' => 'נא להזין את קוד המיקוד בן 5 הספרות.'],
     ],
+    'address_zip_found' => [
+        'en' => ['type' => 'tts', 'text' => 'Zip code {zip} is {city}, {state}.'],
+        'yi' => ['type' => 'tts', 'text' => 'דער זיפ קאוד {zip} איז {city}, {state}.'],
+        'he' => ['type' => 'tts', 'text' => 'המיקוד {zip} הוא {city}, {state}.'],
+    ],
+    'address_zip_unknown' => [
+        'en' => ['type' => 'tts', 'text' => 'I could not look that zip code up, so I will ask for the city and state.'],
+        'yi' => ['type' => 'tts', 'text' => 'איך האב נישט געקענט טרעפן דעם זיפ קאוד, ממילא וועל איך פרעגן די שטאט און דעם שטאט.'],
+        'he' => ['type' => 'tts', 'text' => 'לא הצלחתי לאתר את המיקוד, ולכן אשאל את העיר ואת המדינה.'],
+    ],
     'address_line1_prompt' => [
         'en' => ['type' => 'tts', 'text' => 'Please say the street address.'],
         'yi' => ['type' => 'tts', 'text' => 'ביטע זאגט די גאס אדרעס.'],
         'he' => ['type' => 'tts', 'text' => 'נא לומר את כתובת הרחוב.'],
     ],
     'address_line2_prompt' => [
-        'en' => ['type' => 'tts', 'text' => 'Please say the apartment or suite, or say skip.'],
+        'en' => ['type' => 'tts', 'text' => 'Please say the suite, floor, or apartment number, or say skip.'],
         'yi' => ['type' => 'tts', 'text' => 'ביטע זאגט דעם אפארטמענט אדער סוויט, אדער זאגט סקיפ.'],
         'he' => ['type' => 'tts', 'text' => 'נא לומר את מספר הדירה או הסוויטה, או לומר דלג.'],
     ],

@@ -124,6 +124,24 @@ return [
     ],
 
     // ------------------------------------------------------------------
+    // Address change — ZIP -> city/state lookup.
+    // With a lookup, the caller only says the street and suite/floor; city and
+    // state are filled in automatically. If the lookup fails, the caller is
+    // asked for city and state instead.
+    // ------------------------------------------------------------------
+    'address' => [
+        // auto | deevoch_zones | zippopotam | none
+        'zip_lookup' => 'auto',
+        'zippopotam_url' => 'https://api.zippopotam.us/us/{zip}',
+        'timeout_seconds' => 5,
+        // Some ZIPs span several cities: 'first' takes the first result,
+        // 'ask' makes the caller say the city.
+        'multiple_cities' => 'first',
+        // Say "That is Brooklyn, New York" before asking for the street.
+        'announce' => true,
+    ],
+
+    // ------------------------------------------------------------------
     // Renewal charge — how the IVR renews with the card on file.
     // {customer_id} and {subscription_id} are replaced at runtime.
     // Check this against the Dee Voch API docs before going live.

@@ -1,0 +1,235 @@
+<?php
+/**
+ * ZIP -> city / state lookup.
+ *
+ * Used when a caller enters a 5-digit ZIP during an address change, so we do
+ * not have to ask for the city and state by voice.
+ *
+ * Providers (config `address.zip_lookup`):
+ *   auto           — Dee Voch zones first, then zippopotam.us (default)
+ *   deevoch_zones  — GET {api base}/zones/{zip}
+ *   zippopotam     — GET https://api.zippopotam.us/us/{zip}
+ *   none           — never look up; city and state are asked for
+ */
+
+declare(strict_types=1);
+
+final class ZipLookup
+{
+    private Config $config;
+    private DeeVochApi $api;
+    private Logger $logger;
+
+    public function __construct(Config $config, DeeVochApi $api, Logger $logger)
+    {
+        $this->config = $config;
+        $this->api = $api;
+        $this->logger = $logger;
+    }
+
+    /**
+     * @return array{ok:bool,city:string,state:string,source:string,multiple:bool,message:string}
+     */
+    public function resolve(string $zip): array
+    {
+        $zip = trim($zip);
+        $empty = ['ok' => false, 'city' => '', 'state' => '', 'source' => '', 'multiple' => false, 'message' => ''];
+        if (!preg_match('/^\d{5}$/', $zip)) {
+            return $empty + ['message' => 'Not a 5 digit ZIP code.'];
+        }
+        $provider = (string)$this->config->get('address.zip_lookup', 'auto');
+        $logFile = (string)$this->config->get('logging.ivr_log', 'ivr.log');
+
+        if ($provider === 'none') {
+            return $empty + ['message' => 'ZIP lookup is turned off.'];
+        }
+
+        $tried = [];
+        if ($provider === 'auto' || $provider === 'deevoch_zones') {
+            $tried[] = 'deevoch_zones';
+            $result = $this->fromDeeVoch($zip);
+            if ($result['ok']) {
+                $this->log($logFile, $zip, $result);
+                return $result;
+            }
+            if ($provider === 'deevoch_zones') {
+                return $result;
+            }
+        }
+        if ($provider === 'auto' || $provider === 'zippopotam') {
+            $tried[] = 'zippopotam';
+            $result = $this->fromZippopotam($zip);
+            $this->log($logFile, $zip, $result);
+            return $result;
+        }
+
+        return $empty + ['message' => 'Unknown ZIP lookup provider: ' . $provider];
+    }
+
+    /** @param array{ok:bool,city:string,state:string,source:string,multiple:bool,message:string} $result */
+    private function log(string $logFile, string $zip, array $result): void
+    {
+        $this->logger->info($logFile, 'ZIP lookup', [
+            'zip' => $zip,
+            'ok' => $result['ok'],
+            'city' => $result['city'],
+            'state' => $result['state'],
+            'source' => $result['source'],
+            'multiple' => $result['multiple'],
+        ]);
+    }
+
+    /** @return array{ok:bool,city:string,state:string,source:string,multiple:bool,message:string} */
+    private function fromDeeVoch(string $zip): array
+    {
+        $res = $this->api->getZone($zip);
+        if (!$res['ok']) {
+            return ['ok' => false, 'city' => '', 'state' => '', 'source' => 'deevoch_zones', 'multiple' => false,
+                'message' => (string)($res['error']['message'] ?? 'Zone lookup failed.')];
+        }
+        $data = $res['data'];
+        // Accept either a single zone object or a list of zones.
+        $zones = [];
+        if (is_array($data) && array_is_list($data)) {
+            foreach ($data as $zone) {
+                if (is_array($zone)) {
+                    $zones[] = $zone;
+                }
+            }
+        } elseif (is_array($data)) {
+            $zones[] = $data;
+        }
+        $cities = [];
+        $state = '';
+        foreach ($zones as $zone) {
+            $city = $this->pickString($zone, ['city', 'locality', 'place_name', 'name']);
+            $zoneState = $this->pickState($zone);
+            if ($city !== '' && !in_array($city, $cities, true)) {
+                $cities[] = $city;
+            }
+            if ($state === '' && $zoneState !== '') {
+                $state = $zoneState;
+            }
+        }
+        if ($cities === [] && $state === '') {
+            return ['ok' => false, 'city' => '', 'state' => '', 'source' => 'deevoch_zones', 'multiple' => false,
+                'message' => 'Zone response had no city or state.'];
+        }
+        return [
+            'ok' => $cities !== [] && $state !== '',
+            'city' => $cities[0] ?? '',
+            'state' => $state,
+            'source' => 'deevoch_zones',
+            'multiple' => count($cities) > 1,
+            'message' => '',
+        ];
+    }
+
+    /** @return array{ok:bool,city:string,state:string,source:string,multiple:bool,message:string} */
+    private function fromZippopotam(string $zip): array
+    {
+        $template = (string)$this->config->get('address.zippopotam_url', 'https://api.zippopotam.us/us/{zip}');
+        $url = str_replace('{zip}', rawurlencode($zip), $template);
+        $timeout = (int)$this->config->get('address.timeout_seconds', 5);
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return ['ok' => false, 'city' => '', 'state' => '', 'source' => 'zippopotam', 'multiple' => false, 'message' => 'HTTP client not available.'];
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => max(1, $timeout),
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_HTTPHEADER => ['Accept: application/json'],
+        ]);
+        $raw = curl_exec($ch);
+        $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        if ($raw === false || $status < 200 || $status >= 300) {
+            return ['ok' => false, 'city' => '', 'state' => '', 'source' => 'zippopotam', 'multiple' => false,
+                'message' => 'ZIP lookup service returned HTTP ' . $status . '.'];
+        }
+        $decoded = json_decode((string)$raw, true);
+        $places = is_array($decoded['places'] ?? null) ? $decoded['places'] : [];
+        $cities = [];
+        $state = '';
+        foreach ($places as $place) {
+            if (!is_array($place)) {
+                continue;
+            }
+            $city = trim((string)($place['place name'] ?? $place['place_name'] ?? ''));
+            if ($city !== '' && !in_array($city, $cities, true)) {
+                $cities[] = $city;
+            }
+            if ($state === '') {
+                $state = $this->stateCode((string)($place['state abbreviation'] ?? $place['state'] ?? ''));
+            }
+        }
+        if ($cities === [] || $state === '') {
+            return ['ok' => false, 'city' => '', 'state' => '', 'source' => 'zippopotam', 'multiple' => false,
+                'message' => 'No city/state found for that ZIP.'];
+        }
+        return [
+            'ok' => true,
+            'city' => $cities[0],
+            'state' => $state,
+            'source' => 'zippopotam',
+            'multiple' => count($cities) > 1,
+            'message' => '',
+        ];
+    }
+
+    /** @param array<string,mixed> $zone */
+    private function pickState(array $zone): string
+    {
+        $value = $zone['state'] ?? $zone['state_code'] ?? $zone['province'] ?? $zone['region'] ?? '';
+        if (is_array($value)) {
+            $value = $value['code'] ?? $value['abbreviation'] ?? $value['name'] ?? '';
+        }
+        return $this->stateCode((string)$value);
+    }
+
+    /** @param array<string,mixed> $row */
+    private function pickString(array $row, array $keys): string
+    {
+        foreach ($keys as $key) {
+            $value = $row[$key] ?? null;
+            if (is_string($value) && trim($value) !== '') {
+                return trim($value);
+            }
+        }
+        return '';
+    }
+
+    /** "New York" / "ny" -> "NY". Unknown values are passed through uppercased. */
+    private function stateCode(string $state): string
+    {
+        $state = trim($state);
+        if ($state === '') {
+            return '';
+        }
+        if (preg_match('/^[A-Za-z]{2}$/', $state)) {
+            return strtoupper($state);
+        }
+        $map = self::STATE_CODES;
+        $key = strtolower(preg_replace('/\s+/', ' ', $state) ?? $state);
+        return $map[$key] ?? strtoupper($state);
+    }
+
+    /** US state and territory names -> USPS codes. */
+    private const STATE_CODES = [
+        'alabama' => 'AL', 'alaska' => 'AK', 'arizona' => 'AZ', 'arkansas' => 'AR',
+        'california' => 'CA', 'colorado' => 'CO', 'connecticut' => 'CT', 'delaware' => 'DE',
+        'district of columbia' => 'DC', 'florida' => 'FL', 'georgia' => 'GA', 'hawaii' => 'HI',
+        'idaho' => 'ID', 'illinois' => 'IL', 'indiana' => 'IN', 'iowa' => 'IA',
+        'kansas' => 'KS', 'kentucky' => 'KY', 'louisiana' => 'LA', 'maine' => 'ME',
+        'maryland' => 'MD', 'massachusetts' => 'MA', 'michigan' => 'MI', 'minnesota' => 'MN',
+        'mississippi' => 'MS', 'missouri' => 'MO', 'montana' => 'MT', 'nebraska' => 'NE',
+        'nevada' => 'NV', 'new hampshire' => 'NH', 'new jersey' => 'NJ', 'new mexico' => 'NM',
+        'new york' => 'NY', 'north carolina' => 'NC', 'north dakota' => 'ND', 'ohio' => 'OH',
+        'oklahoma' => 'OK', 'oregon' => 'OR', 'pennsylvania' => 'PA', 'puerto rico' => 'PR',
+        'rhode island' => 'RI', 'south carolina' => 'SC', 'south dakota' => 'SD', 'tennessee' => 'TN',
+        'texas' => 'TX', 'utah' => 'UT', 'vermont' => 'VT', 'virginia' => 'VA',
+        'washington' => 'WA', 'west virginia' => 'WV', 'wisconsin' => 'WI', 'wyoming' => 'WY',
+        'american samoa' => 'AS', 'guam' => 'GU', 'northern mariana islands' => 'MP', 'virgin islands' => 'VI',
+    ];
+}
