@@ -154,7 +154,9 @@ final class Admin
             . '<tr><th>PHP</th><td>' . $this->esc(PHP_VERSION) . '</td></tr>'
             . '<tr><th>API base URL</th><td>' . $this->esc((string)$this->config->get('deevoch_api.base_url', '')) . '</td></tr>'
             . '<tr><th>API key</th><td>' . ($apiKeySet ? 'set' : '<strong>NOT SET — edit config/config.php</strong>') . '</td></tr>'
-            . '<tr><th>Card taking</th><td>' . ((bool)$this->config->get('features.card_taking_enabled', false) ? 'ENABLED' : 'disabled') . '</td></tr>'
+            . '<tr><th>Card taking (new cards)</th><td>' . ((bool)$this->config->get('features.card_taking_enabled', false) ? 'ENABLED' : 'disabled') . '</td></tr>'
+            . '<tr><th>Renewal charge (card on file)</th><td>' . ((bool)$this->config->get('features.renewal_charge_enabled', true) ? 'enabled — ' : 'disabled — ')
+            . $this->esc((string)$this->config->get('renewal.method', 'POST') . ' ' . (string)$this->config->get('renewal.path', '')) . '</td></tr>'
             . '<tr><th>Admin users</th><td>' . count($users) . ' (file: ' . $this->esc($this->auth->usersFile()) . ')</td></tr>'
             . '<tr><th>Log dir writable</th><td>' . (is_writable($logDir) ? 'yes' : 'NO — check permissions') . '</td></tr>'
             . '<tr><th>State dir writable</th><td>' . (is_writable($stateDir) ? 'yes' : 'NO — check permissions') . '</td></tr>'

@@ -48,12 +48,17 @@ return [
     ],
 
     // ------------------------------------------------------------------
-    // Feature flags — card taking is OFF. Even if the API supports charges,
-    // the IVR will never call renew / signups / card endpoints.
+    // Feature flags.
+    //   card_taking_enabled  — accepting NEW card numbers. Stays false: we
+    //                          never ask for a card number on the phone.
+    //   renewal_charge_enabled — renew an existing subscription by charging
+    //                          the card already on file. No card entry.
+    //   new_customer_signup_enabled — signup needs a new card, so it stays off.
     // ------------------------------------------------------------------
     'features' => [
         'card_taking_enabled' => false,
-        'new_customer_signup_enabled' => false, // existing customers only (v1)
+        'new_customer_signup_enabled' => false, // needs a new card
+        'renewal_charge_enabled' => true, // charge the card already on file
         'address_change_enabled' => true,
         'auto_renew_change_enabled' => true,
         'renewal_quote_enabled' => true,
@@ -116,6 +121,26 @@ return [
         'speech_model' => 'nova-2-general', // Deepgram; '' to omit
         'speech_smart_format' => 'yes',
         'speech_numerals' => 'yes',
+    ],
+
+    // ------------------------------------------------------------------
+    // Renewal charge — how the IVR renews with the card on file.
+    // {customer_id} and {subscription_id} are replaced at runtime.
+    // Check this against the Dee Voch API docs before going live.
+    // ------------------------------------------------------------------
+    'renewal' => [
+        'method' => 'POST',
+        'path' => 'customers/{customer_id}/subscriptions/{subscription_id}/renew',
+        // Extra JSON fields sent with the renew call (leave empty if none).
+        'body' => [],
+        // Idempotency-Key prefix; a stable per-attempt suffix is added so a
+        // double key-press cannot charge twice.
+        'idempotency_key_prefix' => 'ivr-renew',
+        // Ask the caller to confirm the amount before charging.
+        'require_confirmation' => true,
+        // Offer "renew" on the renewal quote, not only when a subscription
+        // has already ended.
+        'offer_on_quote' => true,
     ],
 
     // ------------------------------------------------------------------

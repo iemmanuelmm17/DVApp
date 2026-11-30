@@ -24,7 +24,12 @@ flowchart TD
     Q2 --> R["Hears: Subscription 1 Year plan. Status active.<br/>From ... to ... Delivery address: ...<br/>Auto renew is on. Card on file ends in 4242."]
     R --> R2{Ended and<br/>not auto-renewing?}
     R2 -- Yes --> R3["Hears: This subscription has ended and will not renew by itself.<br/>Would you like to renew it right away?<br/>Press 1 to renew now, or press 2 to hear your other options."]
-    R3 -- "1" --> R4["Hears: Great. The renewal price is $120.00 USD,<br/>covering January 1 to December 31.<br/>I will connect you with our office to complete the renewal right now. Please hold."]
+    R3 -- "1" --> R4["Hears: The renewal price is $120.00 USD,<br/>covering January 1 to December 31.<br/>To renew now and charge the card on file ending in 4242, press 1.<br/>Press 2 to go back without renewing. Press 0 for our office."]
+    R4 -- "1" --> R5["Hears: Your subscription has been renewed.<br/>1 Year plan is now active from January 1 to December 31."]
+    R4 -- "2" --> S
+    R5 --> AA
+    R4 -- "card declined" --> R6["Hears: The card on file could not be charged,<br/>so the renewal did not go through.<br/>I will transfer you to our office. Please hold."]
+    R6 --> AB
     R3 -- "2" --> S
     R2 -- No --> S["Hears: What would you like to do with this subscription?<br/>1 Hear what it includes · 2 Change address<br/>3 Auto renew · 4 Renewal price · 5 Main menu · 0 Office"]
 
@@ -41,7 +46,8 @@ flowchart TD
     S -- "3" --> X
     X -- "1 or 2" --> Y["Hears: Auto renew is now on/off."]
 
-    P -- "4" --> Z["Hears: To renew the 1 Year plan, the price is ...<br/>It would run from ... to ...<br/>To renew, please call our office."]
+    P -- "4" --> Z["Hears: To renew the 1 Year plan, the price is ...<br/>It would run from ... to ...<br/>Then: press 1 to renew now with the card on file, 2 to go back."]
+    Z -- "1" --> R4
     S -- "4" --> Z
 
     W --> AA["Hears: Press 1 to go back to the main menu.<br/>Press 0 to speak with our office."]

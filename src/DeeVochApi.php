@@ -184,6 +184,40 @@ final class DeeVochApi
         return $this->request('GET', 'customers/' . $customerId . '/subscriptions/' . $subscriptionId . '/renewal', null, $sessionToken);
     }
 
+    /**
+     * Renew a subscription by charging the card already on file.
+     * No card details are ever sent from here — that is what keeps the IVR
+     * out of PCI scope.
+     *
+     * Endpoint is configurable (config.renewal.*) because the exact path can
+     * differ between API versions.
+     *
+     * @param array<string,mixed> $extraBody
+     * @return array{ok:bool,status:int,data:mixed,warnings:list<string>,error:array<string,mixed>|null,raw:mixed}
+     */
+    public function renewSubscription(
+        int $customerId,
+        int $subscriptionId,
+        string $sessionToken,
+        string $idempotencyKey,
+        array $extraBody = []
+    ): array {
+        $method = (string)$this->config->get('renewal.method', 'POST');
+        $template = (string)$this->config->get('renewal.path', 'customers/{customer_id}/subscriptions/{subscription_id}/renew');
+        $path = str_replace(
+            ['{customer_id}', '{subscription_id}'],
+            [(string)$customerId, (string)$subscriptionId],
+            $template
+        );
+        $configuredBody = $this->config->get('renewal.body', []);
+        $body = array_merge(is_array($configuredBody) ? $configuredBody : [], $extraBody);
+        $headers = [];
+        if ($idempotencyKey !== '') {
+            $headers['Idempotency-Key'] = $idempotencyKey;
+        }
+        return $this->request($method, $path, $body === [] ? null : $body, $sessionToken, $headers);
+    }
+
     // -- Signup helpers (read-only; charges stay disabled) -------------
 
     public function getZone(string $zip): array

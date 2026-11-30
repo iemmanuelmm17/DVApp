@@ -27,7 +27,6 @@ flowchart TD
     Detail --> NeedsRenew{Ended and<br/>auto-renew off?}
     NeedsRenew -- Yes --> RenewNow[Hear detail<br/>1 Renew now · 2 Other options]
     RenewNow -- "1" --> RenewFlow["GET .../renewal<br/>read price + dates"]
-    RenewFlow --> RenewTransfer[Transfer to office<br/>to complete the renewal]
     RenewNow -- "2" --> SubMenu
     NeedsRenew -- No --> SubMenu[Sub menu<br/>1 What it includes · 2 Address<br/>3 Auto-renew · 4 Renewal price<br/>5 Main menu · 0 Office]
 
@@ -58,8 +57,12 @@ flowchart TD
     MainMenu -- "4" --> RenList["GET subscriptions<br/>(pick one)"]
     SubMenu -- "4" --> RenList
     RenList --> RenQuote["GET .../subscriptions/{sid}/renewal<br/>read price + dates + warnings"]
-    RenQuote --> RenOffice[To renew: call the office<br/>no card taking → Back]
-    RenOffice --> Back
+    RenewFlow --> RenQuote
+    RenQuote --> RenConfirm[Read quote<br/>1 Charge card on file · 2 Back · 0 Office]
+    RenConfirm -- "1" --> RenCharge["POST .../{sid}/renew<br/>Idempotency-Key = call + subscription"]
+    RenCharge -- OK --> RenDone[Renewed<br/>new start/end → Back]
+    RenCharge -- "declined / no card" --> RenDeclined[Say why<br/>Transfer to office]
+    RenConfirm -- "2" --> Back
 
     SubMenu -- "5" --> MainMenu
     AddrDone --> Back[Back menu<br/>1 Main menu · 0 Office]

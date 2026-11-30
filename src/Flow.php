@@ -235,6 +235,7 @@ final class Flow
             'sub_action' => $this->stepSubAction($state, $digits, $key),
             'sub_purpose' => $this->stepSubPurpose($state, $digits, $key),
             'renew_now' => $this->stepRenewNow($state, $digits, $key),
+            'renew_confirm' => $this->stepRenewConfirm($state, $digits, $key),
             'addr_zip' => $this->stepAddrZip($state, $digits, $key),
             'addr_line1' => $this->stepAddrLine1($state, $speech, $key),
             'addr_line2' => $this->stepAddrLine2($state, $speech, $key),
@@ -787,7 +788,7 @@ final class Flow
 
     /**
      * "Do you want to renew right away?" after telling the caller the
-     * subscription has ended. 1 = renew now (office completes the charge),
+     * subscription has ended. 1 = go to the price + charge confirmation,
      * 2 = hear the rest of the options.
      * @param array<string,mixed> $state
      */
@@ -811,12 +812,18 @@ final class Flow
     }
 
     /**
-     * Renew right away: read the renewal price/dates, then hand off to the
-     * office (card charging is disabled — the office completes the charge).
+     * "Renew right away" after a subscription has ended: show the quote, then
+     * offer to charge the card on file. When charging is switched off, read
+     * the quote and hand the caller to the office instead.
      * @param array<string,mixed> $state
      */
     private function renewNow(array $state, string $key): string
     {
+        // Same screen as the renewal-price option: read the quote, then ask
+        // the caller to confirm charging the card on file.
+        if ((bool)$this->config->get('features.renewal_charge_enabled', true)) {
+            return $this->showRenewal($state, $key);
+        }
         $lang = (string)$state['language'];
         $customerId = (int)($state['customer_id'] ?? 0);
         $subId = (int)($state['subscription_id'] ?? 0);
@@ -1137,16 +1144,168 @@ final class Flow
         }
         $data = is_array($res['data']) ? $res['data'] : [];
         $warnings = implode(' ', $res['warnings']);
+        $card = is_array($data['card'] ?? null) ? (string)($data['card']['last_four'] ?? '') : (string)($data['card_last_four'] ?? '');
+        if ($card === '') {
+            // Quote may not include the card; fall back to the subscription we
+            // already read for this caller.
+            $detail = is_array($state['subscription_detail'] ?? null) ? $state['subscription_detail'] : [];
+            $card = is_array($detail['card'] ?? null) ? (string)($detail['card']['last_four'] ?? '') : '';
+        }
+        // Remember the quote so the confirmation can repeat the amount and the
+        // charge call can be tied to exactly what the caller agreed to.
+        $state['renewal_quote'] = [
+            'plan' => (string)($data['plan'] ?? ''),
+            'price' => (string)($data['price'] ?? ''),
+            'currency' => (string)($data['currency'] ?? ''),
+            'start' => (string)($data['start'] ?? ''),
+            'end' => (string)($data['end'] ?? ''),
+        ];
+        $vars = [
+            'plan' => (string)($data['plan'] ?? ''),
+            'price' => $this->fmtMoney($data['price'] ?? ''),
+            'currency' => (string)($data['currency'] ?? ''),
+            'start' => $this->fmtDate((string)($data['start'] ?? '')),
+            'end' => $this->fmtDate((string)($data['end'] ?? '')),
+            'warnings' => $warnings,
+            'card' => $card,
+        ];
+        $canCharge = (bool)$this->config->get('features.renewal_charge_enabled', true)
+            && (bool)$this->config->get('renewal.offer_on_quote', true);
+        if (!$canCharge) {
+            // Read-only mode: just the quote, caller finishes in the office.
+            $this->save($state, 'back', $key);
+            return $this->xml->response([
+                $this->say('renewal_detail', $lang, $vars),
+                $this->gatherDtmf('back', '1', 'back_menu', $lang),
+            ]);
+        }
+        // New idempotency key per confirmation screen, so pressing 1 twice
+        // (or a network retry) can never charge twice.
+        $state['renewal_card'] = $card;
+        $state['renewal_attempt'] = (int)($state['renewal_attempt'] ?? 0) + 1;
+        // Stays the same for the rest of the call, so retries dedupe.
+        $state['renewal_idempotency_key'] = $this->renewalIdempotencyKey($state);
+        $this->save($state, 'renew_confirm', $key);
+        // If the quote does not include the card, still allow the charge with
+        // a prompt that does not name a card.
+        $prompt = $card === '' ? 'renew_confirm_prompt_generic' : 'renew_confirm_prompt';
+        return $this->xml->response([
+            $this->say('renewal_detail', $lang, $vars),
+            $this->gatherDtmf('renew_confirm', '1', $prompt, $lang, $vars),
+        ]);
+    }
+
+    /**
+     * Idempotency key for a renewal charge: one per call + subscription, so a
+     * second key-press or a retry after an unclear response cannot charge the
+     * card twice. The API dedupes repeats of the same key.
+     */
+    private function renewalIdempotencyKey(array $state): string
+    {
+        $prefix = (string)$this->config->get('renewal.idempotency_key_prefix', 'ivr-renew');
+        $call = (string)($state['_key'] ?? '');
+        if ($call === '') {
+            $call = (string)($state['ani'] ?? '');
+        }
+        $seed = $call . '|' . (string)($state['customer_id'] ?? '') . '|' . (string)($state['subscription_id'] ?? '');
+        return $prefix . '-' . substr(hash('sha256', $seed), 0, 32);
+    }
+
+    /**
+     * "Press 1 to charge the card on file" — the only place that charges.
+     * @param array<string,mixed> $state
+     */
+    private function stepRenewConfirm(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($digits === '2') {
+            return $this->goMainMenu($state, $key);
+        }
+        if ($digits !== '1') {
+            $card = (string)($state['renewal_card'] ?? '');
+            $prompt = $card === '' ? 'renew_confirm_prompt_generic' : 'renew_confirm_prompt';
+            $this->save($state, 'renew_confirm', $key);
+            return $this->xml->response([
+                $this->say('invalid_input', $lang),
+                $this->gatherDtmf('renew_confirm', '1', $prompt, $lang, ['card' => $card]),
+            ]);
+        }
+        return $this->chargeRenewal($state, $key);
+    }
+
+    /**
+     * Charge the card on file and renew. Card numbers never reach us; the
+     * API uses what the customer already has on their account.
+     * @param array<string,mixed> $state
+     */
+    private function chargeRenewal(array $state, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $customerId = (int)($state['customer_id'] ?? 0);
+        $subId = (int)($state['subscription_id'] ?? 0);
+        $token = (string)($state['session_token'] ?? '');
+        if ($customerId <= 0 || $subId <= 0 || $token === '') {
+            return $this->transfer($state, $key);
+        }
+        $idempotencyKey = (string)($state['renewal_idempotency_key'] ?? '');
+        if ($idempotencyKey === '') {
+            $idempotencyKey = $this->renewalIdempotencyKey($state);
+        }
+
+        $res = $this->api->renewSubscription($customerId, $subId, $token, $idempotencyKey);
+        $warnings = implode(' ', $res['warnings']);
+
+        if ($res['ok']) {
+            $data = is_array($res['data']) ? $res['data'] : [];
+            // The API may return the renewed subscription directly, or wrap it.
+            $sub = is_array($data['subscription'] ?? null) ? $data['subscription'] : $data;
+            $quote = is_array($state['renewal_quote'] ?? null) ? $state['renewal_quote'] : [];
+            $state['subscription_id'] = 0;
+            $state['renewal_quote'] = [];
+            $state['renewal_idempotency_key'] = '';
+            $this->save($state, 'back', $key);
+            $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal charged', [
+                'customer_id' => $customerId,
+                'subscription_id' => $subId,
+                'warnings' => $warnings,
+            ]);
+            return $this->xml->response([
+                $this->say('renew_success', $lang, [
+                    'plan' => $this->planName($sub) !== 'your plan' ? $this->planName($sub) : (string)($quote['plan'] ?? ''),
+                    'start' => $this->fmtDate((string)($sub['start'] ?? $quote['start'] ?? '')),
+                    'end' => $this->fmtDate((string)($sub['end'] ?? $quote['end'] ?? '')),
+                    'price' => $this->fmtMoney($quote['price'] ?? ''),
+                    'currency' => (string)($quote['currency'] ?? ''),
+                    'warnings' => $warnings,
+                ]),
+                $this->gatherDtmf('back', '1', 'back_menu', $lang),
+            ]);
+        }
+
+        $code = (string)($res['error']['code'] ?? '');
+        $message = (string)($res['error']['message'] ?? '');
+        if ($code === 'session_required') {
+            return $this->sessionExpired($state, $key);
+        }
+        // Card problems end the self-service path: no card on file, declined,
+        // or expired. Say what happened, then hand over to the office.
+        if (in_array($code, ['card_required', 'card_declined', 'card_expired', 'insufficient_funds', 'payment_failed'], true)) {
+            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal charge failed', [
+                'subscription_id' => $subId,
+                'code' => $code,
+            ]);
+            $this->save($state, 'goodbye', $key);
+            return $this->xml->response([
+                $this->say('renew_declined', $lang, ['message' => $message]),
+                $this->transferNumberVerb(),
+            ]);
+        }
         $this->save($state, 'back', $key);
         return $this->xml->response([
-            $this->say('renewal_detail', $lang, [
-                'plan' => (string)($data['plan'] ?? ''),
-                'price' => $this->fmtMoney($data['price'] ?? ''),
-                'currency' => (string)($data['currency'] ?? ''),
-                'start' => $this->fmtDate((string)($data['start'] ?? '')),
-                'end' => $this->fmtDate((string)($data['end'] ?? '')),
-                'warnings' => $warnings,
-            ]),
+            $this->say('renew_failed', $lang, ['message' => $message]),
             $this->gatherDtmf('back', '1', 'back_menu', $lang),
         ]);
     }

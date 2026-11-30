@@ -6,10 +6,11 @@ online account, via a NetSapiens Web Responder. It talks to the
 NetSapiens XML verbs (`Response` / `Say` / `Play` / `Gather` / `Forward` /
 `Hangup`).
 
-**v1 scope (as requested): existing customers only, no credit-card taking.**
-New-customer signup, renew charges, and all card endpoints are disabled in
-code (`features.card_taking_enabled = false`). Callers who need those are
-transferred to the office.
+**Scope: existing customers only. No new card entry — but renewals do work.**
+The IVR never asks for a card number; it can only charge the card that is
+already on the account (`features.renewal_charge_enabled = true`). New-customer
+signup needs a new card, so it stays off (`features.card_taking_enabled =
+false`) and those callers are transferred to the office.
 
 ## What it does
 
@@ -22,76 +23,113 @@ transferred to the office.
 | Change delivery address (ZIP by keypad, street/city/state by voice) | `PATCH .../{sid}` |
 | Turn auto-renew on/off | `PATCH .../{sid}` |
 | Hear renewal price/dates for an ended subscription | `GET .../{sid}/renewal` |
+| **Renew now, charging the card on file** (with amount confirmation) | `POST .../{sid}/renew` (configurable, `Idempotency-Key`) |
 | Talk to the office / hang up | `<Forward>` / `<Hangup>` |
 
-Not in v1 (transfer to office): cancel/refund/pause, plan changes, paying by
-check/cash, new-customer signup, renewing/charging, missed/damaged issues.
+Still transfer to office: cancel/refund/pause, plan changes, paying by
+check/cash, entering a new card, new-customer signup, missed/damaged issues.
+
+### Renewing from the phone
+
+1. Caller picks a subscription (or arrives via "renew right away" when it has
+   ended and won't auto-renew).
+2. The IVR reads the quote: plan, price, currency, new start/end dates.
+3. It asks: *"To renew now and charge the card on file ending in 4242, press 1."*
+4. On `1` it calls the renew endpoint once, with an `Idempotency-Key` that is
+   stable for that call + subscription, so a double key-press or a retry cannot
+   charge twice.
+5. Success → *"Your subscription has been renewed … from … to …"*. Declined /
+   no card → the caller hears why and is transferred to the office. Nothing is
+   ever captured by keystroke.
+
+Endpoint and body are config, not code — check them against the Dee Voch docs
+before going live:
+
+```php
+'renewal' => [
+    'method' => 'POST',
+    'path' => 'customers/{customer_id}/subscriptions/{subscription_id}/renew',
+    'body' => [],                        // extra JSON fields, if any
+    'idempotency_key_prefix' => 'ivr-renew',
+    'require_confirmation' => true,
+    'offer_on_quote' => true,            // false = quote only, no charge
+],
+```
+
+Test it safely from the CLI (dry run unless you add `--confirm`):
+
+```bat
+php tools/test-api.php renewal 42 9001 <session_token>
+php tools/test-api.php renew 42 9001 <session_token>
+php tools/test-api.php renew 42 9001 <session_token> --confirm
+```
 
 ## Call flow diagram
 
 ```mermaid
 flowchart TD
-    Start([Caller arrives<br/>NmsAni = caller ID]) --> Lang[Language menu<br/>1 English · 2 Yiddish · 3 Hebrew]
-    Lang --> Lookup["POST /callers/lookup"]
-    Lookup --> IsCustomer{is_customer?}
-    IsCustomer -- No --> NotFound[Not found<br/>Transfer to office]
-    IsCustomer -- Yes --> HasEmail{Email on file?}
-    HasEmail -- Yes --> Channel[Choose channel<br/>1 Text · 2 Email]
-    HasEmail -- No --> SendSMS["POST /verifications<br/>type=phone"]
-    Channel --> SendCode["POST /verifications<br/>type=phone or email"]
-    SendSMS --> EnterCode[Enter 6-digit code<br/>DTMF Gather]
-    SendCode --> EnterCode
-    EnterCode --> Check["POST /verifications/{id}/check"]
-    Check --> CodeOK{Code OK?}
-    CodeOK -- Wrong --> Wrong[Wrong code<br/>attempts_left → re-enter]
-    Wrong --> EnterCode
-    CodeOK -- Expired --> Resend[Code expired<br/>send new code]
-    Resend --> EnterCode
-    CodeOK -- OK --> Multi{More than<br/>one customer?}
-    Multi -- Yes --> PickCustomer[Choose customer<br/>1..N]
-    Multi -- No --> MainMenu[Main menu<br/>1 Subscriptions · 2 Address<br/>3 Auto-renew · 4 Renewal · 0 Office]
-    PickCustomer --> MainMenu
+    A([Caller rings]) --> B["Hears: Thank you for calling Dee Voch.<br/>Press 1 for English · 2 for Yiddish · 3 for Hebrew"]
+    B --> C{Do we know<br/>this number?}
+    C -- No --> D["Hears: We do not have an account for this phone number.<br/>I will transfer you to our office."]
+    C -- Yes --> E["Hears: Thank you. I found your account. Let us verify you first."]
+    E --> F{Email on file?}
+    F -- Yes --> G["Hears: To verify you, we will send a 6 digit code.<br/>For a text message, press 1. For email, press 2."]
+    F -- No --> H["Hears: We sent a code by text message. Please read it to me."]
+    G --> H
+    H --> I["Hears: Please enter the 6 digit code now."]
+    I --> J{Code<br/>correct?}
+    J -- Wrong --> K["Hears: That code is not correct. You have tries left.<br/>Please enter the code again."]
+    K --> I
+    J -- Expired --> L["Hears: The code has expired. We will send a new code."]
+    L --> H
+    J -- Yes --> M["Hears: Thank you, you are verified."]
+    M --> N{More than one<br/>person on this number?}
+    N -- Yes --> O["Hears: This phone number has more than one account.<br/>Press 1 for name 1 · Press 2 for name 2"]
+    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices · 0 Office"]
+    O --> P
 
-    MainMenu -- "1" --> ListSubs["GET /customers/{id}/subscriptions"]
-    ListSubs --> PickSub[Choose subscription<br/>1..N]
-    PickSub --> Detail["GET .../subscriptions/{sid}<br/>read plan, dates, address, card"]
-    Detail --> SubMenu[Sub menu<br/>1 Address · 2 Auto-renew<br/>3 Renewal · 4 Back]
+    P -- "1" --> Q["Hears: You have 2 subscriptions on your account. Here they are.<br/>Subscription 1: 1 Year plan. It is active. It ends on January 1, 2027.<br/>Subscription 2: 6 Month plan. It is expired. It ends on March 3, 2026."]
+    Q --> Q2["Hears: Press the number of the subscription you would like,<br/>or press 0 to speak with our office."]
+    Q2 --> R["Hears: Subscription 1 Year plan. Status active.<br/>From ... to ... Delivery address: ...<br/>Auto renew is on. Card on file ends in 4242."]
+    R --> R2{Ended and<br/>not auto-renewing?}
+    R2 -- Yes --> R3["Hears: This subscription has ended and will not renew by itself.<br/>Would you like to renew it right away?<br/>Press 1 to renew now, or press 2 to hear your other options."]
+    R3 -- "1" --> R4["Hears: The renewal price is $120.00 USD,<br/>covering January 1 to December 31.<br/>To renew now and charge the card on file ending in 4242, press 1.<br/>Press 2 to go back without renewing. Press 0 for our office."]
+    R4 -- "1" --> R5["Hears: Your subscription has been renewed.<br/>1 Year plan is now active from January 1 to December 31."]
+    R4 -- "2" --> S
+    R5 --> AA
+    R4 -- "card declined" --> R6["Hears: The card on file could not be charged,<br/>so the renewal did not go through.<br/>I will transfer you to our office. Please hold."]
+    R6 --> AB
+    R3 -- "2" --> S
+    R2 -- No --> S["Hears: What would you like to do with this subscription?<br/>1 Hear what it includes · 2 Change address<br/>3 Auto renew · 4 Renewal price · 5 Main menu · 0 Office"]
 
-    MainMenu -- "2" --> AddrList["GET subscriptions<br/>(pick one)"]
-    SubMenu -- "1" --> AddrList
-    AddrList --> AddrZIP[ZIP code<br/>5 digits, keypad]
-    AddrZIP --> AddrStreet[Street address<br/>speech]
-    AddrStreet --> AddrApt[Apartment / suite<br/>speech, or say skip]
-    AddrApt --> AddrCity[City<br/>speech]
-    AddrCity --> AddrState[State<br/>speech]
-    AddrState --> AddrConfirm[Confirm address<br/>1 Yes · 2 Again · 3 Cancel]
-    AddrConfirm -- "1" --> AddrPatch["PATCH .../subscriptions/{sid}<br/>delivery"]
-    AddrPatch --> AddrDone[Address updated<br/>+ warnings → Back]
-    AddrConfirm -- "2" --> AddrZIP
-    AddrConfirm -- "3" --> Back
+    S -- "1" --> T0["Hears: This subscription is for: 1 Year plan, delivered every 12 months.<br/>(then the same options are repeated)"]
+    T0 --> S
 
-    MainMenu -- "3" --> AutoList["GET subscriptions<br/>(pick one)"]
-    SubMenu -- "2" --> AutoList
-    AutoList --> AutoShow["GET .../subscriptions/{sid}<br/>read current auto-renew"]
-    AutoShow --> AutoMenu[1 Turn on · 2 Turn off · 3 Back]
-    AutoMenu -- "1 or 2" --> AutoPatch["PATCH .../subscriptions/{sid}<br/>auto_renew"]
-    AutoPatch --> AutoDone[Auto-renew updated<br/>+ warnings → Back]
-    AutoMenu -- "3" --> Back
+    P -- "2" --> T["Hears: We will change the delivery address.<br/>Please say the new address when asked."]
+    S -- "2" --> T
+    T --> U["ZIP code (keypad) → Street (say it) → Apartment (say it or skip)<br/>→ City (say it) → State (say it)"]
+    U --> V["Hears: The new address is ...<br/>Press 1 to confirm · 2 to change again · 3 to cancel"]
+    V -- "1" --> W["Hears: Your delivery address has been updated.<br/>+ any warnings"]
 
-    MainMenu -- "4" --> RenList["GET subscriptions<br/>(pick one)"]
-    SubMenu -- "3" --> RenList
-    RenList --> RenQuote["GET .../subscriptions/{sid}/renewal<br/>read price + dates + warnings"]
-    RenQuote --> RenOffice[To renew: call the office<br/>no card taking → Back]
-    RenOffice --> Back
+    P -- "3" --> X["Hears: Auto renew is currently on.<br/>Press 1 to turn on · 2 to turn off · 3 main menu · 0 Office"]
+    S -- "3" --> X
+    X -- "1 or 2" --> Y["Hears: Auto renew is now on/off."]
 
-    SubMenu -- "4" --> MainMenu
-    AddrDone --> Back[Back menu<br/>1 Main menu · 0 Office]
-    AutoDone --> Back
-    Back -- "1" --> MainMenu
-    Back -- "0" --> Transfer[Transfer to office<br/>Forward]
-    MainMenu -- "0" --> Transfer
-    Transfer --> End([End call<br/>DELETE /session])
-    NotFound --> End
+    P -- "4" --> Z["Hears: To renew the 1 Year plan, the price is ...<br/>It would run from ... to ...<br/>Then: press 1 to renew now with the card on file, 2 to go back."]
+    Z -- "1" --> R4
+    S -- "4" --> Z
+
+    W --> AA["Hears: Press 1 to go back to the main menu.<br/>Press 0 to speak with our office."]
+    Y --> AA
+    Z --> AA
+    S -- "5" --> P
+    AA -- "1" --> P
+    AA -- "0" --> AB["Hears: I will transfer you to our office. Please hold."]
+    P -- "0" --> AB
+    S -- "0" --> AB
+    X -- "0" --> AB
+    Q2 -- "0" --> AB
+    AB --> AC([Call ends<br/>Thank you for calling Dee Voch. Goodbye.])
 ```
 
 Source: `docs/flow.mmd` (renders on GitHub; paste into [mermaid.live](https://mermaid.live) to preview/edit).
@@ -128,7 +166,12 @@ flowchart TD
     Q2 --> R["Hears: Subscription 1 Year plan. Status active.<br/>From ... to ... Delivery address: ...<br/>Auto renew is on. Card on file ends in 4242."]
     R --> R2{Ended and<br/>not auto-renewing?}
     R2 -- Yes --> R3["Hears: This subscription has ended and will not renew by itself.<br/>Would you like to renew it right away?<br/>Press 1 to renew now, or press 2 to hear your other options."]
-    R3 -- "1" --> R4["Hears: Great. The renewal price is $120.00 USD,<br/>covering January 1 to December 31.<br/>I will connect you with our office to complete the renewal right now. Please hold."]
+    R3 -- "1" --> R4["Hears: The renewal price is $120.00 USD,<br/>covering January 1 to December 31.<br/>To renew now and charge the card on file ending in 4242, press 1.<br/>Press 2 to go back without renewing. Press 0 for our office."]
+    R4 -- "1" --> R5["Hears: Your subscription has been renewed.<br/>1 Year plan is now active from January 1 to December 31."]
+    R4 -- "2" --> S
+    R5 --> AA
+    R4 -- "card declined" --> R6["Hears: The card on file could not be charged,<br/>so the renewal did not go through.<br/>I will transfer you to our office. Please hold."]
+    R6 --> AB
     R3 -- "2" --> S
     R2 -- No --> S["Hears: What would you like to do with this subscription?<br/>1 Hear what it includes · 2 Change address<br/>3 Auto renew · 4 Renewal price · 5 Main menu · 0 Office"]
 
@@ -145,7 +188,8 @@ flowchart TD
     S -- "3" --> X
     X -- "1 or 2" --> Y["Hears: Auto renew is now on/off."]
 
-    P -- "4" --> Z["Hears: To renew the 1 Year plan, the price is ...<br/>It would run from ... to ...<br/>To renew, please call our office."]
+    P -- "4" --> Z["Hears: To renew the 1 Year plan, the price is ...<br/>It would run from ... to ...<br/>Then: press 1 to renew now with the card on file, 2 to go back."]
+    Z -- "1" --> R4
     S -- "4" --> Z
 
     W --> AA["Hears: Press 1 to go back to the main menu.<br/>Press 0 to speak with our office."]
@@ -288,7 +332,10 @@ verification IDs are never put in URLs.
 Everything is configurable — no code edits needed for normal changes:
 
 - `deevoch_api.*` — base URL, API key, timeout, SSL verify.
-- `features.*` — card taking / signup / address / auto-renew / renewal quote
+- `features.*` — new-card taking / signup / **renewal charge** / address /
+  auto-renew / renewal quote
+- `renewal.*` — renew endpoint (method, path, extra body), idempotency prefix,
+  confirmation and quote-only switch
   switches. Card taking is **off** and the IVR never calls charge endpoints.
 - `languages[]` — phone menu options. Each entry: `key`, `label`, `option`
   (1/2/3…), `tts_language` (BCP-47 for `<Say language>`), `speech_language`

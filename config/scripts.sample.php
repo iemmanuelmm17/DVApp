@@ -234,9 +234,34 @@ return [
         'he' => ['type' => 'tts', 'text' => 'לא הצלחנו לשנות חידוש אוטומטי. {message}'],
     ],
     'renewal_detail' => [
-        'en' => ['type' => 'tts', 'text' => 'To renew the {plan} plan, the price is {price} {currency}. It would run from {start} to {end}. {warnings} To renew, please call our office.'],
-        'yi' => ['type' => 'tts', 'text' => 'צו ריניו דעם {plan} פלאן איז דער פרייז {price} {currency}. עס וואלט געלויפן פון {start} ביז {end}. {warnings} צו ריניו ביטע רופט אונזער אפיס.'],
-        'he' => ['type' => 'tts', 'text' => 'כדי לחדש את תוכנית {plan}, המחיר הוא {price} {currency}. זה יפעל מ-{start} עד {end}. {warnings} כדי לחדש, נא להתקשר למשרד שלנו.'],
+        'en' => ['type' => 'tts', 'text' => 'To renew the {plan} plan, the price is {price} {currency}. It would run from {start} to {end}. {warnings}'],
+        'yi' => ['type' => 'tts', 'text' => 'צו ריניו דעם {plan} פלאן איז דער פרייז {price} {currency}. עס וואלט געלויפן פון {start} ביז {end}. {warnings}'],
+        'he' => ['type' => 'tts', 'text' => 'כדי לחדש את תוכנית {plan}, המחיר הוא {price} {currency}. זה יפעל מ-{start} עד {end}. {warnings}'],
+    ],
+    'renew_confirm_prompt' => [
+        'en' => ['type' => 'tts', 'text' => 'To renew now and charge the card on file ending in {card}, press 1. To go back without renewing, press 2. To speak with our office, press 0.'],
+        'yi' => ['type' => 'tts', 'text' => 'צו רינוען יעצט און באלאסטירן די קארט אויף רעקארד וואס ענדיגט זיך מיט {card}, דריקט 1. צו גיין צוריק אן רינוען, דריקט 2. צו רעדן מיט אונזער אפיס, דריקט 0.'],
+        'he' => ['type' => 'tts', 'text' => 'לחדש עכשיו ולחייב את הכרטיס הרשום המסתיים ב-{card}, לחץ 1. לחזרה בלי לחדש, לחץ 2. לדבר עם המשרד שלנו, לחץ 0.'],
+    ],
+    'renew_confirm_prompt_generic' => [
+        'en' => ['type' => 'tts', 'text' => 'To renew now and charge the card on file, press 1. To go back without renewing, press 2. To speak with our office, press 0.'],
+        'yi' => ['type' => 'tts', 'text' => 'צו רינוען יעצט און באלאסטירן די קארט אויף רעקארד, דריקט 1. צוריקצוגיין אן רינוען, דריקט 2. צו רעדן מיט אונזער אפיס, דריקט 0.'],
+        'he' => ['type' => 'tts', 'text' => 'לחדש עכשיו ולחייב את הכרטיס הרשום, לחץ 1. לחזרה בלי לחדש, לחץ 2. לדבר עם המשרד שלנו, לחץ 0.'],
+    ],
+    'renew_success' => [
+        'en' => ['type' => 'tts', 'text' => 'Your subscription has been renewed. {plan} is now active from {start} to {end}. {warnings}'],
+        'yi' => ['type' => 'tts', 'text' => 'אייער אבאנעמענט איז רינוט געווארן. {plan} איז יעצט אקטיוו פון {start} ביז {end}. {warnings}'],
+        'he' => ['type' => 'tts', 'text' => 'המנוי שלך חודש. {plan} פעיל כעת מ-{start} עד {end}. {warnings}'],
+    ],
+    'renew_declined' => [
+        'en' => ['type' => 'tts', 'text' => 'The card on file could not be charged, so the renewal did not go through. {message} I will transfer you to our office to sort it out. Please hold.'],
+        'yi' => ['type' => 'tts', 'text' => 'מען האט נישט געקענט באלאסטירן די קארט אויף רעקארד, ממילא איז דער ריניו נישט דורכגעגאנגען. {message} איך וועל אייך אריבערפירן צו אונזער אפיס. ביטע האלטט.'],
+        'he' => ['type' => 'tts', 'text' => 'לא ניתן היה לחייב את הכרטיס הרשום, ולכן החידוש לא עבר. {message} אעביר אותך למשרד שלנו. נא להמתין.'],
+    ],
+    'renew_failed' => [
+        'en' => ['type' => 'tts', 'text' => 'We could not renew the subscription. {message} To finish the renewal, please call our office.'],
+        'yi' => ['type' => 'tts', 'text' => 'מיר האבן נישט געקענט רינוען דעם אבאנעמענט. {message} צו ענדיגן דעם ריניו ביטע רופט אונזער אפיס.'],
+        'he' => ['type' => 'tts', 'text' => 'לא הצלחנו לחדש את המנוי. {message} להשלמת החידוש נא להתקשר למשרד שלנו.'],
     ],
     'renewal_no_card' => [
         'en' => ['type' => 'tts', 'text' => 'There is no card on this subscription. To renew, please call our office.'],
