@@ -269,6 +269,20 @@ final class Admin
             }
         }
 
+        // --- Delete an uploaded WAV --------------------------------------
+        if ($method === 'POST' && (string)($_POST['action'] ?? '') === 'delete_audio') {
+            if (!$this->auth->csrfValid((string)($_POST['csrf'] ?? ''))) {
+                $error = 'Invalid CSRF token.';
+            } else {
+                [$ok, $msg] = $this->handleAudioDelete((string)($_POST['file'] ?? ''));
+                if ($ok) {
+                    $message = $msg;
+                } else {
+                    $error = $msg;
+                }
+            }
+        }
+
         $uploadDir = (string)$this->config->get('audio.upload_dir', __DIR__ . '/../public/audio');
         $encoding = (string)$this->config->get('audio.target_encoding', 'pcm_s16le');
         $rate = (int)$this->config->get('audio.target_sample_rate', 8000);
@@ -281,14 +295,47 @@ final class Admin
         // Names for the WAV dropdowns. Rebuilt on every page load, so a new
         // upload shows up in the dropdown immediately after it finishes.
         $wavNames = array_map(static fn(string $f): string => basename($f), $files);
+        // Which prompts currently point at each uploaded file.
+        $usedBy = [];
+        foreach ($this->scripts as $key => $byLang) {
+            if (!is_array($byLang)) {
+                continue;
+            }
+            foreach ($byLang as $lang => $entry) {
+                if (!is_array($entry)) {
+                    continue;
+                }
+                $ref = basename((string)($entry['file'] ?? ''));
+                if ($ref !== '') {
+                    $usedBy[$ref][] = $key . ' / ' . $lang;
+                }
+            }
+        }
+
         if ($files === []) {
             $audioFiles = '<p class="muted">No WAV files yet. Upload one above, then pick it in a script.</p>';
         } else {
-            $audioFiles = '<table><tr><th>File</th><th>Size</th><th>Modified</th></tr>';
-            foreach ($files as $file) {
-                $audioFiles .= '<tr><td>' . $this->esc(basename($file)) . '</td><td>'
-                    . $this->esc(number_format(((int)@filesize($file)) / 1024, 1) . ' KB') . '</td><td>'
-                    . $this->esc(date('Y-m-d H:i', (int)@filemtime($file))) . '</td></tr>';
+            $audioFiles = '<table><tr><th>File</th><th>Size</th><th>Used by</th><th>Modified</th><th>Delete</th></tr>';
+            foreach ($files as $fileName) {
+                $base = basename($fileName);
+                $used = $usedBy[$base] ?? [];
+                $usedText = $used === [] ? '<span class="muted">not used</span>' : $this->esc(implode(', ', $used));
+                // Confirmation text, shown before the delete goes ahead.
+                $confirm = 'Permanently delete "' . $base . '"?'
+                    . "\n\nThis cannot be undone. The file is removed from public/audio/ "
+                    . 'and any prompt using it will stop playing it.'
+                    . ($used === []
+                        ? "\n\nNo prompts are using it."
+                        : "\n\nUsed by: " . implode(', ', $used));
+                $audioFiles .= '<tr><td>' . $this->esc($base) . '</td><td>'
+                    . $this->esc(number_format(((int)@filesize($fileName)) / 1024, 1) . ' KB') . '</td><td>'
+                    . $usedText . '</td><td>'
+                    . $this->esc(date('Y-m-d H:i', (int)@filemtime($fileName))) . '</td><td>'
+                    . '<form method="post" action="index.php?page=scripts" data-confirm="' . $this->esc($confirm) . '" style="margin:0">'
+                    . '<input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '">'
+                    . '<input type="hidden" name="action" value="delete_audio">'
+                    . '<input type="hidden" name="file" value="' . $this->esc($base) . '">'
+                    . '<button type="submit">Delete</button></form></td></tr>';
             }
             $audioFiles .= '</table>';
         }
@@ -303,7 +350,12 @@ final class Admin
             . '<input type="hidden" name="action" value="upload_audio">'
             . '<input type="file" name="audio" accept=".wav,audio/wav,audio/x-wav" required> '
             . '<button type="submit">Upload &amp; convert</button></form>'
-            . $audioFiles . '</div>';
+            . '<p class="muted"><strong>Deleting a WAV is permanent.</strong> Deleted files cannot be '
+            . 'recovered — you would have to upload and convert them again.</p>'
+            . $audioFiles
+            . '<script>document.querySelectorAll("form[data-confirm]").forEach(function(f){'
+            . 'f.addEventListener("submit",function(e){if(!window.confirm(f.getAttribute("data-confirm"))){e.preventDefault();}});'
+            . '});</script></div>';
 
         // --- Scripts editor ----------------------------------------------
         $rows = '';
@@ -426,6 +478,68 @@ final class Admin
         $this->scripts = $new;
         $this->logger->info((string)$this->config->get('logging.admin_log', 'admin.log'), 'Scripts saved via web UI');
         return [true, 'Scripts saved to config/scripts.php (backup: config/scripts.php.bak).'];
+    }
+
+    /**
+     * Permanently remove an uploaded WAV from the audio folder.
+     * Refuses anything that is not a plain .wav name inside that folder.
+     * @return array{0:bool,1:string}
+     */
+    private function handleAudioDelete(string $name): array
+    {
+        $name = trim($name);
+        if ($name === '') {
+            return [false, 'No file name supplied.'];
+        }
+        // No paths, no traversal, only plain .wav names.
+        if ($name !== basename($name) || str_contains($name, '..') || str_contains($name, '/') || str_contains($name, '\\')) {
+            return [false, 'Invalid file name.'];
+        }
+        if (!preg_match('/\.[wW][aA][vV]$/', $name)) {
+            return [false, 'Only .wav files can be deleted here.'];
+        }
+        $uploadDir = (string)$this->config->get('audio.upload_dir', __DIR__ . '/../public/audio');
+        $dir = realpath($uploadDir);
+        if ($dir === false) {
+            return [false, 'Audio folder not found.'];
+        }
+        $path = $dir . DIRECTORY_SEPARATOR . $name;
+        $real = realpath($path);
+        if ($real === false || !is_file($real)) {
+            return [false, 'File not found: ' . $name];
+        }
+        // Final guard: the resolved file must sit directly in the audio folder.
+        if (dirname($real) !== $dir) {
+            return [false, 'Refusing to delete a file outside the audio folder.'];
+        }
+        $size = (int)@filesize($real);
+        if (!@unlink($real)) {
+            return [false, 'Could not delete ' . $name . '. Close any program using it and try again.'];
+        }
+        $this->logger->info(
+            (string)$this->config->get('logging.admin_log', 'admin.log'),
+            'Audio deleted',
+            ['file' => $name, 'bytes' => $size]
+        );
+
+        // Prompts still pointing at the file now play nothing.
+        $stillUsed = [];
+        foreach ($this->scripts as $key => $byLang) {
+            if (!is_array($byLang)) {
+                continue;
+            }
+            foreach ($byLang as $lang => $entry) {
+                if (is_array($entry) && basename((string)($entry['file'] ?? '')) === $name) {
+                    $stillUsed[] = $key . ' / ' . $lang;
+                }
+            }
+        }
+        $message = 'Deleted ' . $name . ' permanently.';
+        if ($stillUsed !== []) {
+            $message .= ' Heads up — these prompts still point at it and need a new file or a switch to TTS: '
+                . implode(', ', $stillUsed) . '.';
+        }
+        return [true, $message];
     }
 
     /** @return array{0:bool,1:string} */

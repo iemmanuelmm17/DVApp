@@ -340,6 +340,11 @@ Admin → **Scripts** page (login required):
   or `pcm_alaw` (PCMA) if NetSapiens requires G.711. ffmpeg is used when
   available (set `audio.ffmpeg_path`, e.g. `C:/ffmpeg/bin/ffmpeg.exe`);
   otherwise a built-in converter handles 16-bit PCM WAV input.
+- **Delete audio**: each uploaded file has a **Delete** button. It asks for
+  confirmation first and warns that deleting is permanent (the file cannot be
+  recovered). The table also shows which prompts use each file, and the
+  confirmation lists them, so you know what stops playing before you confirm.
+  Deleted files are logged to `admin.log`.
 - **Call flow** tab: renders both charts — the plain-language end-user view
   (what the caller hears) and the technical view — from `docs/*.mmd`.
 
