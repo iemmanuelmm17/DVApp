@@ -14,6 +14,28 @@ and `features.add_subscription_enabled`). Card entry stays off
 implemented, so those callers are transferred to the office — see **Signup and
 additional subscriptions** below.
 
+## What changed in 1.6.2 (half-typed verification codes)
+
+A caller who types the code slowly had it cut in half: NetSapiens posts what it
+has when the gather ends, so a pause turned `123456` into `123`, and the IVR
+answered *"Sorry, I did not understand"* and asked for all six again — forever,
+for anyone who types at a normal pace. Logs showed `enter_code` with
+`digits_len: 3`.
+
+- **Partial codes are kept and completed.** Digits are buffered in
+  `code_buffer`; when the next gather brings the rest, the whole code is checked.
+  A full six-digit entry always wins over the buffer (that is a caller starting
+  over), and more than six digits takes the first six.
+- **Nothing typed is no longer an error.** The gather simply repeats the prompt
+  instead of scolding the caller, and it does not count as a wrong try.
+- **The code screen is more patient than a menu**: `flow.code_digit_end_timeout`
+  (default 6 s, was 3) and `flow.code_gather_timeout` (default 8 s, was 3).
+  `numDigits` is still 6, so it submits the moment the sixth digit lands.
+- Partial entries never count against `flow.max_verification_attempts`; only a
+  complete code the API rejects does. A new code (or a resend) starts a fresh
+  entry.
+- Two prompts added (`enter_code_partial`, `enter_code_partial_prompt`, en/yi/he).
+
 ## What changed in 1.6.1 (verification code send failures)
 
 A first code request that came back as *"We could not send a code"* had three
@@ -241,7 +263,10 @@ flowchart TD
     H --> I["Hears: Please enter the 6 digit code now."]
     H -. "we could not send it" .-> H2["Hears: I could not send a code just now.<br/>Press 1 to try again, or 0 for our office."]
     H2 -- "1" --> H
-    I --> J{Code<br/>correct?}
+    I --> I2{"Did all<br/>6 digits arrive?"}
+    I2 -. "only some (typed slowly)" .-> I3["Hears: I have 3 of 6 digits.<br/>Please enter the rest of the code now.<br/>(keeps what arrived and waits)"]
+    I3 --> I
+    I2 -- Yes --> J{Code<br/>correct?}
     J -- Wrong --> K["Hears: That code is not correct. You have tries left.<br/>Please enter the code again."]
     K --> I
     J -- Expired --> L["Hears: The code has expired. We will send a new code."]
@@ -527,8 +552,10 @@ Everything is configurable — no code edits needed for normal changes:
   `ffmpeg_path`.
 - `gather.*` — DTMF timeout, speech model / smartFormat / numerals.
 - `flow.*` — transfer number, code length, `max_verification_attempts` (counted
-  across resends), `max_codes_per_call`, max loops, verification channel, email
-  fallback, close session on hangup, subscription cache.
+  across resends), `max_codes_per_call`, `code_gather_timeout` /
+  `code_digit_end_timeout` (how long the code screen waits for a slow typist),
+  max loops, verification channel, email fallback, close session on hangup,
+  subscription cache.
 - `subscription.*` — add-a-subscription: `plans_path`, `max_plans` (≤ 8),
   `create_path`/`create_method`, `plan_id_field`, `send_expected_amount` +
   field names, `start` (`''` = API decides, `'quote'` = the date the caller

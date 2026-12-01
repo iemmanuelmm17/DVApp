@@ -262,6 +262,11 @@ return [
         // Codes sent per call (the API also caps 3 per number/email per 15 min).
         // Together these stop the IVR being used to spray SMS.
         'max_codes_per_call' => 3,
+        // The code screen is more forgiving than a menu: callers type slowly,
+        // and a short pause must not cut the code in half. A partial entry is
+        // kept and completed on the next gather (never counted as a wrong try).
+        'code_gather_timeout' => 8,
+        'code_digit_end_timeout' => 6,
         'max_menu_loops' => 5, // then offer transfer
         'max_address_attempts' => 3,
         // Verification channel: 'phone' (SMS) or 'email'

@@ -1258,5 +1258,33 @@
       "type": "tts",
       "text": "אין לי קוד לשיחה הזו. לחצו 1 ואשלח קוד חדש, או 0 למשרד שלנו."
     }
+  },
+  "enter_code_partial": {
+    "en": {
+      "type": "tts",
+      "text": "I have {count} of {length} digits."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב {count} פון {length} ציפערן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "יש לי {count} מתוך {length} ספרות."
+    }
+  },
+  "enter_code_partial_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Please enter the rest of the code now."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ביטע לייגט יעצט צו די איבעריקע פונעם קאוד."
+    },
+    "he": {
+      "type": "tts",
+      "text": "נא להקליד כעת את שאר הקוד."
+    }
   }
 }

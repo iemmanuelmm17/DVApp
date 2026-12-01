@@ -155,8 +155,11 @@ final class Flow
         );
     }
 
-    /** @param array<string,string> $vars */
-    private function gatherDtmf(string $step, string $numDigits, string $promptKey, string $lang, array $vars = [], array $extra = []): string
+    /**
+     * @param array<string,string> $vars
+     * @param array<string,string> $attrOverrides
+     */
+    private function gatherDtmf(string $step, string $numDigits, string $promptKey, string $lang, array $vars = [], array $extra = [], array $attrOverrides = []): string
     {
         $attrs = [
             'numDigits' => $numDigits,
@@ -164,7 +167,23 @@ final class Flow
             'timeout' => (string)$this->config->get('gather.default_timeout', '3'),
             'digitEndTimeout' => $this->digitEndTimeout($numDigits),
         ];
+        $attrs = array_merge($attrs, $attrOverrides);
         return $this->xml->gather($this->xml->actionUrl($step, $extra), $attrs, $this->say($promptKey, $lang, $vars));
+    }
+
+    /**
+     * The code gather is more forgiving than a menu: callers type slowly, and
+     * a short pause must not cut the code in half. (flow.code_gather_timeout /
+     * flow.code_digit_end_timeout; a partial entry is completed on the next
+     * gather, see stepEnterCode.)
+     * @param array<string,string> $vars
+     */
+    private function gatherCode(string $numDigits, string $promptKey, string $lang, array $vars = []): string
+    {
+        return $this->gatherDtmf('enter_code', $numDigits, $promptKey, $lang, $vars, [], [
+            'timeout' => (string)$this->config->get('flow.code_gather_timeout', '8'),
+            'digitEndTimeout' => (string)$this->config->get('flow.code_digit_end_timeout', '6'),
+        ]);
     }
 
     /** @param array<string,string> $vars */
@@ -488,12 +507,13 @@ private function sendCode(array $state, string $channel, string $key): string
         $state['verification_id'] = (string)($data['verification_id'] ?? '');
         $state['verification_channel'] = $channel;
         $state['codes_sent'] = $sent + 1;
+        $state['code_buffer'] = ''; // a new code is typed from the start
         // Wrong-code attempts are counted across resends (see stepEnterCode).
         $this->save($state, 'enter_code', $key);
         $prompt = $channel === 'email' ? 'verification_sent_email' : 'verification_sent_sms';
         return $this->xml->response([
             $this->say($prompt, $lang),
-            $this->gatherDtmf('enter_code', (string)$this->config->get('flow.verification_code_length', 6), 'enter_code', $lang),
+            $this->gatherCode((string)$this->config->get('flow.verification_code_length', 6), 'enter_code', $lang),
         ]);
     }
 
@@ -546,13 +566,57 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                 $this->gatherDtmf('verify_retry', '1', 'verification_retry_prompt', $lang),
             ]);
         }
-        if (!preg_match('/^\d{' . (int)$codeLength . '}$/', $digits)) {
+        // Callers type at their own pace, and NetSapiens posts what it has when
+        // the gather ends: a pause in the middle of the code must not throw the
+        // digits away. Partial entries are kept and completed on the next one.
+        $needed = (int)$codeLength;
+        $typed = trim($digits);
+        if ($typed === '') {
+            // Nothing typed yet (the gather timed out): just ask again. This is
+            // not a wrong code, so it costs no attempt.
+            $this->save($state, 'enter_code', $key);
+            return $this->xml->response([$this->gatherCode($codeLength, 'enter_code', $lang)]);
+        }
+        if (!preg_match('/^\d+$/', $typed)) {
             $this->save($state, 'enter_code', $key);
             return $this->xml->response([
                 $this->say('invalid_input', $lang),
-                $this->gatherDtmf('enter_code', $codeLength, 'enter_code', $lang),
+                $this->gatherCode($codeLength, 'enter_code', $lang),
             ]);
         }
+        if (strlen($typed) >= $needed) {
+            // A complete code arrived in one go: it wins over anything buffered
+            // (the caller started over).
+            $code = substr($typed, 0, $needed);
+            $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Code entry complete', [
+                'digits' => strlen($typed),
+                'from_buffer' => false,
+            ]);
+        } else {
+            $buffered = (string)($state['code_buffer'] ?? '');
+            $code = substr($buffered . $typed, 0, $needed);
+            if (strlen($code) < $needed) {
+                $state['code_buffer'] = $code;
+                $this->save($state, 'enter_code', $key);
+                $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Code entry partial', [
+                    'digits' => strlen($code),
+                    'needed' => $needed,
+                ]);
+                return $this->xml->response([
+                    $this->say('enter_code_partial', $lang, [
+                        'count' => (string)strlen($code),
+                        'length' => (string)$needed,
+                    ]),
+                    $this->gatherCode($codeLength, 'enter_code_partial_prompt', $lang),
+                ]);
+            }
+            $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Code entry complete', [
+                'digits' => strlen($typed),
+                'from_buffer' => true,
+            ]);
+        }
+        $state['code_buffer'] = '';
+        $digits = $code;
         $res = $this->api->checkVerification($verificationId, $digits);
         if ($res['ok']) {
             $data = is_array($res['data']) ? $res['data'] : [];
@@ -595,7 +659,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             $this->save($state, 'enter_code', $key);
             return $this->xml->response([
                 $this->say('wrong_code', $lang, ['attempts_left' => $left]),
-                $this->gatherDtmf('enter_code', $codeLength, 'enter_code', $lang),
+                $this->gatherCode($codeLength, 'enter_code', $lang),
             ]);
         }
         if ($code === 'code_expired') {
@@ -627,6 +691,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             $data = is_array($resend['data']) ? $resend['data'] : [];
             $state['verification_id'] = (string)($data['verification_id'] ?? '');
             $state['codes_sent'] = (int)($state['codes_sent'] ?? 0) + 1;
+            $state['code_buffer'] = '';
             // verify_attempts deliberately NOT reset: a new code must not hand
             // the caller another full set of guesses.
             $this->save($state, 'enter_code', $key);
@@ -635,7 +700,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                 $this->say('code_expired', $lang),
                 $this->xml->wait('1'),
                 $this->say($prompt, $lang),
-                $this->gatherDtmf('enter_code', $codeLength, 'enter_code', $lang),
+                $this->gatherCode($codeLength, 'enter_code', $lang),
             ]);
         }
         if ($this->isRateLimited($res)) {
