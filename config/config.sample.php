@@ -96,12 +96,18 @@ return [
     // ------------------------------------------------------------------
     // Languages — option 1/2/3 on the phone menu. Add/remove freely;
     // the menu is built from this list. BCP-47 codes feed <Say language>
-    // and <Gather language> (speech). Voice feeds <Say voice>.
+    // and <Gather language> (speech). `voice` feeds <Say voice>.
+    //
+    // Voice precedence: the language row's `voice` when it is set, otherwise
+    // audio.tts_default_voice below. Leave it '' to change every language at
+    // once with audio.tts_default_voice; set it here to differ per language.
+    // The value must be a voice NetSapiens has in Voice Services for that
+    // language — an unknown name is silently replaced by the system default.
     // ------------------------------------------------------------------
     'languages' => [
-        ['key' => 'en', 'label' => 'English', 'option' => '1', 'tts_language' => 'en-US', 'speech_language' => 'en-US', 'voice' => 'male'],
-        ['key' => 'yi', 'label' => 'Yiddish', 'option' => '2', 'tts_language' => 'yi-US', 'speech_language' => 'yi-US', 'voice' => 'male'],
-        ['key' => 'he', 'label' => 'Hebrew', 'option' => '3', 'tts_language' => 'he-IL', 'speech_language' => 'he-IL', 'voice' => 'male'],
+        ['key' => 'en', 'label' => 'English', 'option' => '1', 'tts_language' => 'en-US', 'speech_language' => 'en-US', 'voice' => ''],
+        ['key' => 'yi', 'label' => 'Yiddish', 'option' => '2', 'tts_language' => 'yi-US', 'speech_language' => 'yi-US', 'voice' => ''],
+        ['key' => 'he', 'label' => 'Hebrew', 'option' => '3', 'tts_language' => 'he-IL', 'speech_language' => 'he-IL', 'voice' => ''],
         // Add a 4th language by copying a line and adding scripts in scripts.json.
     ],
 
@@ -115,7 +121,14 @@ return [
         // Example: 'https://phone.example.com/audio'
         'wav_base_url' => '',
         'wav_dir' => '', // optional local dir to serve WAVs from (public/audio)
-        'tts_default_voice' => 'male', // 'male'|'female'|voice name|voice id
+        // Used for every language whose row above leaves `voice` empty.
+        // Must match a TTS voice configured in NetSapiens Voice Services:
+        // 'male' / 'female' where those are the configured names, otherwise
+        // the exact voice name or id.
+        'tts_default_voice' => 'male',
+        // Attribute that carries the voice in <Say>. NetSapiens v44 uses
+        // `voice`; change it only if your build expects another name.
+        'voice_attribute' => 'voice',
         'tts_default_language' => 'en-US',
         // Uploaded WAVs are converted to NetSapiens format on upload:
         // mono, 8000 Hz, 16-bit. Encoding: 'pcm_s16le' (16-bit PCM, default),

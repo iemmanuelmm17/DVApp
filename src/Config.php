@@ -72,6 +72,32 @@ final class Config
         return null;
     }
 
+    /**
+     * Effective <Say> voice for a language: the language row's own `voice`
+     * when set, otherwise audio.tts_default_voice. Empty means "let NetSapiens
+     * use whatever Voice Services has for that language".
+     */
+    public function voiceFor(string $langKey): string
+    {
+        $lang = $this->languageByKey($langKey);
+        $voice = trim((string)($lang['voice'] ?? ''));
+        if ($voice === '') {
+            $voice = trim((string)$this->get('audio.tts_default_voice', ''));
+        }
+        return $voice;
+    }
+
+    /** Effective <Say> language: the row's `tts_language`, else the default. */
+    public function ttsLanguageFor(string $langKey): string
+    {
+        $lang = $this->languageByKey($langKey);
+        $language = trim((string)($lang['tts_language'] ?? ''));
+        if ($language === '') {
+            $language = trim((string)$this->get('audio.tts_default_language', 'en-US'));
+        }
+        return $language !== '' ? $language : 'en-US';
+    }
+
     public function defaultLanguageKey(): string
     {
         $langs = $this->languages();

@@ -195,11 +195,20 @@ final class Admin
         $langs = $this->config->languages();
         $langRows = '';
         foreach ($langs as $lang) {
+            $key = (string)($lang['key'] ?? '');
+            $ownVoice = trim((string)($lang['voice'] ?? ''));
+            $voice = $this->config->voiceFor($key);
+            $voiceCell = $voice === ''
+                ? '<em>server default</em>'
+                : $this->esc($voice) . ' <span class="muted">('
+                    . ($ownVoice !== '' ? 'language row' : 'audio.tts_default_voice') . ')</span>';
             $langRows .= '<tr><td>' . $this->esc((string)($lang['option'] ?? '')) . '</td><td>'
                 . $this->esc((string)($lang['label'] ?? '')) . '</td><td>'
-                . $this->esc((string)($lang['key'] ?? '')) . '</td><td>'
-                . $this->esc((string)($lang['tts_language'] ?? '')) . '</td></tr>';
+                . $this->esc($key) . '</td><td>'
+                . $this->esc($this->config->ttsLanguageFor($key)) . '</td><td>'
+                . $voiceCell . '</td></tr>';
         }
+        $voiceAttr = (string)$this->config->get('audio.voice_attribute', 'voice');
         // Status only: no PHP version, no file paths, no endpoint URLs.
         $body = '<div class="card"><h2>Status</h2><table>'
             . '<tr><th>Build</th><td>' . $this->esc($this->version()) . '</td></tr>'
@@ -219,8 +228,11 @@ final class Admin
             . '<tr><th>Call state lifetime</th><td>' . (int)$this->state->ttl() . ' seconds after last activity</td></tr>'
             . '<tr><th>Abandoned-call cleanup</th><td>' . $lastCleanup . '</td></tr>'
             . '</table></div>'
-            . '<div class="card"><h2>Languages (phone menu)</h2><table><tr><th>Option</th><th>Label</th><th>Key</th><th>TTS language</th></tr>'
-            . '<tr><td colspan="4" class="muted">Read-only here — change languages and voice in config/config.php.</td></tr>'
+            . '<div class="card"><h2>Languages (phone menu)</h2><table><tr><th>Option</th><th>Label</th><th>Key</th><th>TTS language</th><th>Voice</th></tr>'
+            . '<tr><td colspan="5" class="muted">Read-only here — change languages and voice in config/config.php. '
+            . 'A language row\'s own <code>voice</code> wins; when it is empty, <code>audio.tts_default_voice</code> is used '
+            . '(sent as the <code>' . $this->esc($voiceAttr) . '</code> attribute on <code>&lt;Say&gt;</code>). '
+            . 'A name NetSapiens does not have in Voice Services falls back to the server default for that language.</td></tr>'
             . $langRows . '</table></div>'
             . '<div class="card"><h2>Maintenance</h2>'
             . '<form method="post" action="index.php?page=cleanup"><input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '"><button type="submit">Clean expired call state</button></form>'
@@ -408,7 +420,11 @@ final class Admin
                 }
                 $preview = $type === 'wav' && $file !== ''
                     ? $this->xml->play($this->xml->wavUrl($file))
-                    : $this->xml->say($text !== '' ? $text : '(empty)');
+                    : $this->xml->say(
+                        $text !== '' ? $text : '(empty)',
+                        $this->config->ttsLanguageFor((string)$lang),
+                        $this->config->voiceFor((string)$lang)
+                    );
                 $rows .= '<tr><td>' . $this->esc((string)$key) . '</td><td>' . $this->esc((string)$lang) . '</td>'
                     . '<td><select name="' . $this->esc($name) . '[type]" class="type-select">'
                     . '<option value="tts"' . ($type === 'tts' ? ' selected' : '') . '>TTS</option>'

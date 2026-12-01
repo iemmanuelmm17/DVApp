@@ -14,6 +14,41 @@ and `features.add_subscription_enabled`). Card entry stays off
 implemented, so those callers are transferred to the office — see **Signup and
 additional subscriptions** below.
 
+## What changed in 1.6.3 (the TTS voice now comes from the config)
+
+Changing `audio.tts_default_voice` (or a language row's `voice`) had no effect on
+the phone: every `<Say>` came out with whatever the shipped `languages[]` row
+said — `voice="male"` — so the setting looked dead and an operator who picked
+another voice still heard the old one.
+
+- **One place decides the voice.** `Config::voiceFor($lang)` returns the
+  language row's `voice` when it is non-empty, otherwise
+  `audio.tts_default_voice`, otherwise `''`. `Flow::say()` uses it on both
+  paths (normal prompt and the missing-script fallback), so nothing can
+  hard-code a voice behind the config's back.
+- **The shipped sample no longer pins a voice per language.** The three rows
+  ship with `'voice' => ''`, so one edit to `audio.tts_default_voice` changes
+  English, Yiddish and Hebrew at once. Set a row's `voice` only when a language
+  should differ.
+- **No voice means no attribute.** With both empty the `<Say>` carries no voice
+  and NetSapiens speaks in its default voice, instead of this app guessing a
+  name that does not exist in your Voice Services.
+- **The attribute name is configurable** (`audio.voice_attribute`, default
+  `voice`), for NetSapiens builds that call it something else. The name is
+  validated — a typo falls back to `voice` instead of producing broken XML.
+- **The TTS language follows the same rule**: a row's `tts_language`, else
+  `audio.tts_default_language`, else `en-US`.
+- **The dashboard shows what will actually be spoken**: *Languages* now has a
+  **Voice** column with the effective value and whether it comes from the
+  language row, from `audio.tts_default_voice`, or from the server (nothing
+  configured). The scripts editor's XML preview renders the same language and
+  voice, so a preview cannot disagree with a live call.
+
+Voice names must match what is configured in NetSapiens Voice Services for that
+language. An unknown name is silently replaced by the system default — that is
+NetSapiens behaviour, not a bug here; the dashboard at least shows which name
+you asked for.
+
 ## What changed in 1.6.2 (half-typed verification codes)
 
 A caller who types the code slowly had it cut in half: NetSapiens posts what it
@@ -545,11 +580,14 @@ Everything is configurable — no code edits needed for normal changes:
   switches. Card taking is **off** and the IVR never calls charge endpoints.
 - `languages[]` — phone menu options. Each entry: `key`, `label`, `option`
   (1/2/3…), `tts_language` (BCP-47 for `<Say language>`), `speech_language`
-  (for `<Gather language>`), `voice` (for `<Say voice>`). Add a language by
-  adding a line here **and** a translation for every key in `scripts.json`.
-- `audio.*` — `default_type` (`tts`|`wav`), `wav_base_url`, TTS defaults,
-  upload dir/size, target format (8000 Hz, mono, 16-bit, encoding),
-  `ffmpeg_path`.
+  (for `<Gather language>`), `voice` (for `<Say voice>`, empty = use
+  `audio.tts_default_voice`). Add a language by adding a line here **and** a
+  translation for every key in `scripts.json`.
+- `audio.*` — `default_type` (`tts`|`wav`), `wav_base_url`, `tts_default_voice`
+  (used by every language whose row leaves `voice` empty; empty = let
+  NetSapiens pick), `voice_attribute` (name of the voice attribute in `<Say>`,
+  default `voice`), `tts_default_language`, upload dir/size, target format
+  (8000 Hz, mono, 16-bit, encoding), `ffmpeg_path`.
 - `gather.*` — DTMF timeout, speech model / smartFormat / numerals.
 - `flow.*` — transfer number, code length, `max_verification_attempts` (counted
   across resends), `max_codes_per_call`, `code_gather_timeout` /
@@ -771,8 +809,12 @@ dashboard button.
    final: the caller is told before dictating any address. Keep zippopotam only
    as an explicit `zip_lookup = auto` fallback for transient server errors — it
    cannot say "we do not deliver there".
-2. **Yiddish/Hebrew TTS voices**: confirm `yi-US` / `he-IL` voice names in
-   your NetSapiens Voice Services config; adjust `voice` per language.
+2. **Yiddish/Hebrew TTS voices**: confirm the `yi-US` / `he-IL` voice names in
+   your NetSapiens Voice Services config and set `audio.tts_default_voice` (or
+   a per-language `voice`). An unknown name is silently replaced by the server
+   default, so check the *Voice* column on the dashboard and the scripts
+   preview after changing it. If your NetSapiens build takes the voice under
+   another attribute, set `audio.voice_attribute`.
 3. **Landline callers**: SMS fails on landlines — DVApp offers email
    verification when an email is on file, else transfers to the office.
 4. **Dev API**: card charges always decline on dev and SMS is not sent

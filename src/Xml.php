@@ -55,8 +55,15 @@ final class Xml
         if ($language !== null && $language !== '') {
             $attrs .= ' language="' . $this->esc($language) . '"';
         }
+        // Some NetSapiens builds expect the TTS voice under a different
+        // attribute name (audio.voice_attribute). Anything invalid falls back
+        // to 'voice' so a typo can never produce broken XML.
+        $voiceAttr = trim((string)$this->config->get('audio.voice_attribute', 'voice'));
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_.-]*$/', $voiceAttr) !== 1) {
+            $voiceAttr = 'voice';
+        }
         if ($voice !== null && $voice !== '') {
-            $attrs .= ' voice="' . $this->esc($voice) . '"';
+            $attrs .= ' ' . $voiceAttr . '="' . $this->esc($voice) . '"';
         }
         return '<Say' . $attrs . '>' . $this->esc($text) . '</Say>';
     }

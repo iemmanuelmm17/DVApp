@@ -112,15 +112,12 @@ final class Flow
     private function say(string $key, string $lang, array $vars = []): string
     {
         $entry = $this->scriptEntry($key, $lang);
-        $langInfo = $this->config->languageByKey($lang);
         if ($entry === null) {
             $text = $this->renderText($key, $vars);
-            $language = trim((string)($langInfo['tts_language'] ?? ''));
-            $voice = trim((string)($langInfo['voice'] ?? ''));
             return $this->xml->say(
                 $text,
-                $language !== '' ? $language : (string)$this->config->get('audio.tts_default_language', 'en-US'),
-                $voice !== '' ? $voice : (string)$this->config->get('audio.tts_default_voice', 'male')
+                $this->config->ttsLanguageFor($lang),
+                $this->config->voiceFor($lang)
             );
         }
         $type = (string)($entry['type'] ?? $this->config->get('audio.default_type', 'tts'));
@@ -128,17 +125,14 @@ final class Flow
             return $this->xml->play($this->xml->wavUrl((string)$entry['file']));
         }
         $text = $this->renderText((string)($entry['text'] ?? $key), $vars);
-        // Voice and language come from config only (languages[] then
-        // audio.tts_default_*). Values left over in a script entry are ignored.
-        $language = trim((string)($langInfo['tts_language'] ?? ''));
-        if ($language === '') {
-            $language = (string)$this->config->get('audio.tts_default_language', 'en-US');
-        }
-        $voice = trim((string)($langInfo['voice'] ?? ''));
-        if ($voice === '') {
-            $voice = (string)$this->config->get('audio.tts_default_voice', 'male');
-        }
-        return $this->xml->say($text, $language, $voice);
+        // Voice and language come from config only: the language row wins, and
+        // an empty value there falls through to audio.tts_default_*.
+        // Values left over in a script entry are ignored on purpose.
+        return $this->xml->say(
+            $text,
+            $this->config->ttsLanguageFor($lang),
+            $this->config->voiceFor($lang)
+        );
     }
 
     /**
