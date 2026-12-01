@@ -8,9 +8,11 @@ NetSapiens XML verbs (`Response` / `Say` / `Play` / `Gather` / `Forward` /
 
 **Scope: existing customers only. No new card entry — but renewals do work.**
 The IVR never asks for a card number; it can only charge the card that is
-already on the account (`features.renewal_charge_enabled = true`). New-customer
-signup needs a new card, so it stays off (`features.card_taking_enabled =
-false`) and those callers are transferred to the office.
+already on the account (`features.renewal_charge_enabled = true`). Card entry
+stays off (`features.card_taking_enabled = false`) and the signup /
+add-a-subscription flows are not implemented, so those callers are transferred
+to the office — see **Signup and additional subscriptions** below for what each
+one would need.
 
 ## What changed in 1.5.3 (API-doc corrections)
 
@@ -100,7 +102,8 @@ still hold old response bodies), and optionally set `state.encryption_key`.
 | Talk to the office / hang up | `<Forward>` / `<Hangup>` |
 
 Still transfer to office: cancel/refund/pause, plan changes, paying by
-check/cash, entering a new card, new-customer signup, missed/damaged issues.
+check/cash, entering a new card, new-customer signup, buying an additional
+subscription, missed/damaged issues.
 
 Subscription statuses are spoken exactly as the API names them — `active`,
 `upcoming`, `paused`, `inactive`, `canceled` — and what the IVR offers comes from
@@ -166,6 +169,7 @@ before going live:
 Test it safely from the CLI (dry run unless you add `--confirm`):
 
 ```bat
+php tools/test-api.php call POST customers/42/subscriptions '{"plan_id":12}' --session <token>  # probe, dry run
 php tools/test-api.php renewal 42 9001 <session_token>
 php tools/test-api.php renew 42 9001 <session_token>
 php tools/test-api.php renew 42 9001 <session_token> --confirm
@@ -589,6 +593,44 @@ Admin → **Scripts** page (login required):
   show the whole chart again, and download each chart as **SVG**, **PNG** or
   the **.mmd** source (downloads always contain the full chart, not just the
   zoomed view).
+
+## Signup and additional subscriptions
+
+Two questions people ask, with different answers:
+
+1. **Can a brand-new customer sign up without adding a card?** Only if the API
+   will create a customer and a subscription with no payment method on it
+   (billed by the office / by invoice). That has never been tested, and nothing
+   in the read surface promises it: `GET /terms` and `POST /quote` are card-free,
+   but creating the customer and the subscription is exactly the step the docs
+   describe as taking payment.
+2. **Can an existing customer buy an additional subscription?** This is the
+   promising one, because it needs no card data at all — the card on file is
+   already on the account, the same way renewals charge it. In principle the IVR
+   would `POST /quote`, read the price/dates, confirm, then create the
+   subscription against `customers/{id}` with `expected_amount` and a fresh
+   idempotency key — the same shape as the renewal charge in `chargeRenewal()`.
+
+Neither is implemented. Both still transfer to the office, and
+`features.new_customer_signup_enabled` stays `false`.
+
+To settle (1) without writing a flow on a guess, use the generic probe — it
+prints the resolved URL and refuses to send anything but a `GET` without
+`--confirm`:
+
+```bash
+php tools/test-api.php call GET  customers/123 --session <token>
+php tools/test-api.php call POST customers/{id}/subscriptions '{"plan_id":12}' --session <token>   # dry run
+php tools/test-api.php call POST customers/{id}/subscriptions '{"plan_id":12}' --session <token> --confirm
+```
+
+If that answers `card_required` (or the endpoint does not exist), a card-free
+signup is not available to the IVR and the office keeps doing it. If it succeeds
+without a payment method, the flow above is a day's work, mostly prompts.
+
+What would **not** change either way: no card number, expiry or CVC ever reaches
+this server. A new card is entered by the office or on the web page, never in
+the IVR.
 
 ## Who may call the responder (abuse protection)
 

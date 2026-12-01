@@ -12,6 +12,13 @@
  *       Without --confirm this only prints what WOULD be sent (no charge).
  *   php tools/test-api.php zone 11219
  *   php tools/test-api.php terms
+ *   php tools/test-api.php call GET  customers/123/subscriptions --session <token>
+ *   php tools/test-api.php call POST customers/123/subscriptions '{"plan_id":12}' \
+ *        --session <token> [--confirm]
+ *       Generic probe: asks the API what an endpoint does without any flow code
+ *       depending on the answer. Any method other than GET is a dry run unless
+ *       --confirm is given. Use it to settle open questions (does a new
+ *       subscription need a card? what does a 409 body look like?) on dev.
  */
 
 declare(strict_types=1);
@@ -77,7 +84,63 @@ switch ($cmd) {
     case 'terms':
         out($api->getTerms(), $app['logger']);
         break;
+    case 'call':
+        // Generic probe. Prints the exact URL, refuses to change anything
+        // without --confirm, and redacts the response like every other command.
+        $method = strtoupper((string)($argv[2] ?? 'GET'));
+        $path = trim((string)($argv[3] ?? ''), '/');
+        if ($path === '' || !preg_match('#^[A-Za-z0-9_\-/{}]+$#', $path)) {
+            echo "Usage: php tools/test-api.php call <METHOD> <path> [json-body] [--session TOKEN] [--confirm]\n";
+            exit(1);
+        }
+        $args = array_slice($argv, 4);
+        $token = '';
+        $bodyRaw = '';
+        $confirm = false;
+        $count = count($args);
+        for ($i = 0; $i < $count; $i++) {
+            $a = (string)$args[$i];
+            if ($a === '--confirm') {
+                $confirm = true;
+            } elseif ($a === '--session') {
+                $token = (string)($args[$i + 1] ?? '');
+                $i++;
+            } elseif ($a !== '') {
+                $bodyRaw = $a;
+            }
+        }
+        $body = null;
+        if ($bodyRaw !== '') {
+            $decoded = json_decode($bodyRaw, true);
+            if (!is_array($decoded)) {
+                echo "Body must be a JSON object.\n";
+                exit(1);
+            }
+            $body = $decoded;
+        }
+        $base = rtrim((string)$app['config']->get('deevoch_api.base_url', ''), '/');
+        $isDev = (bool)preg_match('#//[^/]*dev\.#i', $base);
+        echo 'Request: ' . $method . ' ' . $base . '/' . $path . "\n";
+        if ($token !== '') {
+            echo 'Session: yes (token hidden)' . "\n";
+        }
+        if ($body !== null) {
+            echo 'Body: ' . json_encode($app['logger']->redact($body), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
+        }
+        $writes = $method !== 'GET';
+        if ($writes && !$confirm) {
+            echo $isDev
+                ? "DRY RUN - nothing sent. Re-run with --confirm to send it.\n"
+                : "DRY RUN - nothing sent. This is NOT the dev API; add --confirm only if you mean it.\n";
+            exit(0);
+        }
+        if ($writes && !$isDev) {
+            echo "WARNING: writing to a non-dev base URL." . "\n";
+        }
+        out($api->request($method, $path, $body, $token === '' ? null : $token), $app['logger']);
+        break;
     default:
-        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|customer|subscriptions|renewal|renew|zone|terms> ...\n";
+        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|customer|subscriptions|renewal|renew|zone|terms|call> ...\n";
+        echo "  call <METHOD> <path> [json] [--session TOKEN] [--confirm]  probe any endpoint\n";
         exit(1);
 }

@@ -69,11 +69,12 @@ return [
     //                          never ask for a card number on the phone.
     //   renewal_charge_enabled — renew an existing subscription by charging
     //                          the card already on file. No card entry.
-    //   new_customer_signup_enabled — signup needs a new card, so it stays off.
+    //   new_customer_signup_enabled — signup / add-a-subscription flows are not
+    //   implemented (see README: Signup and additional subscriptions).
     // ------------------------------------------------------------------
     'features' => [
         'card_taking_enabled' => false,
-        'new_customer_signup_enabled' => false, // needs a new card
+        'new_customer_signup_enabled' => false, // not implemented; office handles signup
         'renewal_charge_enabled' => true, // charge the card already on file
         'address_change_enabled' => true,
         'auto_renew_change_enabled' => true,
