@@ -42,12 +42,15 @@ flowchart TD
     U --> V["Hears: The new address is ...<br/>Press 1 to confirm · 2 to change again · 3 to cancel"]
     V -- "1" --> W["Hears: Your delivery address has been updated.<br/>+ any warnings"]
     U -. "ZIP not found" .-> U2["City (say it) → State (say it), then confirm as usual"]
+    U -. "we do not deliver there" .-> U3["Hears: ZIP 90210 is outside our delivery area.<br/>→ Office (before any address is spoken)"]
 
     P -- "3" --> X["Hears: Auto renew is currently on.<br/>Press 1 to turn on · 2 to turn off · 3 main menu · 0 Office"]
     S -- "3" --> X
     X -- "1 or 2" --> Y["Hears: Auto renew is now on/off."]
 
     P -- "4" --> Z["Hears: To renew the 1 Year plan, the price is ...<br/>It would run from ... to ...<br/>Then: press 1 to renew now with the card on file, 2 to go back."]
+    Z -. "card expired" .-> Z0["Hears: The card on file has expired ... office can help<br/>→ Office"]
+    Z -. "price changed" .-> Z1["Hears the new price and is asked to confirm again"]
     Z -- "1" --> R4
     S -- "4" --> Z
 

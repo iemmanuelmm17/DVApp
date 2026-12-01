@@ -86,6 +86,12 @@ final class Admin
             $warnings[] = 'TLS certificate verification is OFF for API calls '
                 . '(deevoch_api.verify_ssl = false). Card data and session tokens can be intercepted.';
         }
+        if ((string)$this->config->get('netsapiens.http_secret', '') === '') {
+            $warnings[] = 'No responder secret is set (netsapiens.http_secret). Anyone who can reach the '
+                . 'responder URL can drive the IVR: request codes for arbitrary numbers, spend the phone '
+                . 'budget and burn the shared API request limit. Set the same value as <HttpSecret=...> '
+                . 'in the NetSapiens Dial Translation.';
+        }
         if ((bool)$this->config->get('features.card_taking_enabled', false)) {
             $warnings[] = 'New card entry is ENABLED. This IVR is meant for renewals on the card '
                 . 'on file only; set features.card_taking_enabled to false unless that is intended.';
@@ -167,6 +173,9 @@ final class Admin
         $stateDir = (string)$this->config->get('state.dir', '');
         $logWritable = $logDir !== '' && is_dir($logDir) && is_writable($logDir);
         $stateWritable = $stateDir !== '' && is_dir($stateDir) && is_writable($stateDir);
+        $secretSet = (string)$this->config->get('netsapiens.http_secret', '') !== '';
+        $allowedIps = $this->config->get('netsapiens.allowed_ips', []);
+        $ipCount = is_array($allowedIps) ? count($allowedIps) : 0;
         $tlsChecked = (bool)$this->config->get('deevoch_api.verify_ssl', true);
         if ($this->state->isEncrypted()) {
             $stateSecurity = $this->state->encryptionUsable()
@@ -198,6 +207,8 @@ final class Admin
             . '<tr><th>Card taking (new cards)</th><td>' . ((bool)$this->config->get('features.card_taking_enabled', false) ? 'ENABLED' : 'disabled') . '</td></tr>'
             . '<tr><th>Renewal charge (card on file)</th><td>' . ((bool)$this->config->get('features.renewal_charge_enabled', true) ? 'enabled' : 'disabled') . '</td></tr>'
             . '<tr><th>Address ZIP lookup</th><td>' . ((string)$this->config->get('address.zip_lookup', 'auto') === 'none' ? 'off' : 'on') . '</td></tr>'
+            . '<tr><th>Responder secret</th><td>' . ($secretSet ? 'set' : '<strong style="color:#c00">NOT SET — open to anyone who finds the URL</strong>') . '</td></tr>'
+            . '<tr><th>Responder IP allowlist</th><td>' . ($ipCount > 0 ? $ipCount . ' entr' . ($ipCount === 1 ? 'y' : 'ies') : 'not set — accepts any source IP') . '</td></tr>'
             . '<tr><th>Admin users</th><td>' . count($users) . '</td></tr>'
             . '<tr><th>Logs writable</th><td>' . ($logWritable ? 'yes' : 'NO — check permissions') . '</td></tr>'
             . '<tr><th>Call state writable</th><td>' . ($stateWritable ? 'yes' : 'NO — check permissions') . '</td></tr>'

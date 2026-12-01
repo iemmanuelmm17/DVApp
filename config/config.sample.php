@@ -51,6 +51,16 @@ return [
         // Read-only calls (GET) are retried once on a timeout or 5xx. Charges
         // (POST) are never retried automatically: they rely on Idempotency-Key.
         'retry_readonly' => 1,
+        // 429 (120 requests/minute per key): wait and try once more, for any
+        // call — a 429 means nothing was processed. The wait follows the
+        // server's Retry-After, capped by retry_after_max_seconds so a caller
+        // is never left in silence.
+        'retry_rate_limited' => 1,
+        'retry_after_max_seconds' => 5,
+        // Caller-ID based sessions (/sessions/caller-id) are deliberately NOT
+        // used: a spoofed caller ID would be an account takeover. Callers
+        // always verify with a one-time code.
+        'caller_id_sessions' => false,
     ],
 
     // ------------------------------------------------------------------
@@ -136,8 +146,12 @@ return [
     // asked for city and state instead.
     // ------------------------------------------------------------------
     'address' => [
-        // auto | deevoch_zones | zippopotam | none
-        'zip_lookup' => 'auto',
+        // deevoch_zones (default) | auto | zippopotam | none
+        // Dee Voch's own zone data is authoritative: it also says when a ZIP is
+        // outside the delivery area (404 zip_not_served), which the IVR reads to
+        // the caller straight away. 'auto' only falls back to zippopotam.us on
+        // a transport/server error, never on "not served".
+        'zip_lookup' => 'deevoch_zones',
         'zippopotam_url' => 'https://api.zippopotam.us/us/{zip}',
         'timeout_seconds' => 5,
         // Some ZIPs span several cities: 'first' takes the first result,
@@ -175,6 +189,17 @@ return [
         'amount_field' => 'expected_amount',
         'currency_field' => 'currency',
         'quote_id_field' => 'quote_id', // sent only when the quote has an id
+        // Check the card (expired? missing?) before offering to charge:
+        // GET /customers/{id} once per call, plus the quote's own card block.
+        'check_card_status' => true,
+        // Ask the API to switch auto renew on as part of the renewal call.
+        'set_auto_renew' => false,
+        // A timeout has an unknown outcome, so retry ONCE with the same
+        // Idempotency-Key rather than telling the caller it failed.
+        'retry_on_unknown_outcome' => 1,
+        'timeout_retry_wait_seconds' => 1,
+        // 409 request_in_progress: wait, then retry with the same key.
+        'in_progress_wait_seconds' => 2,
     ],
 
     // ------------------------------------------------------------------
@@ -184,7 +209,12 @@ return [
         // Office number to <Forward> to. Empty = hang up instead.
         'transfer_number' => '',
         'verification_code_length' => 6,
-        'max_verification_attempts' => 5, // API locks after 5 wrong tries
+        // Wrong codes are counted across resends; the API also locks a code
+        // after 5 wrong tries.
+        'max_verification_attempts' => 5,
+        // Codes sent per call (the API also caps 3 per number/email per 15 min).
+        // Together these stop the IVR being used to spray SMS.
+        'max_codes_per_call' => 3,
         'max_menu_loops' => 5, // then offer transfer
         'max_address_attempts' => 3,
         // Verification channel: 'phone' (SMS) or 'email'
@@ -248,6 +278,20 @@ return [
     // secret here to verify signed requests. Empty = no verification.
     // ------------------------------------------------------------------
     'netsapiens' => [
+        // Shared secret NetSapiens sends as <HttpSecret=...>. Set it: the
+        // responder rejects unsigned requests once this is filled in, which is
+        // what stops somebody else from driving the IVR (and its SMS budget)
+        // from the public internet.
         'http_secret' => '',
+        // Optional IP allowlist for the responder — the addresses NetSapiens
+        // posts from. Accepts plain IPs and CIDR ranges; empty = allow all
+        // (fine while testing, not for production).
+        //   'allowed_ips' => ['203.0.113.10', '203.0.113.0/24'],
+        'allowed_ips' => [],
+        // Only set this behind a reverse proxy you control: it makes the
+        // allowlist trust X-Forwarded-For, which a client can forge otherwise.
+        'trust_forwarded_for' => false,
+        // How often to repeat the "secret is empty" log line (seconds).
+        'secret_warning_interval' => 3600,
     ],
 ];

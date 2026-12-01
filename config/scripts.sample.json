@@ -796,5 +796,145 @@
       "type": "tts",
       "text": "תודה שקראתם לדע וואך. להתראות."
     }
+  },
+  "renew_charged_not_saved": {
+    "en": {
+      "type": "tts",
+      "text": "Your payment went through, but the renewal could not be finished on the phone. Our office has been notified and will complete it."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דיין צאלונג איז דורכגעגאנגען, אבער דער ריניו האט זיך נישט געקענט פארענדיקן אויפן טעלעפאן. אונזער אפיס איז געמאלדן געווארן און וועט עס פארענדיקן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "התשלום בוצע, אך החידוש לא הושלם בטלפון. המשרד שלנו עודכן ויסיים אותו עבורך."
+    }
+  },
+  "renew_pending": {
+    "en": {
+      "type": "tts",
+      "text": "Your renewal is still being processed. Nothing has been charged twice."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דער ריניו ווערט נאך פראצעסירט. קיין צווייטער חשבון איז נישט געמאכט געווארן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "החידוש עדיין בעיבוד. לא בוצע חיוב כפול."
+    }
+  },
+  "renewal_card_expired": {
+    "en": {
+      "type": "tts",
+      "text": "The card on file for this subscription has expired, and I cannot take a new card on the phone. Our office can help you update it."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די קארט אויף רעקארד פאר דעם אבאנעמענט איז אפגעלאפן, און איך קען נישט אויפנעמען א נייע קארט אויפן טעלעפאן. אונזער אפיס קען העלפן עס דערהיינטיקן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "הכרטיס הרשום למנוי זה פג תוקף, ואיני יכול לקבל כרטיס חדש בטלפון. המשרד שלנו יכול לעזור לעדכן אותו."
+    }
+  },
+  "renewal_not_allowed": {
+    "en": {
+      "type": "tts",
+      "text": "This subscription cannot be renewed on the phone right now. Our office can help."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דעם אבאנעמענט קען מען יעצט נישט רינוען אויפן טעלעפאן. אונזער אפיס קען העלפן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא ניתן לחדש את המנוי הזה בטלפון כרגע. המשרד שלנו יכול לעזור."
+    }
+  },
+  "auto_renew_not_allowed": {
+    "en": {
+      "type": "tts",
+      "text": "Auto renew cannot be changed for this subscription. Our office can help."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אויטא ריניו קען נישט געטוישט ווערן פאר דעם אבאנעמענט. אונזער אפיס קען העלפן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא ניתן לשנות חידוש אוטומטי במנוי זה. המשרד שלנו יכול לעזור."
+    }
+  },
+  "address_not_allowed": {
+    "en": {
+      "type": "tts",
+      "text": "The delivery address cannot be changed for this subscription. Our office can help."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די ליפערן אדרעס קען נישט געטוישט ווערן פאר דעם אבאנעמענט. אונזער אפיס קען העלפן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא ניתן לשנות את כתובת המשלוח במנוי זה. המשרד שלנו יכול לעזור."
+    }
+  },
+  "address_zip_not_served": {
+    "en": {
+      "type": "tts",
+      "text": "I am sorry, ZIP code {zip} is outside our delivery area, so the address cannot be changed to that ZIP. Our office can help."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אנטשולדיקט, די זיפ קאד {zip} איז אינדרויסן פון אונזער ליפער געגנט, און די אדרעס קען נישט געטוישט ווערן צו דעם זיפ. אונזער אפיס קען העלפן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "מצטער, המיקוד {zip} נמצא מחוץ לאזור המשלוחים שלנו, ולכן לא ניתן לשנות את הכתובת למיקוד זה. המשרד שלנו יכול לעזור."
+    }
+  },
+  "system_busy": {
+    "en": {
+      "type": "tts",
+      "text": "Our system is very busy right now."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אונזער סיסטעם איז יעצט זייער פארנומען."
+    },
+    "he": {
+      "type": "tts",
+      "text": "המערכת שלנו עמוסה כרגע."
+    }
+  },
+  "verification_too_many": {
+    "en": {
+      "type": "tts",
+      "text": "Too many verification codes have been sent to this number. For security, I cannot send another one right now."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "עס זענען געשיקט געווארן צו פיל קאודס צו דער נומער. צוליב זיכערקייט קען איך יעצט נישט שיקן נאך איינס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "נשלחו יותר מדי קודי אימות למספר הזה. מטעמי אבטחה איני יכול לשלוח עוד קוד כעת."
+    }
+  },
+  "verification_locked": {
+    "en": {
+      "type": "tts",
+      "text": "There have been too many incorrect codes. For security, this call cannot continue."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "עס זענען געווען צו פיל אומריכטיקע קאודס. צוליב זיכערקייט קען דער רוף נישט ווייטער גיין."
+    },
+    "he": {
+      "type": "tts",
+      "text": "הוזנו יותר מדי קודים שגויים. מטעמי אבטחה לא ניתן להמשיך בשיחה."
+    }
   }
 }

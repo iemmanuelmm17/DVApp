@@ -28,45 +28,56 @@ final class ZipLookup
     }
 
     /**
-     * @return array{ok:bool,city:string,state:string,source:string,multiple:bool,message:string}
+     * Resolve a ZIP to city/state.
+     *
+     * `final` means "this answer is authoritative, do not ask anyone else":
+     * Dee Voch's zones endpoint says the ZIP is outside the delivery area, so
+     * there is no point reading a whole address to the office later, and no
+     * reason to leak the ZIP to a third-party service.
+     *
+     * @return array{ok:bool,city:string,state:string,source:string,multiple:bool,message:string,final:bool,reason:string}
      */
     public function resolve(string $zip): array
     {
         $zip = trim($zip);
-        $empty = ['ok' => false, 'city' => '', 'state' => '', 'source' => '', 'multiple' => false, 'message' => ''];
+        $empty = [
+            'ok' => false, 'city' => '', 'state' => '', 'source' => '', 'multiple' => false,
+            'message' => '', 'final' => false, 'reason' => '',
+        ];
         if (!preg_match('/^\d{5}$/', $zip)) {
-            return $empty + ['message' => 'Not a 5 digit ZIP code.'];
+            return ['message' => 'Not a 5 digit ZIP code.'] + $empty;
         }
-        $provider = (string)$this->config->get('address.zip_lookup', 'auto');
+        // Dee Voch's own zone data is the source of truth. zippopotam.us is only
+        // used when explicitly configured, because it cannot say "we do not
+        // deliver there".
+        $provider = (string)$this->config->get('address.zip_lookup', 'deevoch_zones');
         $logFile = (string)$this->config->get('logging.ivr_log', 'ivr.log');
 
         if ($provider === 'none') {
-            return $empty + ['message' => 'ZIP lookup is turned off.'];
+            return ['message' => 'ZIP lookup is turned off.'] + $empty;
         }
 
-        $tried = [];
         if ($provider === 'auto' || $provider === 'deevoch_zones') {
-            $tried[] = 'deevoch_zones';
             $result = $this->fromDeeVoch($zip);
-            if ($result['ok']) {
+            if ($result['ok'] || $result['final']) {
                 $this->log($logFile, $zip, $result);
                 return $result;
             }
             if ($provider === 'deevoch_zones') {
+                $this->log($logFile, $zip, $result);
                 return $result;
             }
         }
         if ($provider === 'auto' || $provider === 'zippopotam') {
-            $tried[] = 'zippopotam';
             $result = $this->fromZippopotam($zip);
             $this->log($logFile, $zip, $result);
             return $result;
         }
 
-        return $empty + ['message' => 'Unknown ZIP lookup provider: ' . $provider];
+        return ['message' => 'Unknown ZIP lookup provider: ' . $provider] + $empty;
     }
 
-    /** @param array{ok:bool,city:string,state:string,source:string,multiple:bool,message:string} $result */
+    /** @param array{ok:bool,city:string,state:string,source:string,multiple:bool,message:string,final?:bool,reason?:string} $result */
     private function log(string $logFile, string $zip, array $result): void
     {
         $this->logger->info($logFile, 'ZIP lookup', [
@@ -76,6 +87,7 @@ final class ZipLookup
             'state' => $result['state'],
             'source' => $result['source'],
             'multiple' => $result['multiple'],
+            'reason' => (string)($result['reason'] ?? ''),
         ]);
     }
 
@@ -84,8 +96,22 @@ final class ZipLookup
     {
         $res = $this->api->getZone($zip);
         if (!$res['ok']) {
-            return ['ok' => false, 'city' => '', 'state' => '', 'source' => 'deevoch_zones', 'multiple' => false,
-                'message' => (string)($res['error']['message'] ?? 'Zone lookup failed.')];
+            $code = (string)($res['error']['code'] ?? '');
+            // 404 zip_not_served: outside the delivery area. Final answer — do
+            // not fall back to a third-party lookup and do not let the caller
+            // dictate a whole address first.
+            if ($code === 'zip_not_served' || (int)($res['status'] ?? 0) === 404) {
+                return [
+                    'ok' => false, 'city' => '', 'state' => '', 'source' => 'deevoch_zones',
+                    'multiple' => false, 'message' => 'That ZIP is outside the delivery area.',
+                    'final' => true, 'reason' => 'not_served',
+                ];
+            }
+            return [
+                'ok' => false, 'city' => '', 'state' => '', 'source' => 'deevoch_zones', 'multiple' => false,
+                'message' => (string)($res['error']['message'] ?? 'Zone lookup failed.'),
+                'final' => false, 'reason' => 'lookup_failed',
+            ];
         }
         $data = $res['data'];
         // Accept either a single zone object or a list of zones.
@@ -113,7 +139,7 @@ final class ZipLookup
         }
         if ($cities === [] && $state === '') {
             return ['ok' => false, 'city' => '', 'state' => '', 'source' => 'deevoch_zones', 'multiple' => false,
-                'message' => 'Zone response had no city or state.'];
+                'message' => 'Zone response had no city or state.', 'final' => false, 'reason' => 'empty'];
         }
         return [
             'ok' => $cities !== [] && $state !== '',
@@ -122,6 +148,8 @@ final class ZipLookup
             'source' => 'deevoch_zones',
             'multiple' => count($cities) > 1,
             'message' => '',
+            'final' => false,
+            'reason' => '',
         ];
     }
 

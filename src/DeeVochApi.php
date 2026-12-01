@@ -59,23 +59,55 @@ final class DeeVochApi
         // supplying an Idempotency-Key instead.
         $isReadOnly = strtoupper($method) === 'GET';
         $retries = $isReadOnly ? max(0, (int)$this->config->get('deevoch_api.retry_readonly', 1)) : 0;
+        // 429 means "nothing was processed", so one short wait is safe for any
+        // method — including a charge, which keeps its Idempotency-Key.
+        $rateLimitRetries = max(0, (int)$this->config->get('deevoch_api.retry_rate_limited', 1));
         $attempt = 0;
+        $limited = 0;
         $result = $this->failure(0, 'server_error', 'Request was not sent.');
-        while ($attempt <= $retries) {
+        while (true) {
             $attempt++;
             $result = $this->perform($method, $path, $body, $sessionToken, $extraHeaders);
-            $retryable = (int)$result['status'] === 0 || (int)$result['status'] >= 500;
+            $status = (int)$result['status'];
+            if ($status === 429 && $limited < $rateLimitRetries) {
+                $limited++;
+                $wait = $this->retryAfterSeconds($result);
+                $this->logger->warning(
+                    (string)$this->config->get('logging.api_log', 'api.log'),
+                    'API rate limited, waiting',
+                    ['path' => $path, 'wait_seconds' => $wait, 'attempt' => $attempt]
+                );
+                usleep($wait * 1000000);
+                $attempt--;
+                continue;
+            }
+            $retryable = $status === 0 || $status >= 500;
             if (!$retryable || $attempt > $retries) {
                 break;
             }
             $this->logger->warning(
                 (string)$this->config->get('logging.api_log', 'api.log'),
                 'API retry',
-                ['path' => $path, 'attempt' => $attempt, 'status' => (int)$result['status']]
+                ['path' => $path, 'attempt' => $attempt, 'status' => $status]
             );
             usleep(250000);
         }
         return $result;
+    }
+
+    /**
+     * How long to wait after a 429: the server's Retry-After when it sends one
+     * (capped, so a phone call is never held for long), otherwise 1 second.
+     * @param array<string,mixed> $result
+     */
+    private function retryAfterSeconds(array $result): int
+    {
+        $max = max(1, (int)$this->config->get('deevoch_api.retry_after_max_seconds', 5));
+        $after = $result['retry_after'] ?? null;
+        if (is_numeric($after) && (int)$after > 0) {
+            return min($max, max(1, (int)$after));
+        }
+        return 1;
     }
 
     /**
@@ -136,6 +168,7 @@ final class DeeVochApi
         $raw = curl_exec($ch);
         $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $curlError = curl_error($ch);
+        $retryAfter = defined('CURLINFO_RETRY_AFTER') ? curl_getinfo($ch, CURLINFO_RETRY_AFTER) : null;
         // curl_close() is a no-op since PHP 8.0 and deprecated in 8.5: the
         // handle is freed when it goes out of scope.
         unset($ch);
@@ -149,7 +182,7 @@ final class DeeVochApi
 
         // Log a summary only — names, addresses, emails, card last-4 and
         // verification ids must never reach the log file.
-        $this->logger->info($logFile, 'API response', [
+        $logContext = [
             'path' => $path,
             'status' => $status,
             'error_code' => is_array($decoded) && is_array($decoded['error'] ?? null)
@@ -159,7 +192,11 @@ final class DeeVochApi
                 ? count($decoded['warnings'])
                 : 0,
             'data' => $this->summarize($decoded['data'] ?? null),
-        ]);
+        ];
+        if ($status === 429) {
+            $logContext['retry_after'] = $retryAfter;
+        }
+        $this->logger->info($logFile, 'API response', $logContext);
 
         if ($status >= 200 && $status < 300 && is_array($decoded)) {
             $data = $decoded['data'] ?? null;
@@ -181,6 +218,7 @@ final class DeeVochApi
         $message = isset($error['message']) ? (string)$error['message'] : 'Something went wrong.';
         $result = $this->failure($status, $code, $message);
         $result['raw'] = $decoded;
+        $result['retry_after'] = $retryAfter;
         // Preserve extra error fields (attempts_left, fields, quote, ...).
         if (is_array($error)) {
             $result['error'] = array_merge($result['error'], $error);

@@ -131,6 +131,61 @@ function dv_merge_scripts(array $sample, array $local): array
     return $merged;
 }
 
+/**
+ * True when $ip matches one of the allowlist entries. Entries may be plain
+ * IPv4/IPv6 addresses or CIDR ranges ("203.0.113.0/24", "2001:db8::/32").
+ * An empty list allows everything (used while testing).
+ *
+ * @param list<string> $ranges
+ */
+function dv_ip_allowed(string $ip, array $ranges): bool
+{
+    $ip = trim($ip);
+    if ($ip === '') {
+        return false;
+    }
+    $ipBin = @inet_pton($ip);
+    if ($ipBin === false) {
+        return false;
+    }
+    foreach ($ranges as $range) {
+        $range = trim((string)$range);
+        if ($range === '') {
+            continue;
+        }
+        if (!str_contains($range, '/')) {
+            $candidate = @inet_pton($range);
+            if ($candidate !== false && $candidate === $ipBin) {
+                return true;
+            }
+            continue;
+        }
+        [$subnet, $bits] = explode('/', $range, 2);
+        $subnetBin = @inet_pton(trim($subnet));
+        if ($subnetBin === false || strlen($subnetBin) !== strlen($ipBin)) {
+            continue;
+        }
+        $bits = (int)$bits;
+        $maxBits = strlen($ipBin) * 8;
+        if ($bits < 0 || $bits > $maxBits) {
+            continue;
+        }
+        $wholeBytes = intdiv($bits, 8);
+        $remainder = $bits % 8;
+        if (substr($ipBin, 0, $wholeBytes) !== substr($subnetBin, 0, $wholeBytes)) {
+            continue;
+        }
+        if ($remainder === 0) {
+            return true;
+        }
+        $mask = 0xff << (8 - $remainder) & 0xff;
+        if ((ord($ipBin[$wholeBytes]) & $mask) === (ord($subnetBin[$wholeBytes]) & $mask)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function dv_load(): array
 {
     $configDir = __DIR__ . '/../config';

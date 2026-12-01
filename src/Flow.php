@@ -412,9 +412,23 @@ final class Flow
     }
 
     /** @param array<string,mixed> $state */
-    private function sendCode(array $state, string $channel, string $key): string
+private function sendCode(array $state, string $channel, string $key): string
     {
         $lang = (string)$state['language'];
+
+        // A verification code is only sent a few times per call. The API also
+        // caps 3 per number/email per 15 minutes, but we must not turn a call
+        // into a resend loop that pumps SMS.
+        $maxCodes = max(1, (int)$this->config->get('flow.max_codes_per_call', 3));
+        $sent = (int)($state['codes_sent'] ?? 0);
+        if ($sent >= $maxCodes) {
+            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Verification resend limit reached', [
+                'channel' => $channel,
+                'codes_sent' => $sent,
+            ]);
+            return $this->blockedResponse($state, $key, 'verification_too_many');
+        }
+
         $ani = (string)($state['ani'] ?? '');
         $res = $this->api->sendVerification($channel, $ani);
         if (!$res['ok']) {
@@ -425,6 +439,13 @@ final class Flow
                     $this->say('verification_failed', $lang),
                     $this->gatherDtmf('verify_channel', '1', 'verification_choose_channel', $lang),
                 ]);
+            }
+            // The API throttles codes per number/email: stop, do not retry.
+            if ($code === 'too_many_codes') {
+                return $this->blockedResponse($state, $key, 'verification_too_many');
+            }
+            if ($this->isRateLimited($res)) {
+                return $this->blockedResponse($state, $key, 'system_busy');
             }
             $this->save($state, 'transfer', $key);
             return $this->xml->response([
@@ -437,7 +458,8 @@ final class Flow
         $data = is_array($res['data']) ? $res['data'] : [];
         $state['verification_id'] = (string)($data['verification_id'] ?? '');
         $state['verification_channel'] = $channel;
-        $state['verify_attempts'] = 0;
+        $state['codes_sent'] = $sent + 1;
+        // Wrong-code attempts are counted across resends (see stepEnterCode).
         $this->save($state, 'enter_code', $key);
         $prompt = $channel === 'email' ? 'verification_sent_email' : 'verification_sent_sms';
         return $this->xml->response([
@@ -447,15 +469,28 @@ final class Flow
     }
 
     /** @param array<string,mixed> $state */
-    private function stepEnterCode(array $state, string $digits, string $key): string
+private function stepEnterCode(array $state, string $digits, string $key): string
     {
         $lang = (string)$state['language'];
+        $codeLength = (string)$this->config->get('flow.verification_code_length', 6);
+        $maxAttempts = max(1, (int)$this->config->get('flow.max_verification_attempts', 5));
+
+        // Attempts are counted across resends, so `code_expired` after five
+        // wrong tries cannot be used to get a fresh set of guesses.
+        $attempts = (int)($state['verify_attempts'] ?? 0);
+        if ($attempts >= $maxAttempts) {
+            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Verification attempts exceeded', [
+                'attempts' => $attempts,
+            ]);
+            return $this->blockedResponse($state, $key, 'verification_locked');
+        }
+
         $verificationId = (string)($state['verification_id'] ?? '');
-        if ($verificationId === '' || !preg_match('/^\d{6}$/', $digits)) {
+        if ($verificationId === '' || !preg_match('/^\d{' . (int)$codeLength . '}$/', $digits)) {
             $this->save($state, 'enter_code', $key);
             return $this->xml->response([
                 $this->say('invalid_input', $lang),
-                $this->gatherDtmf('enter_code', (string)$this->config->get('flow.verification_code_length', 6), 'enter_code', $lang),
+                $this->gatherDtmf('enter_code', $codeLength, 'enter_code', $lang),
             ]);
         }
         $res = $this->api->checkVerification($verificationId, $digits);
@@ -465,6 +500,8 @@ final class Flow
             $customers = $data['customers'] ?? [];
             $state['customers'] = $this->slimCustomers(is_array($customers) ? $customers : []);
             $state['menu_loops'] = 0;
+            $state['verify_attempts'] = 0;
+            $state['codes_sent'] = 0;
             if (count($state['customers']) > 1) {
                 $options = [];
                 foreach ($state['customers'] as $i => $customer) {
@@ -482,19 +519,42 @@ final class Flow
             }
             return $this->goMainMenu($state, $key);
         }
+
         $code = (string)($res['error']['code'] ?? '');
         if ($code === 'wrong_code') {
-            $attemptsLeft = (string)($res['error']['attempts_left'] ?? '');
+            $attempts++;
+            $state['verify_attempts'] = $attempts;
+            $apiLeft = (string)($res['error']['attempts_left'] ?? '');
+            $left = $apiLeft !== '' ? $apiLeft : (string)max(0, $maxAttempts - $attempts);
+            if ($attempts >= $maxAttempts) {
+                $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Verification attempts exceeded', [
+                    'attempts' => $attempts,
+                ]);
+                return $this->blockedResponse($state, $key, 'verification_locked');
+            }
             $this->save($state, 'enter_code', $key);
             return $this->xml->response([
-                $this->say('wrong_code', $lang, ['attempts_left' => $attemptsLeft]),
-                $this->gatherDtmf('enter_code', (string)$this->config->get('flow.verification_code_length', 6), 'enter_code', $lang),
+                $this->say('wrong_code', $lang, ['attempts_left' => $left]),
+                $this->gatherDtmf('enter_code', $codeLength, 'enter_code', $lang),
             ]);
         }
         if ($code === 'code_expired') {
+            // Also returned after too many wrong tries: never resend once the
+            // caller has used up their attempts.
+            if ($attempts >= $maxAttempts) {
+                return $this->blockedResponse($state, $key, 'verification_locked');
+            }
             $channel = (string)($state['verification_channel'] ?? 'phone');
+            $maxCodes = max(1, (int)$this->config->get('flow.max_codes_per_call', 3));
+            if ((int)($state['codes_sent'] ?? 0) >= $maxCodes) {
+                return $this->blockedResponse($state, $key, 'verification_too_many');
+            }
             $resend = $this->api->sendVerification($channel, (string)($state['ani'] ?? ''));
             if (!$resend['ok']) {
+                $resendCode = (string)($resend['error']['code'] ?? '');
+                if ($resendCode === 'too_many_codes' || $this->isRateLimited($resend)) {
+                    return $this->blockedResponse($state, $key, 'verification_too_many');
+                }
                 $this->save($state, 'transfer', $key);
                 return $this->xml->response([
                     $this->say('code_expired', $lang),
@@ -506,15 +566,20 @@ final class Flow
             }
             $data = is_array($resend['data']) ? $resend['data'] : [];
             $state['verification_id'] = (string)($data['verification_id'] ?? '');
-            $state['verify_attempts'] = 0;
+            $state['codes_sent'] = (int)($state['codes_sent'] ?? 0) + 1;
+            // verify_attempts deliberately NOT reset: a new code must not hand
+            // the caller another full set of guesses.
             $this->save($state, 'enter_code', $key);
             $prompt = $channel === 'email' ? 'verification_sent_email' : 'verification_sent_sms';
             return $this->xml->response([
                 $this->say('code_expired', $lang),
                 $this->xml->wait('1'),
                 $this->say($prompt, $lang),
-                $this->gatherDtmf('enter_code', (string)$this->config->get('flow.verification_code_length', 6), 'enter_code', $lang),
+                $this->gatherDtmf('enter_code', $codeLength, 'enter_code', $lang),
             ]);
+        }
+        if ($this->isRateLimited($res)) {
+            return $this->blockedResponse($state, $key, 'system_busy');
         }
         $this->save($state, 'transfer', $key);
         return $this->transfer($state, $key);
@@ -653,12 +718,14 @@ final class Flow
     private function statusWord(string $status): string
     {
         $status = strtolower(trim($status));
+        // Statuses the Dee Voch API actually sends: active, upcoming, paused,
+        // inactive, canceled. The rest are older/longer spellings.
         return match ($status) {
             '', 'active' => 'active',
-            'expired', 'ended', 'lapsed' => 'expired',
-            'cancelled', 'canceled' => 'cancelled',
+            'upcoming', 'scheduled', 'pending' => 'upcoming',
             'paused', 'hold', 'on_hold' => 'paused',
-            'pending' => 'pending',
+            'inactive', 'expired', 'ended', 'lapsed' => 'inactive',
+            'canceled', 'cancelled' => 'canceled',
             default => str_replace('_', ' ', $status),
         };
     }
@@ -713,22 +780,16 @@ final class Flow
     /** True when the subscription has ended and will not renew by itself. */
     private function needsRenewalFirst(array $sub): bool
     {
-        $status = strtolower((string)($sub['status'] ?? ''));
-        $autoRenew = !empty($sub['auto_renew']);
-        if ($autoRenew) {
+        // The API owns the rule: can.renew_now. The fallback below only applies
+        // when the API did not send a can block.
+        $can = $this->canDo($sub, 'renew_now');
+        if ($can !== null) {
+            return $can;
+        }
+        if (!empty($sub['auto_renew'])) {
             return false;
         }
-        if (in_array($status, ['expired', 'ended', 'lapsed', 'cancelled', 'canceled', 'paused', 'pending'], true)) {
-            return true;
-        }
-        $end = (string)($sub['end'] ?? '');
-        if ($end !== '') {
-            $ts = strtotime($end);
-            if ($ts !== false && $ts < strtotime('today')) {
-                return true;
-            }
-        }
-        return false;
+        return strtolower((string)($sub['status'] ?? '')) === 'inactive';
     }
 
     /** @param array<string,mixed> $state */
@@ -923,6 +984,12 @@ final class Flow
             'start' => (string)($sub['start'] ?? ''),
             'end' => (string)($sub['end'] ?? ''),
             'auto_renew' => !empty($sub['auto_renew']),
+            // The API's own eligibility flags — never re-implemented here.
+            'can' => is_array($sub['can'] ?? null) ? [
+                'renew_now' => (bool)($sub['can']['renew_now'] ?? false),
+                'change_address' => (bool)($sub['can']['change_address'] ?? false),
+                'change_auto_renew' => (bool)($sub['can']['change_auto_renew'] ?? false),
+            ] : [],
             'card' => $card === '' ? [] : ['last_four' => $card],
             'delivery' => [
                 'address_line_1' => (string)($delivery['address_line_1'] ?? ''),
@@ -1085,15 +1152,19 @@ final class Flow
     }
 
     /** @param array<string,mixed> $state */
-    private function stepSubAction(array $state, string $digits, string $key): string
+private function stepSubAction(array $state, string $digits, string $key): string
     {
         $lang = (string)$state['language'];
+        $sub = is_array($state['subscription_detail'] ?? null) ? $state['subscription_detail'] : [];
         // 1 = what the subscription includes
         if ($digits === '1') {
             return $this->stepSubPurpose($state, '', $key);
         }
         // 2 = change delivery address
         if ($digits === '2') {
+            if ($this->canDo($sub, 'change_address') === false) {
+                return $this->blockedResponse($state, $key, 'address_not_allowed');
+            }
             $state['purpose'] = 'address';
             $state['address_draft'] = [];
             $this->save($state, 'addr_zip', $key);
@@ -1145,7 +1216,16 @@ final class Flow
         // Look the ZIP up so we only have to ask for the street.
         $lookup = $this->zipLookup !== null
             ? $this->zipLookup->resolve($digits)
-            : ['ok' => false, 'city' => '', 'state' => '', 'source' => '', 'multiple' => false, 'message' => ''];
+            : ['ok' => false, 'city' => '', 'state' => '', 'source' => '', 'multiple' => false, 'message' => '', 'final' => false, 'reason' => ''];
+
+        // Outside the delivery area: say so now, before the caller dictates a
+        // whole address that can never be used.
+        if (!empty($lookup['final']) && (string)($lookup['reason'] ?? '') === 'not_served') {
+            $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Address change refused: ZIP not served', [
+                'zip' => $digits,
+            ]);
+            return $this->blockedResponse($state, $key, 'address_zip_not_served', ['zip' => $digits]);
+        }
         $multiple = (bool)($lookup['multiple'] ?? false);
         $askWhenMultiple = (string)$this->config->get('address.multiple_cities', 'first') === 'ask';
         $resolved = (bool)($lookup['ok'] ?? false) && !($multiple && $askWhenMultiple);
@@ -1317,7 +1397,7 @@ final class Flow
     // -- Auto-renew --------------------------------------------------------
 
     /** @param array<string,mixed> $state */
-    private function showAutoMenu(array $state, string $key): string
+private function showAutoMenu(array $state, string $key): string
     {
         $lang = (string)$state['language'];
         $customerId = (int)($state['customer_id'] ?? 0);
@@ -1330,16 +1410,22 @@ final class Flow
             }
             return $this->transfer($state, $key);
         }
+        // The API decides whether auto renew may change (ended/canceled plans
+        // and always-on Monthly plans say no). Do not offer what would fail.
+        if ($this->canDo($sub, 'change_auto_renew') === false) {
+            return $this->blockedResponse($state, $key, 'auto_renew_not_allowed');
+        }
         $current = !empty($sub['auto_renew']) ? 'on' : 'off';
         $this->save($state, 'auto_menu', $key);
+        $vars = ['status' => $current];
         return $this->xml->response([
-            $this->say('auto_renew_current', $lang, ['status' => $current]),
+            $this->say('auto_renew_current', $lang, $vars),
             $this->gatherDtmf('auto_menu', '1', 'auto_renew_menu', $lang),
         ]);
     }
 
     /** @param array<string,mixed> $state */
-    private function stepAutoMenu(array $state, string $digits, string $key): string
+private function stepAutoMenu(array $state, string $digits, string $key): string
     {
         $lang = (string)$state['language'];
         if ($digits === '3') {
@@ -1360,7 +1446,18 @@ final class Flow
         $token = (string)($state['session_token'] ?? '');
         $res = $this->api->patchSubscription($customerId, $subId, ['auto_renew' => $digits === '1'], $token);
         if (!$res['ok']) {
+            $code = (string)($res['error']['code'] ?? '');
             $message = (string)($res['error']['message'] ?? 'Please call our office.');
+            // Always-on plans refuse the change; say so instead of "failed".
+            if ($code === 'auto_renew_required' || $code === 'cannot_change') {
+                return $this->blockedResponse($state, $key, 'auto_renew_not_allowed');
+            }
+            if ($code === 'session_required') {
+                return $this->sessionExpired($state, $key);
+            }
+            if ($this->isRateLimited($res)) {
+                return $this->blockedResponse($state, $key, 'system_busy');
+            }
             $this->save($state, 'back', $key);
             return $this->xml->response([
                 $this->say('auto_renew_failed', $lang, ['message' => $message]),
@@ -1384,40 +1481,61 @@ final class Flow
         $customerId = (int)($state['customer_id'] ?? 0);
         $subId = (int)($state['subscription_id'] ?? 0);
         $token = (string)($state['session_token'] ?? '');
+
+        // The API owns the eligibility rules: honour can.renew_now instead of
+        // guessing from the status.
+        $detail = is_array($state['subscription_detail'] ?? null) ? $state['subscription_detail'] : [];
+        if ($this->canDo($detail, 'renew_now') === false) {
+            $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal not allowed by API', [
+                'subscription_id' => $subId,
+            ]);
+            return $this->blockedResponse($state, $key, 'renewal_not_allowed');
+        }
+
         $res = $this->api->getRenewal($customerId, $subId, $token);
         if (!$res['ok']) {
             $code = (string)($res['error']['code'] ?? '');
             if ($code === 'session_required') {
                 return $this->sessionExpired($state, $key);
             }
+            if ($code === 'card_required') {
+                return $this->blockedResponse($state, $key, 'renewal_no_card');
+            }
+            if ($code === 'cannot_renew') {
+                return $this->blockedResponse($state, $key, 'renewal_not_allowed');
+            }
+            if ($this->isRateLimited($res)) {
+                return $this->blockedResponse($state, $key, 'system_busy');
+            }
             $this->save($state, 'back', $key);
-            $prompt = $code === 'card_required' ? 'renewal_no_card' : 'error_generic';
             return $this->xml->response([
-                $this->say($prompt, $lang),
+                $this->say('error_generic', $lang),
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);
         }
         $data = is_array($res['data']) ? $res['data'] : [];
-        $warnings = implode(' ', $res['warnings']);
-        $card = is_array($data['card'] ?? null) ? (string)($data['card']['last_four'] ?? '') : (string)($data['card_last_four'] ?? '');
-        if ($card === '') {
-            // Quote may not include the card; fall back to the subscription we
-            // already read for this caller.
-            $detail = is_array($state['subscription_detail'] ?? null) ? $state['subscription_detail'] : [];
-            $card = is_array($detail['card'] ?? null) ? (string)($detail['card']['last_four'] ?? '') : '';
+
+        // Warnings live inside data for GET .../renewal ("card has expired and
+        // will probably be declined"), not at the top level.
+        $warnings = $this->quoteWarnings($data, $res['warnings']);
+        $quote = $this->quoteFromRenewalData($data);
+        $quote['warnings'] = $warnings;
+        $state['renewal_quote'] = $quote;
+
+        $card = $this->renewalCardStatus($state, $data, $customerId, $token);
+        $vars = $this->quoteVars($quote);
+        $vars['warnings'] = implode(' ', $warnings);
+        $vars['card'] = $card['last_four'];
+
+        // No usable card: the IVR cannot take a new one, so stop before the
+        // caller hears "press 1 to be declined".
+        if ($card['missing']) {
+            return $this->blockedResponse($state, $key, 'renewal_no_card');
         }
-        // Remember the quote so the confirmation can repeat the amount and the
-        // charge call can be tied to exactly what the caller agreed to.
-        $state['renewal_quote'] = $this->quoteFromRenewalData($data);
-        $vars = [
-            'plan' => (string)($data['plan'] ?? ''),
-            'price' => $this->fmtMoney($data['price'] ?? ''),
-            'currency' => (string)($data['currency'] ?? ''),
-            'start' => $this->fmtDate((string)($data['start'] ?? '')),
-            'end' => $this->fmtDate((string)($data['end'] ?? '')),
-            'warnings' => $warnings,
-            'card' => $card,
-        ];
+        if ($card['expired']) {
+            return $this->blockedResponse($state, $key, 'renewal_card_expired');
+        }
+
         $canCharge = (bool)$this->config->get('features.renewal_charge_enabled', true)
             && (bool)$this->config->get('renewal.offer_on_quote', true);
         if (!$canCharge) {
@@ -1428,14 +1546,14 @@ final class Flow
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);
         }
-        // The card is only remembered so the confirmation prompt can name it;
-        // the idempotency key is created at charge time from the per-call
-        // renewal sequence (see chargeRenewal()).
-        $state['renewal_card'] = $card;
+
+        // A fresh idempotency key for THIS confirmation screen. It survives a
+        // timeout retry but never a new screen, so two separate renewals can
+        // never be deduplicated into one.
+        $state['renewal_key'] = $this->newRenewalKey();
+        $state['renewal_card'] = $card['last_four'];
         $this->save($state, 'renew_confirm', $key);
-        // If the quote does not include the card, still allow the charge with
-        // a prompt that does not name a card.
-        $prompt = $card === '' ? 'renew_confirm_prompt_generic' : 'renew_confirm_prompt';
+        $prompt = $card['last_four'] === '' ? 'renew_confirm_prompt_generic' : 'renew_confirm_prompt';
         return $this->xml->response([
             $this->say('renewal_detail', $lang, $vars),
             $this->gatherDtmf('renew_confirm', '1', $prompt, $lang, $vars),
@@ -1443,25 +1561,447 @@ final class Flow
     }
 
     /**
-     * Idempotency key for a renewal charge: one per call + customer +
-     * subscription + renewal sequence number. A retry after an unclear
-     * response reuses the key (the API dedupes it), while a genuinely new
-     * renewal later in the same call gets a new key because renewal_seq has
-     * moved on.
+     * Warnings from a renewal quote: data.warnings first, then the top level.
+     * @param array<string,mixed> $data
+     * @param list<string> $topLevel
+     * @return list<string>
      */
-    private function renewalIdempotencyKey(array $state): string
+    private function quoteWarnings(array $data, array $topLevel): array
+    {
+        $out = [];
+        $raw = $data['warnings'] ?? null;
+        if (is_array($raw)) {
+            foreach ($raw as $warning) {
+                if (is_scalar($warning) && trim((string)$warning) !== '') {
+                    $out[] = trim((string)$warning);
+                }
+            }
+        } elseif (is_string($raw) && trim($raw) !== '') {
+            $out[] = trim($raw);
+        }
+        if ($out === []) {
+            foreach ($topLevel as $warning) {
+                if (is_scalar($warning) && trim((string)$warning) !== '') {
+                    $out[] = trim((string)$warning);
+                }
+            }
+        }
+        $card = is_array($data['card'] ?? null) ? $data['card'] : [];
+        if (!empty($card['expired'])) {
+            $out[] = 'The card on file has expired.';
+        }
+        return $out;
+    }
+
+    /**
+     * Card that would be charged: last four plus whether it is expired.
+     * Uses the quote, then the subscription we already read, then (once per
+     * call) GET /customers/{id} for the cards block.
+     *
+     * @param array<string,mixed> $state
+     * @param array<string,mixed> $data Quote or subscription payload
+     * @return array{last_four:string,expired:bool,missing:bool}
+     */
+    private function renewalCardStatus(array &$state, array $data, int $customerId, string $token): array
+    {
+        $card = is_array($data['card'] ?? null) ? $data['card'] : [];
+        $lastFour = (string)($card['last_four'] ?? $data['card_last_four'] ?? '');
+        $expired = !empty($card['expired']);
+        if (!$expired) {
+            $quoted = is_array($state['renewal_quote']['card'] ?? null) ? $state['renewal_quote']['card'] : [];
+            $expired = !empty($quoted['expired']);
+            if ($lastFour === '') {
+                $lastFour = (string)($quoted['last_four'] ?? '');
+            }
+        }
+        // Only claim "no card" when the customer record actually says so: a
+        // failed lookup must not block a renewal the API would allow.
+        $knownCards = false;
+
+        if ($lastFour === '') {
+            $detail = is_array($state['subscription_detail'] ?? null) ? $state['subscription_detail'] : [];
+            $subCard = is_array($detail['card'] ?? null) ? $detail['card'] : [];
+            $lastFour = (string)($subCard['last_four'] ?? '');
+        }
+
+        // The quote only carries the card when it is about to be charged; the
+        // customer record has the full list (and the expiry flag).
+        $checkStatus = (bool)$this->config->get('renewal.check_card_status', true);
+        $cachedAt = (int)($state['card_status_at'] ?? 0);
+        $cacheSeconds = 120;
+        if ($checkStatus && $customerId > 0 && $token !== '' && (time() - $cachedAt) > $cacheSeconds) {
+            $res = $this->api->getCustomer($customerId, $token);
+            if ($res['ok'] && is_array($res['data'])) {
+                $cards = is_array($res['data']['cards'] ?? null) ? $res['data']['cards'] : [];
+                $match = null;
+                foreach ($cards as $candidate) {
+                    if (!is_array($candidate)) {
+                        continue;
+                    }
+                    if ($lastFour !== '' && (string)($candidate['last_four'] ?? '') === $lastFour) {
+                        $match = $candidate;
+                        break;
+                    }
+                    if ($match === null && (!empty($candidate['default']) || !empty($candidate['is_default']))) {
+                        $match = $candidate;
+                    }
+                }
+                if ($match === null && count($cards) === 1 && is_array($cards[0])) {
+                    $match = $cards[0];
+                }
+                if ($match !== null) {
+                    $lastFour = (string)($match['last_four'] ?? $lastFour);
+                    $expired = $expired || !empty($match['expired']);
+                }
+                $knownCards = true;
+                $state['card_status_at'] = time();
+            }
+        }
+
+        return [
+            'last_four' => $lastFour,
+            'expired' => $expired,
+            'missing' => $knownCards && $lastFour === '',
+        ];
+    }
+
+    /** @param array<string,mixed> $state */
+    private function chargeRenewal(array $state, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $customerId = (int)($state['customer_id'] ?? 0);
+        $subId = (int)($state['subscription_id'] ?? 0);
+        $token = (string)($state['session_token'] ?? '');
+        if ($customerId <= 0 || $subId <= 0 || $token === '') {
+            return $this->transfer($state, $key);
+        }
+        $quote = is_array($state['renewal_quote'] ?? null) ? $state['renewal_quote'] : [];
+
+        // 1. Re-read the quote and refuse to charge a different amount than
+        //    the one the caller agreed to. (config renewal.recheck_quote)
+        if ((bool)$this->config->get('renewal.recheck_quote', true)) {
+            $fresh = $this->api->getRenewal($customerId, $subId, $token);
+            if (!$fresh['ok']) {
+                $code = (string)($fresh['error']['code'] ?? '');
+                if ($code === 'session_required') {
+                    return $this->sessionExpired($state, $key);
+                }
+                if ($code === 'card_required') {
+                    return $this->blockedResponse($state, $key, 'renewal_no_card');
+                }
+                if ($code === 'cannot_renew') {
+                    return $this->blockedResponse($state, $key, 'renewal_not_allowed');
+                }
+                if ($this->isRateLimited($fresh)) {
+                    return $this->blockedResponse($state, $key, 'system_busy');
+                }
+                $this->save($state, 'back', $key);
+                return $this->xml->response([
+                    $this->say('renew_failed', $lang, ['message' => (string)($fresh['error']['message'] ?? '')]),
+                    $this->gatherDtmf('back', '1', 'back_menu', $lang),
+                ]);
+            }
+            $freshData = is_array($fresh['data']) ? $fresh['data'] : [];
+            $freshQuote = $this->quoteFromRenewalData($freshData);
+            $freshQuote['warnings'] = $this->quoteWarnings($freshData, $fresh['warnings']);
+            if (!$this->sameQuote($quote, $freshQuote)) {
+                $this->logger->warning(
+                    (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                    'Renewal quote changed before charge',
+                    ['subscription_id' => $subId, 'old_amount' => $quote['amount'] ?? '', 'new_amount' => $freshQuote['amount']]
+                );
+                return $this->confirmNewQuote($state, $key, $freshQuote, 'renew_price_changed');
+            }
+            $quote = $freshQuote;
+            $state['renewal_quote'] = $quote;
+        }
+
+        // 2. Never charge a card we know is expired or missing.
+        $card = $this->renewalCardStatus($state, $quote, $customerId, $token);
+        if ($card['missing']) {
+            return $this->blockedResponse($state, $key, 'renewal_no_card');
+        }
+        if ($card['expired']) {
+            return $this->blockedResponse($state, $key, 'renewal_card_expired');
+        }
+
+        // 3. Tie the charge to the amount that was read out, and optionally ask
+        //    for auto renew in the same call. Field names are configurable in
+        //    case the API uses different ones.
+        $expected = [];
+        if ((bool)$this->config->get('renewal.send_expected_amount', true)) {
+            $amountField = (string)$this->config->get('renewal.amount_field', 'expected_amount');
+            $currencyField = (string)$this->config->get('renewal.currency_field', 'currency');
+            $quoteIdField = (string)$this->config->get('renewal.quote_id_field', 'quote_id');
+            if ($amountField !== '' && (string)($quote['price'] ?? '') !== '') {
+                $expected[$amountField] = (string)$quote['price'];
+            }
+            if ($currencyField !== '' && (string)($quote['currency'] ?? '') !== '') {
+                $expected[$currencyField] = (string)$quote['currency'];
+            }
+            if ($quoteIdField !== '' && (string)($quote['quote_id'] ?? '') !== '') {
+                $expected[$quoteIdField] = (string)($quote['quote_id']);
+            }
+        }
+        if ((bool)$this->config->get('renewal.set_auto_renew', false)) {
+            $expected['auto_renew'] = true;
+        }
+
+        // One key per confirmation screen: retries reuse it, a new screen gets
+        // a new one.
+        $idempotencyKey = (string)($state['renewal_key'] ?? '');
+        if ($idempotencyKey === '') {
+            $idempotencyKey = $this->newRenewalKey();
+            $state['renewal_key'] = $idempotencyKey;
+        }
+
+        // 4. Charge — one retry with the SAME key on a timeout or while another
+        //    request for this renewal is still in progress.
+        $res = $this->api->renewSubscription($customerId, $subId, $token, $idempotencyKey, $expected);
+        $retries = max(0, (int)$this->config->get('renewal.retry_on_unknown_outcome', 1));
+        $attempt = 0;
+        while ($attempt < $retries) {
+            $status = (int)$res['status'];
+            $code = (string)($res['error']['code'] ?? '');
+            if ($status !== 0 && $code !== 'request_in_progress') {
+                break;
+            }
+            $attempt++;
+            $wait = $code === 'request_in_progress'
+                ? max(1, (int)$this->config->get('renewal.in_progress_wait_seconds', 2))
+                : max(0, (int)$this->config->get('renewal.timeout_retry_wait_seconds', 1));
+            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal retry with same key', [
+                'subscription_id' => $subId,
+                'status' => $status,
+                'error_code' => $code,
+                'attempt' => $attempt,
+            ]);
+            if ($wait > 0) {
+                sleep($wait);
+            }
+            $res = $this->api->renewSubscription($customerId, $subId, $token, $idempotencyKey, $expected);
+        }
+
+        $warnings = implode(' ', $res['warnings']);
+        $status = (int)$res['status'];
+        $code = (string)($res['error']['code'] ?? '');
+
+        if ($res['ok']) {
+            $data = is_array($res['data']) ? $res['data'] : [];
+            // The API may return the renewed subscription directly, or wrap it.
+            $sub = is_array($data['subscription'] ?? null) ? $data['subscription'] : $data;
+            $state['subscription_id'] = 0;
+            $state['renewal_quote'] = [];
+            $state['renewal_key'] = '';
+            $state['renewal_card'] = '';
+            $this->save($state, 'back', $key);
+            $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal charged', [
+                'customer_id' => $customerId,
+                'subscription_id' => $subId,
+                'amount' => (string)($quote['amount'] ?? ''),
+                'currency' => (string)($quote['currency'] ?? ''),
+                'warnings' => $warnings,
+            ]);
+            return $this->xml->response([
+                $this->say('renew_success', $lang, [
+                    'plan' => $this->planName($sub) !== 'your plan' ? $this->planName($sub) : (string)($quote['plan'] ?? ''),
+                    'start' => $this->fmtDate((string)($sub['start'] ?? $quote['start'] ?? '')),
+                    'end' => $this->fmtDate((string)($sub['end'] ?? $quote['end'] ?? '')),
+                    'price' => $this->fmtMoney($quote['price'] ?? ''),
+                    'currency' => (string)($quote['currency'] ?? ''),
+                    'warnings' => $warnings,
+                ]),
+                $this->gatherDtmf('back', '1', 'back_menu', $lang),
+            ]);
+        }
+
+        // Definite answer from the server: this attempt is over and the key is
+        // used up. (An unknown outcome keeps the key so a retry can be deduped.)
+        if ($status >= 400 && $status < 500) {
+            $state['renewal_key'] = '';
+        }
+
+        // 5. The charge went through but the order was not saved. Never charge
+        //    again: the office was alerted and will finish it.
+        if ($code === 'charged_not_saved') {
+            $this->logger->error((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal charged but not saved', [
+                'customer_id' => $customerId,
+                'subscription_id' => $subId,
+                'status' => $status,
+            ]);
+            $state['renewal_quote'] = [];
+            $state['renewal_key'] = '';
+            $state['subscription_id'] = 0;
+            $this->save($state, 'goodbye', $key);
+            return $this->xml->response([
+                $this->say('renew_charged_not_saved', $lang, ['message' => (string)($res['error']['message'] ?? '')]),
+                $this->xml->wait('1'),
+                $this->say('transfer_to_office', $lang),
+                $this->transferNumberVerb(),
+            ]);
+        }
+
+        // 6. The price moved between the quote and the charge: nothing is
+        //    charged, read the new price and ask again.
+        if ($code === 'price_changed' || ($status === 409 && $code === '')) {
+            $newQuote = $this->quoteFromPriceChanged($res, $customerId, $subId, $token);
+            if ($newQuote !== null) {
+                $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal price changed at charge time', [
+                    'subscription_id' => $subId,
+                    'old_amount' => $quote['amount'] ?? '',
+                    'new_amount' => $newQuote['amount'] ?? '',
+                ]);
+                return $this->confirmNewQuote($state, $key, $newQuote, 'renew_price_changed');
+            }
+        }
+
+        // 7. Still in progress after a retry: the charge is not confirmed, so
+        //    hand over instead of letting the caller try again.
+        if ($code === 'request_in_progress') {
+            $state['renewal_key'] = '';
+            $this->save($state, 'goodbye', $key);
+            return $this->xml->response([
+                $this->say('renew_pending', $lang),
+                $this->say('transfer_to_office', $lang),
+                $this->transferNumberVerb(),
+            ]);
+        }
+        if ($code === 'too_many_requests' || $status === 429) {
+            // Nothing was processed (the key limit is per request, not per
+            // charge), so this is "busy", not "maybe charged".
+            return $this->blockedResponse($state, $key, 'system_busy');
+        }
+
+        if ($code === 'session_required') {
+            return $this->sessionExpired($state, $key);
+        }
+        // Card problems end the self-service path: no card on file, declined,
+        // or expired. Say what happened, then hand over to the office.
+        if (in_array($code, ['card_required', 'card_declined', 'card_expired', 'insufficient_funds', 'payment_failed'], true)) {
+            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal charge failed', [
+                'subscription_id' => $subId,
+                'error_code' => $code,
+                'status' => $status,
+            ]);
+            $this->save($state, 'goodbye', $key);
+            return $this->xml->response([
+                $this->say('renew_declined', $lang, ['message' => (string)($res['error']['message'] ?? '')]),
+                $this->transferNumberVerb(),
+            ]);
+        }
+        $this->save($state, 'back', $key);
+        return $this->xml->response([
+            $this->say('renew_failed', $lang, ['message' => (string)($res['error']['message'] ?? '')]),
+            $this->gatherDtmf('back', '1', 'back_menu', $lang),
+        ]);
+    }
+
+    /**
+     * Read a new quote to the caller and ask for confirmation again. Always a
+     * NEW idempotency key: this is a new charge decision.
+     * @param array<string,mixed> $state
+     * @param array<string,mixed> $quote
+     */
+    private function confirmNewQuote(array $state, string $key, array $quote, string $script): string
+    {
+        $lang = (string)$state['language'];
+        $card = (string)($state['renewal_card'] ?? '');
+        $state['renewal_quote'] = $quote;
+        $state['renewal_key'] = $this->newRenewalKey();
+        $this->save($state, 'renew_confirm', $key);
+        $vars = $this->quoteVars($quote);
+        $vars['card'] = $card;
+        $vars['warnings'] = implode(' ', is_array($quote['warnings'] ?? null) ? $quote['warnings'] : []);
+        $prompt = $card === '' ? 'renew_confirm_prompt_generic' : 'renew_confirm_prompt';
+        return $this->xml->response([
+            $this->say($script, $lang, $vars),
+            $this->say('renewal_detail', $lang, $vars),
+            $this->gatherDtmf('renew_confirm', '1', $prompt, $lang, $vars),
+        ]);
+    }
+
+    /**
+     * Pull the fresh quote out of a 409 price_changed response, falling back to
+     * a fresh GET .../renewal when the body does not carry one.
+     * @param array<string,mixed> $res
+     * @return array<string,mixed>|null
+     */
+    private function quoteFromPriceChanged(array $res, int $customerId, int $subId, string $token): ?array
+    {
+        $candidates = [
+            $res['error']['quote'] ?? null,
+            $res['error']['data'] ?? null,
+            $res['error']['renewal'] ?? null,
+            $res['raw']['quote'] ?? null,
+            $res['raw']['data'] ?? null,
+            $res['data'] ?? null,
+        ];
+        foreach ($candidates as $candidate) {
+            if (is_array($candidate) && isset($candidate['price'])) {
+                $quote = $this->quoteFromRenewalData($candidate);
+                $quote['warnings'] = $this->quoteWarnings($candidate, []);
+                return $quote;
+            }
+        }
+        $fresh = $this->api->getRenewal($customerId, $subId, $token);
+        if (!$fresh['ok'] || !is_array($fresh['data'])) {
+            return null;
+        }
+        $data = $fresh['data'];
+        $quote = $this->quoteFromRenewalData($data);
+        $quote['warnings'] = $this->quoteWarnings($data, $fresh['warnings']);
+        return $quote;
+    }
+
+    /**
+     * A fresh idempotency key for one confirmation screen. The docs ask for a
+     * UUID per attempt; a prefix makes it easy to spot in Dee Voch's logs.
+     */
+    private function newRenewalKey(): string
     {
         $prefix = (string)$this->config->get('renewal.idempotency_key_prefix', 'ivr-renew');
-        $call = (string)($state['_key'] ?? '');
-        if ($call === '') {
-            $call = (string)($state['ani'] ?? '');
+        $bytes = random_bytes(16);
+        $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40); // version 4
+        $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80); // RFC 4122 variant
+        $hex = bin2hex($bytes);
+        $uuid = substr($hex, 0, 8) . '-' . substr($hex, 8, 4) . '-' . substr($hex, 12, 4)
+            . '-' . substr($hex, 16, 4) . '-' . substr($hex, 20, 12);
+        return $prefix !== '' ? $prefix . '-' . $uuid : $uuid;
+    }
+
+    /** True when the API says this request hit the 120/min key limit. */
+    private function isRateLimited(array $res): bool
+    {
+        return (int)($res['status'] ?? 0) === 429
+            || (string)($res['error']['code'] ?? '') === 'too_many_requests';
+    }
+
+    /**
+     * Say why an action is not available, then hand the caller to the office.
+     * @param array<string,mixed> $state
+     */
+    private function blockedResponse(array $state, string $key, string $script, array $vars = []): string
+    {
+        $lang = (string)($state['language'] ?? $this->config->defaultLanguageKey());
+        $this->save($state, 'goodbye', $key);
+        return $this->xml->response([
+            $this->say($script, $lang, $vars),
+            $this->say('transfer_to_office', $lang),
+            $this->transferNumberVerb(),
+        ]);
+    }
+
+    /**
+     * can.* from a subscription, or null when the API did not send the block.
+     * @param array<string,mixed> $sub
+     */
+    private function canDo(array $sub, string $what): ?bool
+    {
+        $can = $sub['can'] ?? null;
+        if (!is_array($can) || !array_key_exists($what, $can)) {
+            return null;
         }
-        // renewal_seq increments after every completed attempt, so retries of
-        // one confirmation screen share a key (deduped) while a genuinely new
-        // renewal of the same subscription gets a fresh one.
-        $seed = $call . '|' . (string)($state['customer_id'] ?? '') . '|' . (string)($state['subscription_id'] ?? '')
-            . '|' . (string)($state['renewal_seq'] ?? 0);
-        return $prefix . '-' . substr(hash('sha256', $seed), 0, 32);
+        return (bool)$can[$what];
     }
 
     /** Normalised amount for comparisons, e.g. "120.00" -> "120.00". */
@@ -1503,163 +2043,6 @@ final class Flow
         return $this->chargeRenewal($state, $key);
     }
 
-    /**
-     * Charge the card on file and renew. Card numbers never reach us; the
-     * API uses what the customer already has on their account.
-     * @param array<string,mixed> $state
-     */
-    private function chargeRenewal(array $state, string $key): string
-    {
-        $lang = (string)$state['language'];
-        $customerId = (int)($state['customer_id'] ?? 0);
-        $subId = (int)($state['subscription_id'] ?? 0);
-        $token = (string)($state['session_token'] ?? '');
-        if ($customerId <= 0 || $subId <= 0 || $token === '') {
-            return $this->transfer($state, $key);
-        }
-        $quote = is_array($state['renewal_quote'] ?? null) ? $state['renewal_quote'] : [];
-
-        // 1. Re-read the quote and refuse to charge a different amount than
-        //    the one the caller agreed to. (config renewal.recheck_quote)
-        if ((bool)$this->config->get('renewal.recheck_quote', true)) {
-            $fresh = $this->api->getRenewal($customerId, $subId, $token);
-            if (!$fresh['ok']) {
-                $code = (string)($fresh['error']['code'] ?? '');
-                if ($code === 'session_required') {
-                    return $this->sessionExpired($state, $key);
-                }
-                if ($code === 'card_required') {
-                    $this->save($state, 'back', $key);
-                    return $this->xml->response([
-                        $this->say('renewal_no_card', $lang),
-                        $this->gatherDtmf('back', '1', 'back_menu', $lang),
-                    ]);
-                }
-                $this->save($state, 'back', $key);
-                return $this->xml->response([
-                    $this->say('renew_failed', $lang, ['message' => (string)($fresh['error']['message'] ?? '')]),
-                    $this->gatherDtmf('back', '1', 'back_menu', $lang),
-                ]);
-            }
-            $freshQuote = $this->quoteFromRenewalData(is_array($fresh['data']) ? $fresh['data'] : []);
-            if (!$this->sameQuote($quote, $freshQuote)) {
-                // Price/currency/dates moved: nothing is charged, the caller
-                // hears the new numbers and confirms again.
-                $state['renewal_quote'] = $freshQuote;
-                $this->save($state, 'renew_confirm', $key);
-                $this->logger->warning(
-                    (string)$this->config->get('logging.ivr_log', 'ivr.log'),
-                    'Renewal quote changed before charge',
-                    ['subscription_id' => $subId, 'old_amount' => $quote['amount'] ?? '', 'new_amount' => $freshQuote['amount']]
-                );
-                $card = (string)($state['renewal_card'] ?? '');
-                $prompt = $card === '' ? 'renew_confirm_prompt_generic' : 'renew_confirm_prompt';
-                $vars = $this->quoteVars($freshQuote);
-                $vars['card'] = $card;
-                return $this->xml->response([
-                    $this->say('renew_price_changed', $lang, $vars),
-                    $this->say('renewal_detail', $lang, $vars),
-                    $this->gatherDtmf('renew_confirm', '1', $prompt, $lang, $vars),
-                ]);
-            }
-            $quote = $freshQuote;
-            $state['renewal_quote'] = $quote;
-        }
-
-        // 2. Tie the charge to the amount that was read out. Fields are
-        //    configurable in case the API names them differently.
-        $expected = [];
-        if ((bool)$this->config->get('renewal.send_expected_amount', true)) {
-            $amountField = (string)$this->config->get('renewal.amount_field', 'expected_amount');
-            $currencyField = (string)$this->config->get('renewal.currency_field', 'currency');
-            $quoteIdField = (string)$this->config->get('renewal.quote_id_field', 'quote_id');
-            if ($amountField !== '' && (string)($quote['price'] ?? '') !== '') {
-                $expected[$amountField] = (string)$quote['price'];
-            }
-            if ($currencyField !== '' && (string)($quote['currency'] ?? '') !== '') {
-                $expected[$currencyField] = (string)$quote['currency'];
-            }
-            if ($quoteIdField !== '' && (string)($quote['quote_id'] ?? '') !== '') {
-                $expected[$quoteIdField] = (string)$quote['quote_id'];
-            }
-        }
-
-        $idempotencyKey = (string)($state['renewal_idempotency_key'] ?? '');
-        if ($idempotencyKey === '') {
-            $idempotencyKey = $this->renewalIdempotencyKey($state);
-            $state['renewal_idempotency_key'] = $idempotencyKey;
-        }
-
-        $res = $this->api->renewSubscription($customerId, $subId, $token, $idempotencyKey, $expected);
-        $warnings = implode(' ', $res['warnings']);
-
-        if ($res['ok']) {
-            $data = is_array($res['data']) ? $res['data'] : [];
-            // The API may return the renewed subscription directly, or wrap it.
-            $sub = is_array($data['subscription'] ?? null) ? $data['subscription'] : $data;
-            // Bump the sequence so a later renewal of this subscription in the
-            // same call is a new charge, not a deduplicated replay.
-            $state['renewal_seq'] = (int)($state['renewal_seq'] ?? 0) + 1;
-            $state['subscription_id'] = 0;
-            $state['renewal_quote'] = [];
-            $state['renewal_idempotency_key'] = '';
-            $this->save($state, 'back', $key);
-            $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal charged', [
-                'customer_id' => $customerId,
-                'subscription_id' => $subId,
-                'amount' => (string)($quote['amount'] ?? ''),
-                'currency' => (string)($quote['currency'] ?? ''),
-                'warnings' => $warnings,
-            ]);
-            return $this->xml->response([
-                $this->say('renew_success', $lang, [
-                    'plan' => $this->planName($sub) !== 'your plan' ? $this->planName($sub) : (string)($quote['plan'] ?? ''),
-                    'start' => $this->fmtDate((string)($sub['start'] ?? $quote['start'] ?? '')),
-                    'end' => $this->fmtDate((string)($sub['end'] ?? $quote['end'] ?? '')),
-                    'price' => $this->fmtMoney($quote['price'] ?? ''),
-                    'currency' => (string)($quote['currency'] ?? ''),
-                    'warnings' => $warnings,
-                ]),
-                $this->gatherDtmf('back', '1', 'back_menu', $lang),
-            ]);
-        }
-
-        $code = (string)($res['error']['code'] ?? '');
-        $message = (string)($res['error']['message'] ?? '');
-        $status = (int)$res['status'];
-
-        // A definite answer from the server (4xx) ends this attempt; an
-        // unknown outcome (timeout / 5xx) keeps the same idempotency key so a
-        // retry is deduplicated instead of charging twice.
-        if ($status >= 400 && $status < 500) {
-            $state['renewal_seq'] = (int)($state['renewal_seq'] ?? 0) + 1;
-            $state['renewal_idempotency_key'] = '';
-        }
-
-        if ($code === 'session_required') {
-            return $this->sessionExpired($state, $key);
-        }
-        // Card problems end the self-service path: no card on file, declined,
-        // or expired. Say what happened, then hand over to the office.
-        if (in_array($code, ['card_required', 'card_declined', 'card_expired', 'insufficient_funds', 'payment_failed'], true)) {
-            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal charge failed', [
-                'subscription_id' => $subId,
-                'error_code' => $code,
-                'status' => $status,
-            ]);
-            $this->save($state, 'goodbye', $key);
-            return $this->xml->response([
-                $this->say('renew_declined', $lang, ['message' => $message]),
-                $this->transferNumberVerb(),
-            ]);
-        }
-        $this->save($state, 'back', $key);
-        return $this->xml->response([
-            $this->say('renew_failed', $lang, ['message' => $message]),
-            $this->gatherDtmf('back', '1', 'back_menu', $lang),
-        ]);
-    }
-
     /** Normalised quote from a GET .../renewal response. @return array<string,mixed> */
     private function quoteFromRenewalData(array $data): array
     {
@@ -1671,6 +2054,12 @@ final class Flow
             'end' => (string)($data['end'] ?? ''),
             'quote_id' => (string)($data['id'] ?? $data['quote_id'] ?? $data['quoteId'] ?? ''),
             'amount' => $this->moneyKey($data['price'] ?? ''),
+            // Card state travels with the quote: an expired card must never be
+            // offered for charging.
+            'card' => is_array($data['card'] ?? null) ? [
+                'last_four' => (string)($data['card']['last_four'] ?? ''),
+                'expired' => !empty($data['card']['expired']),
+            ] : [],
             'quoted_at' => time(),
         ];
     }

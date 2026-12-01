@@ -24,7 +24,7 @@ flowchart TD
     ListSubs --> SubCount[Say count<br/>+ read each subscription<br/>number, plan, status, end]
     SubCount --> PickSub[Choose subscription<br/>1..N · 0 Office]
     PickSub --> Detail["GET .../subscriptions/{sid}<br/>read plan, dates, address, card"]
-    Detail --> NeedsRenew{Ended and<br/>auto-renew off?}
+    Detail --> NeedsRenew{"can.renew_now?"}
     NeedsRenew -- Yes --> RenewNow[Hear detail<br/>1 Renew now · 2 Other options]
     RenewNow -- "1" --> RenewFlow["GET .../renewal<br/>read price + dates"]
     RenewNow -- "2" --> SubMenu
@@ -36,9 +36,10 @@ flowchart TD
     MainMenu -- "2" --> AddrList["GET subscriptions<br/>(pick one)"]
     SubMenu -- "2" --> AddrList
     AddrList --> AddrZIP[ZIP code<br/>5 digits, keypad]
-    AddrZIP --> ZipLookup{"GET /zones/{zip}<br/>(fallback zippopotam.us)"}
+    AddrZIP --> ZipLookup{"GET /zones/{zip}<br/>(authoritative)"}
     ZipLookup -- "city + state found" --> AddrStreet["Street address<br/>speech"]
-    ZipLookup -- "not found" --> AddrStreet
+    ZipLookup -- "not found / error" --> AddrStreet
+    ZipLookup -- "404 zip_not_served" --> ZipOutside["We do not deliver there<br/>→ Office"]
     AddrStreet --> AddrApt["Suite / floor / apt<br/>speech, or say skip"]
     AddrApt --> NeedMore{"City / state<br/>still missing?"}
     NeedMore -- "city" --> AddrCity["City<br/>speech"]
@@ -64,9 +65,17 @@ flowchart TD
     SubMenu -- "4" --> RenList
     RenList --> RenQuote["GET .../subscriptions/{sid}/renewal<br/>read price + dates + warnings"]
     RenewFlow --> RenQuote
-    RenQuote --> RenConfirm[Read quote<br/>1 Charge card on file · 2 Back · 0 Office]
-    RenConfirm -- "1" --> RenCharge["POST .../{sid}/renew<br/>Idempotency-Key = call + subscription"]
+    RenQuote --> RenCard{"card expired<br/>or missing?"}
+    RenCard -- "yes" --> RenNoCard[Say why<br/>Transfer to office]
+    RenCard -- "no" --> RenConfirm[Read quote + warnings<br/>1 Charge card on file · 2 Back · 0 Office<br/>fresh UUID key]
+    RenConfirm -- "1" --> RenRecheck["GET .../renewal<br/>quote still the same?"]
+    RenRecheck -- "changed" --> RenConfirm
+    RenRecheck -- "same" --> RenCharge["POST .../{sid}/renew<br/>+ expected_amount · same key on retry"]
     RenCharge -- OK --> RenDone[Renewed<br/>new start/end → Back]
+    RenCharge -- "409 price_changed" --> RenConfirm
+    RenCharge -- "409 request_in_progress" --> RenCharge
+    RenCharge -- "timeout (unknown)" --> RenCharge
+    RenCharge -- "charged_not_saved" --> RenNotSaved[Payment taken<br/>Office finishes → Transfer]
     RenCharge -- "declined / no card" --> RenDeclined[Say why<br/>Transfer to office]
     RenConfirm -- "2" --> Back
 

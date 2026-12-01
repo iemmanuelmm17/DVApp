@@ -18,18 +18,58 @@ $logger = $app['logger'];
 
 $logFile = (string)$config->get('logging.ivr_log', 'ivr.log');
 
-// Optional NetSapiens HttpSecret check (set netsapiens.http_secret in config).
+/**
+ * Reject a request before any work is done. Always answers with XML, because
+ * the caller is a phone switch, not a browser.
+ */
+$reject = static function (string $reason) use ($logger, $logFile): void {
+    $logger->warning($logFile, 'Responder rejected', ['reason' => $reason]);
+    http_response_code(403);
+    header('Content-Type: application/xml; charset=UTF-8');
+    header('Cache-Control: no-store');
+    echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<Response><Hangup/></Response>' . "\n";
+    exit;
+};
+
+// IP allowlist: the addresses NetSapiens posts from. Empty list = allow all
+// (fine for local testing, not for a public server).
+$allowedIps = $config->get('netsapiens.allowed_ips', []);
+if (is_array($allowedIps) && $allowedIps !== []) {
+    // Only trust X-Forwarded-For when explicitly configured (behind a proxy).
+    $clientIp = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+    if ((bool)$config->get('netsapiens.trust_forwarded_for', false)) {
+        $forwarded = (string)($_SERVER['HTTP_X_FORWARDED_FOR'] ?? '');
+        if ($forwarded !== '') {
+            $clientIp = trim(explode(',', $forwarded)[0]);
+        }
+    }
+    if (!dv_ip_allowed($clientIp, array_values(array_map('strval', $allowedIps)))) {
+        $reject('ip not allowed');
+    }
+}
+
+// NetSapiens HttpSecret check (set netsapiens.http_secret in config). This is
+// what stops anyone who can reach the URL from driving the IVR: without it,
+// codes could be requested for arbitrary numbers and the shared 120 req/min
+// API budget could be burned from the outside.
 // $_REQUEST is deliberately not used anywhere in this file: it also contains
 // cookies, so a caller-supplied cookie could impersonate a URL parameter.
 $secret = (string)$config->get('netsapiens.http_secret', '');
 if ($secret !== '') {
     $given = (string)($_POST['HttpSecret'] ?? $_GET['HttpSecret'] ?? $_SERVER['HTTP_X_HTTP_SECRET'] ?? '');
     if (!hash_equals($secret, $given)) {
-        $logger->warning($logFile, 'Responder rejected (bad secret)');
-        http_response_code(403);
-        header('Content-Type: application/xml; charset=UTF-8');
-        echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<Response><Hangup/></Response>' . "\n";
-        exit;
+        $reject('bad secret');
+    }
+} else {
+    // Not fatal (a fresh install must still be testable), and shown as a red
+    // banner in the admin UI. Logged at most once an hour so a busy line does
+    // not fill ivr.log with the same line every step.
+    $marker = rtrim((string)$config->get('state.dir', __DIR__ . '/../storage/state'), '/\\')
+        . DIRECTORY_SEPARATOR . '.missing-secret-warning';
+    $interval = max(60, (int)$config->get('netsapiens.secret_warning_interval', 3600));
+    if (!is_file($marker) || (time() - (int)@filemtime($marker)) > $interval) {
+        $logger->warning($logFile, 'netsapiens.http_secret is empty: the responder accepts unsigned requests');
+        @touch($marker);
     }
 }
 

@@ -12,6 +12,50 @@ already on the account (`features.renewal_charge_enabled = true`). New-customer
 signup needs a new card, so it stays off (`features.card_taking_enabled =
 false`) and those callers are transferred to the office.
 
+## What changed in 1.5.3 (API-doc corrections)
+
+Everything from the 1.5.2 review is below this list; these are the corrections
+that came from reading the Dee Voch API docs again.
+
+- **Price drift now ends in a real conversation, not a failure.** The charge
+  sends `expected_amount` (from the quote the caller heard) and, when the API
+  answers `409 price_changed`, the new quote is read out and the caller is asked
+  to confirm again — nothing is charged on the old price. Previously that case
+  fell into the generic "we could not renew" prompt.
+- **`charged_not_saved` is its own case.** The payment went through and the
+  office was alerted, so the caller is told exactly that and transferred —
+  never offered another charge.
+- **`request_in_progress` (409) and timeouts are retried once with the same
+  key**, then handed to the office if still unresolved. A `429` waits for
+  `Retry-After` (capped) and retries once, instead of failing the call.
+- **One-shot UUID idempotency keys**, as the docs ask: a new key for every
+  confirmation screen, reused only for the retry of that same attempt, cleared
+  after any definitive answer.
+- **Eligibility comes from the API's `can` block** (`renew_now`,
+  `change_address`, `change_auto_renew`) instead of guessing from the status, so
+  the IVR no longer offers an action the API will refuse (ended/canceled plans,
+  always-on Monthly plans).
+- **Card status is checked before the prompt.** `data.card.expired` (plus
+  `GET /customers/{id}` cards once per call) means the caller hears "the card
+  has expired, our office can help" and is transferred, instead of pressing 1
+  for a guaranteed decline. Quote warnings are read from `data.warnings`, so the
+  "may be declined" warning is actually spoken.
+- **Unserved ZIPs stop the address change immediately.** `GET /zones/{zip}`
+  answering `404 zip_not_served` is final: the caller is told before dictating
+  any address, and no third-party lookup is made (Dee Voch's zones are the only
+  source of truth now).
+- **Status words match the API**: `active`, `upcoming`, `paused`, `inactive`,
+  `canceled`.
+- **Code-resend hardening**: wrong codes are counted across resends
+  (`flow.max_verification_attempts`), codes per call are capped
+  (`flow.max_codes_per_call`), and `too_many_codes` / a used-up attempt budget
+  end in a transfer instead of another SMS. `code_expired` no longer resets the
+  guess counter.
+- **The responder now has to be protected**: set `netsapiens.http_secret` and
+  `netsapiens.allowed_ips` (CIDR supported). An empty secret is called out with
+  a red banner on every admin page.
+- `verify_ssl=false`, card entry and caller-ID sessions stay off/flagged.
+
 ## What changed in 1.5.2 (security + reliability review)
 
 - **Renewal is bound to the quoted price.** The quote is re-read right before
@@ -58,27 +102,43 @@ still hold old response bodies), and optionally set `state.encryption_key`.
 Still transfer to office: cancel/refund/pause, plan changes, paying by
 check/cash, entering a new card, new-customer signup, missed/damaged issues.
 
+Subscription statuses are spoken exactly as the API names them — `active`,
+`upcoming`, `paused`, `inactive`, `canceled` — and what the IVR offers comes from
+the API's own `can` block (`renew_now`, `change_address`, `change_auto_renew`),
+so an option is only offered when it will actually work.
+
 ### Renewing from the phone
 
 1. Caller picks a subscription (or arrives via "renew right away" when it has
    ended and won't auto-renew).
 2. The IVR reads the quote: plan, price, currency, new start/end dates.
 3. It asks: *"To renew now and charge the card on file ending in 4242, press 1."*
-4. On `1` the IVR **re-reads the quote** and compares it with what the caller
+4. Before the prompt is played, the card is checked (`data.card.expired`, plus
+   `GET /customers/{id}` once per call). Expired or missing card → the caller
+   hears why and is transferred; the IVR never takes a new card, so there is no
+   point in a guaranteed decline. Quote `warnings` (from `data.warnings`) are
+   read out too.
+5. On `1` the IVR **re-reads the quote** and compares it with what the caller
    just heard (price, currency, start, end, quote id). If anything moved,
    nothing is charged: the caller hears the new price and confirms again.
-5. The charge is sent with an `Idempotency-Key` built from call + customer +
-   subscription + a per-call renewal sequence number, plus the agreed amount
-   (`expected_amount` / `currency`, and the quote id when the API returns one).
-   - A retry after an unclear response (timeout, 5xx) reuses the **same** key,
-     so the API dedupes it.
-   - A second, genuinely new renewal later in the same call uses a **new**
-     sequence number, so it is a new charge and not a deduplicated replay.
-   - A definite refusal (4xx) also moves the sequence on; nothing is retried
-     automatically.
-6. Success → *"Your subscription has been renewed … from … to …"*. Declined /
-   no card → the caller hears why and is transferred to the office. Nothing is
-   ever captured by keystroke.
+6. The charge sends `expected_amount` (the price the caller agreed to),
+   `currency` and the quote id, so the API itself can reject a mismatch with
+   `409 price_changed` — which DVApp turns into "here is the new price, press 1
+   again", never into a silent charge at a different amount.
+7. The `Idempotency-Key` is a fresh UUID per confirmation screen. It is reused
+   only when retrying **the same** attempt (timeout, `409 request_in_progress`,
+   `429`), and cleared after any definitive answer.
+8. Outcomes:
+   - success → *"Your subscription has been renewed …"*;
+   - `charged_not_saved` → *"your payment went through, our office will finish
+     it"* + transfer (never a second charge);
+   - `price_changed` → new quote, confirm again;
+   - still `request_in_progress` after the retry → "still being processed" +
+     transfer;
+   - declined / no card / expired card → say why + transfer;
+   - `429` → one short wait (`Retry-After`, capped), then the busy message.
+
+Nothing is ever captured by keystroke; card numbers never reach this server.
 
 Endpoint and body are config, not code — check them against the Dee Voch docs
 before going live:
@@ -96,6 +156,10 @@ before going live:
     'amount_field' => 'expected_amount', // rename if the API uses other fields
     'currency_field' => 'currency',
     'quote_id_field' => 'quote_id',      // sent only when the quote has an id
+    'check_card_status' => true,         // expired/missing card = no charge prompt
+    'set_auto_renew' => false,           // also ask for auto renew on the charge
+    'retry_on_unknown_outcome' => 1,     // timeout: one retry, same key
+    'in_progress_wait_seconds' => 2,     // 409 request_in_progress: wait, retry
 ],
 ```
 
@@ -375,8 +439,10 @@ php tools/test-api.php zone 11219
 3. **Dial Translation**: destination = full URL of `responder.php`
    (e.g. `https://phone.example.com/responder.php`), with tokens:
    - `<HttpMethod=POST>` — POST the parameters (recommended).
-   - `<HttpSecret=...>` — optional; set the same value in
-     `config.php` → `netsapiens.http_secret` to verify signed requests.
+   - `<HttpSecret=...>` — set the same value in `config.php` →
+     `netsapiens.http_secret`. Do not skip this on a public server: without it
+     anyone who finds the URL can drive the IVR. Also list NetSapiens in
+     `netsapiens.allowed_ips`.
 4. **WAV prompts** (optional): put `.wav` files in `public/audio/`, set
    `audio.wav_base_url`, and change script entries to
    `['type' => 'wav', 'file' => 'welcome.wav']`.
@@ -440,8 +506,10 @@ Everything is configurable — no code edits needed for normal changes:
   confirmation and quote-only switch, `recheck_quote`, and the field names used
   to send the agreed amount
 - `address.*` — ZIP → city/state lookup: `zip_lookup`
-  (`auto`/`deevoch_zones`/`zippopotam`/`none`), `zippopotam_url`, timeout,
-  `multiple_cities` (`first`/`ask`), `announce`
+  (`deevoch_zones` default, `auto`, `zippopotam`, `none`), `zippopotam_url`,
+  timeout, `multiple_cities` (`first`/`ask`), `announce`. Dee Voch's `404
+  zip_not_served` is final: the caller is told immediately and no third-party
+  lookup is made.
   switches. Card taking is **off** and the IVR never calls charge endpoints.
 - `languages[]` — phone menu options. Each entry: `key`, `label`, `option`
   (1/2/3…), `tts_language` (BCP-47 for `<Say language>`), `speech_language`
@@ -451,8 +519,11 @@ Everything is configurable — no code edits needed for normal changes:
   upload dir/size, target format (8000 Hz, mono, 16-bit, encoding),
   `ffmpeg_path`.
 - `gather.*` — DTMF timeout, speech model / smartFormat / numerals.
-- `flow.*` — transfer number, code length, max attempts/loops, verification
-  channel, email fallback, close session on hangup.
+- `flow.*` — transfer number, code length, `max_verification_attempts` (counted
+  across resends), `max_codes_per_call`, max loops, verification channel, email
+  fallback, close session on hangup, subscription cache.
+- `netsapiens.*` — `http_secret` (set it), `allowed_ips` (IPs/CIDR),
+  `trust_forwarded_for`, `secret_warning_interval`.
 - `state.*` — folder, `ttl_seconds`, `encryption_key`, `sweep_per_request`.
 - `flow.subscription_cache_seconds` — reuse a subscription read for this long
   instead of calling the API again on every menu hop.
@@ -519,6 +590,35 @@ Admin → **Scripts** page (login required):
   the **.mmd** source (downloads always contain the full chart, not just the
   zoomed view).
 
+## Who may call the responder (abuse protection)
+
+The responder URL is the front door to your API key and your SMS budget. Three
+layers, in order:
+
+1. **`netsapiens.http_secret`** — set it, and set the same value as
+   `<HttpSecret=...>` in the Dial Translation. Any request without it is
+   rejected with `<Hangup/>` before a single line of the flow runs. While it is
+   empty, every admin page shows a red warning.
+2. **`netsapiens.allowed_ips`** — the addresses NetSapiens posts from, plain IPs
+   or CIDR (`'203.0.113.0/24'`). Anything else is rejected at the door. Leave
+   the list empty only while testing locally; if you sit behind a proxy you
+   control, also set `netsapiens.trust_forwarded_for`.
+3. **Ask Dee Voch to restrict the API key to your server IPs** — the docs offer
+   it. Then even a leaked key cannot be used from anywhere else.
+
+Behind those, the IVR itself is stingy: a code is sent at most
+`flow.max_codes_per_call` times per call, wrong codes are counted across
+resends (`flow.max_verification_attempts`), and the API's own limits (3 codes
+per number/email per 15 minutes, 5 wrong tries per code, 120 requests/minute per
+key) are never worked around. `429` gets one short wait, then the caller hears
+"our system is busy" and is transferred instead of the request being retried in
+a loop.
+
+Caller-ID based sessions (`/sessions/caller-id`) are deliberately unused: a
+spoofed caller ID would be an account takeover. Every caller verifies with a
+one-time code, and card entry (`PUT .../card`, `POST /cards`, signup) stays off
+so no card data ever passes through this server.
+
 ## Logging
 
 `storage/logs/ivr.log` (call steps), `api.log` (every Dee Voch request +
@@ -554,7 +654,16 @@ dashboard button.
 - Admin: text-file login + CSRF + login throttling + HttpOnly session cookie.
 - `deevoch_api.verify_ssl = false` is never silent: the dashboard shows a red
   banner and every API call logs a warning. Keep it `true` in production.
-- TLS redirects in the ZIP lookup are limited to HTTPS on the configured host.
+- The responder refuses unsigned requests once `netsapiens.http_secret` is set,
+  and refuses unlisted IPs once `netsapiens.allowed_ips` is set. An empty secret
+  is a red banner on every admin page.
+- Verification codes are capped per call, and wrong codes are counted across
+  resends, so the IVR cannot be used to spray SMS or to buy extra guesses.
+- The renew charge always carries the agreed amount; a server-side price change
+  (`409 price_changed`) is read out and confirmed again, never charged silently.
+- If you ever switch `address.zip_lookup` to `zippopotam`, its redirects are
+  limited to HTTPS on the configured host (the default, `deevoch_zones`, calls
+  nobody but Dee Voch).
 - Call state: short TTL, encrypted when a key is set, deleted on every
   Hangup/Forward, plus a scheduled sweep (`tools/cleanup.php`).
 - The admin UI shows status only — no PHP version, file paths, endpoint URLs
@@ -567,16 +676,19 @@ dashboard button.
    cannot be entered by keypad). If Deepgram is not available, set
    `features.address_change_needs_speech = false` and callers transfer to
    the office for address changes instead.
-1a. **ZIP → city/state** uses `GET /zones/{zip}` when it returns a city/state,
-   otherwise `api.zippopotam.us`. Confirm which one you want with
-   `address.zip_lookup` (`auto` tries Dee Voch first). If neither is reachable
-   from the server, set it to `none` and callers are asked for city and state
-   by voice, as before.
+1a. **ZIP → city/state** comes from `GET /zones/{zip}` and nothing else by
+   default (`address.zip_lookup = deevoch_zones`). A `404 zip_not_served` is
+   final: the caller is told before dictating any address. Keep zippopotam only
+   as an explicit `zip_lookup = auto` fallback for transient server errors — it
+   cannot say "we do not deliver there".
 2. **Yiddish/Hebrew TTS voices**: confirm `yi-US` / `he-IL` voice names in
    your NetSapiens Voice Services config; adjust `voice` per language.
 3. **Landline callers**: SMS fails on landlines — DVApp offers email
    verification when an email is on file, else transfers to the office.
 4. **Dev API**: card charges always decline on dev and SMS is not sent
-   (ask Dee Voch for test codes). All read-only flows work on dev.
+   (ask Dee Voch for test codes). All read-only flows work on dev. Confirm the
+   exact `409`/`500` error bodies (`price_changed`, `request_in_progress`,
+   `charged_not_saved`) against dev before going live — DVApp reads the fresh
+   quote from the error body when it is there and otherwise re-fetches it.
 5. **WAV vs TTS**: TTS is configured everywhere for now; switch any prompt
    to WAV by changing its `type` — no code change needed.
