@@ -220,8 +220,8 @@ final class Flow
         } else {
             $verbs[] = $this->xml->hangup();
         }
-        $this->closeSession($state);
-        $this->state->delete($key);
+        // State is closed and removed centrally in handle() as soon as the
+        // response contains <Forward> or <Hangup>.
         return $this->xml->response($verbs);
     }
 
@@ -230,8 +230,7 @@ final class Flow
     {
         $lang = (string)($state['language'] ?? $this->config->defaultLanguageKey());
         $verbs = [$this->say('goodbye', $lang), $this->xml->hangup()];
-        $this->closeSession($state);
-        $this->state->delete($key);
+        // State is closed and removed centrally in handle().
         return $this->xml->response($verbs);
     }
 
@@ -251,6 +250,14 @@ final class Flow
      */
     public function handle(array $params): string
     {
+        // Opportunistic, bounded clean-up: a caller who simply hangs up never
+        // reaches a terminal step, so nothing else would remove that state
+        // file. The scheduled job (tools/cleanup.php) does the rest.
+        $sweep = (int)$this->config->get('state.sweep_per_request', 5);
+        if ($sweep > 0 && random_int(1, 3) === 1) {
+            $this->state->cleanup($sweep);
+        }
+
         $key = StateStore::keyFromParams($params);
         $state = $this->state->load($key) ?? [];
         $state['_key'] = $key;
@@ -298,6 +305,14 @@ final class Flow
             'goodbye' => $this->goodbye($state, $key),
             default => $this->stepLanguage($state, '', $key),
         };
+
+        // Any response that hangs up or forwards the caller ends this call:
+        // close the Dee Voch session and drop the state file now, instead of
+        // leaving a live token on disk until the TTL expires.
+        if (str_contains($xml, '<Hangup') || str_contains($xml, '<Forward')) {
+            $this->closeSession($state);
+            $this->state->delete($key);
+        }
 
         return $xml;
     }
@@ -448,7 +463,7 @@ final class Flow
             $data = is_array($res['data']) ? $res['data'] : [];
             $state['session_token'] = (string)($data['session_token'] ?? '');
             $customers = $data['customers'] ?? [];
-            $state['customers'] = is_array($customers) ? array_values($customers) : [];
+            $state['customers'] = $this->slimCustomers(is_array($customers) ? $customers : []);
             $state['menu_loops'] = 0;
             if (count($state['customers']) > 1) {
                 $options = [];
@@ -598,7 +613,8 @@ final class Flow
             return $this->transfer($state, $key);
         }
         $subs = is_array($res['data']) ? array_values($res['data']) : [];
-        $state['subscriptions'] = $subs;
+        // Only what the list prompts read is kept on disk.
+        $state['subscriptions'] = $this->slimSubscriptions($subs);
         if ($subs === []) {
             $this->save($state, 'main_menu', $key);
             return $this->xml->response([
@@ -788,25 +804,146 @@ final class Flow
         return $this->showSubDetail($state, $key);
     }
 
-    /** @param array<string,mixed> $state */
-    private function showSubDetail(array $state, string $key): string
+    /**
+     * Read a subscription, reusing the copy already in call state for a short
+     * while so menu hops do not hit the API again.
+     * @param array<string,mixed> $state
+     * @return array{0:?array<string,mixed>,1:?string} [data, errorCodeIfSessionRequired]
+     */
+    private function subscriptionData(array &$state, string $key, int $customerId, int $subId, string $token): array
     {
-        $lang = (string)$state['language'];
-        $customerId = (int)($state['customer_id'] ?? 0);
-        $subId = (int)($state['subscription_id'] ?? 0);
-        $token = (string)($state['session_token'] ?? '');
+        $cached = is_array($state['subscription_detail'] ?? null) ? $state['subscription_detail'] : null;
+        $cachedAt = (int)($state['subscription_detail_at'] ?? 0);
+        $subCached = (int)($state['subscription_detail_id'] ?? 0);
+        $storedStep = (string)($state['step'] ?? '');
+        $maxAge = (int)$this->config->get('flow.subscription_cache_seconds', 60);
+        if ($cached !== null && $subCached === $subId && $maxAge > 0 && (time() - $cachedAt) <= $maxAge) {
+            return [$cached, null];
+        }
         $res = $this->api->getSubscription($customerId, $subId, $token);
         if (!$res['ok']) {
-            if ((string)($res['error']['code'] ?? '') === 'session_required') {
-                return $this->sessionExpired($state, $key);
-            }
-            return $this->transfer($state, $key);
+            return [null, (string)($res['error']['code'] ?? '')];
         }
         $sub = is_array($res['data']) ? $res['data'] : [];
-        $state['subscription_detail'] = $sub;
+        $state['subscription_detail'] = $this->slimSubscription($sub);
+        $state['subscription_detail_at'] = time();
+        $state['subscription_detail_id'] = $subId;
+        // Persist under the step that is running, so the caller's later save()
+        // (which carries this same cached copy) keeps it.
+        $this->save($state, $storedStep !== '' ? $storedStep : 'sub_action', $key);
+        return [$sub, null];
+    }
+
+    /**
+     * Minimal account list: what the "press 1 for …" prompt needs, nothing else.
+     * @param list<mixed> $customers
+     * @return list<array{id:int,name:string}>
+     */
+    private function slimCustomers(array $customers): array
+    {
+        $out = [];
+        foreach ($customers as $customer) {
+            if (!is_array($customer)) {
+                continue;
+            }
+            $out[] = [
+                'id' => (int)($customer['id'] ?? 0),
+                'name' => (string)($customer['name'] ?? ''),
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Minimal subscription list for the "which subscription" menu.
+     * @param list<mixed> $subs
+     * @return list<array<string,mixed>>
+     */
+    private function slimSubscriptions(array $subs): array
+    {
+        $out = [];
+        foreach ($subs as $sub) {
+            if (!is_array($sub)) {
+                continue;
+            }
+            $out[] = [
+                'id' => (int)($sub['id'] ?? 0),
+                'plan' => is_array($sub['plan'] ?? null)
+                    ? ['name' => (string)($sub['plan']['name'] ?? $sub['plan']['title'] ?? '')]
+                    : (string)($sub['plan_name'] ?? $sub['plan'] ?? ''),
+                'status' => (string)($sub['status'] ?? ''),
+                'start' => (string)($sub['start'] ?? ''),
+                'end' => (string)($sub['end'] ?? ''),
+                'auto_renew' => !empty($sub['auto_renew']),
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Only the fields we speak are stored on disk — never the whole account
+     * payload with its e-mail, phone and address history.
+     * @param array<string,mixed> $sub
+     * @return array<string,mixed>
+     */
+    private function slimSubscription(array $sub): array
+    {
         $delivery = is_array($sub['delivery'] ?? null) ? $sub['delivery'] : [];
         $card = is_array($sub['card'] ?? null) ? (string)($sub['card']['last_four'] ?? '') : '';
-        $vars = [
+        $plan = is_array($sub['plan'] ?? null) ? $sub['plan'] : [];
+        // Plan wording (description, frequency, item names) is needed to answer
+        // "what is this for?"; it is product information, not personal data.
+        $items = [];
+        foreach (is_array($sub['items'] ?? null) ? $sub['items'] : [] as $item) {
+            if (is_array($item)) {
+                $label = trim((string)($item['name'] ?? $item['title'] ?? ''));
+            } else {
+                $label = is_string($item) ? trim($item) : '';
+            }
+            if ($label !== '') {
+                $items[] = $label;
+            }
+        }
+        return [
+            'plan' => $plan === []
+                ? (string)($sub['plan_name'] ?? $sub['plan'] ?? '')
+                : [
+                    'name' => (string)($plan['name'] ?? $plan['title'] ?? ''),
+                    'description' => (string)($plan['description'] ?? ''),
+                    'interval' => (string)($plan['interval'] ?? ''),
+                    'interval_count' => (int)($plan['interval_count'] ?? 1),
+                    'quantity' => (int)($plan['quantity'] ?? 0),
+                ],
+            'description' => (string)($sub['description'] ?? ''),
+            'quantity' => (int)($sub['quantity'] ?? 0),
+            'interval' => (string)($sub['interval'] ?? ''),
+            'interval_count' => (int)($sub['interval_count'] ?? 1),
+            'items' => $items,
+            'status' => (string)($sub['status'] ?? ''),
+            'start' => (string)($sub['start'] ?? ''),
+            'end' => (string)($sub['end'] ?? ''),
+            'auto_renew' => !empty($sub['auto_renew']),
+            'card' => $card === '' ? [] : ['last_four' => $card],
+            'delivery' => [
+                'address_line_1' => (string)($delivery['address_line_1'] ?? ''),
+                'address_line_2' => (string)($delivery['address_line_2'] ?? ''),
+                'city' => (string)($delivery['city'] ?? ''),
+                'state' => (string)($delivery['state'] ?? ''),
+                'zip' => (string)($delivery['zip'] ?? ''),
+            ],
+        ];
+    }
+
+    /**
+     * Spoken variables for a subscription detail prompt.
+     * @param array<string,mixed> $sub
+     * @return array<string,string>
+     */
+    private function subDetailVars(array $sub): array
+    {
+        $delivery = is_array($sub['delivery'] ?? null) ? $sub['delivery'] : [];
+        $card = is_array($sub['card'] ?? null) ? (string)($sub['card']['last_four'] ?? '') : '';
+        return [
             'plan' => $this->planName($sub),
             'status' => $this->statusWord((string)($sub['status'] ?? '')),
             'start' => $this->fmtDate((string)($sub['start'] ?? '')),
@@ -815,6 +952,24 @@ final class Flow
             'auto_renew' => !empty($sub['auto_renew']) ? 'on' : 'off',
             'card' => $card,
         ];
+    }
+
+    /** @param array<string,mixed> $state */
+    private function showSubDetail(array $state, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $customerId = (int)($state['customer_id'] ?? 0);
+        $subId = (int)($state['subscription_id'] ?? 0);
+        $token = (string)($state['session_token'] ?? '');
+        [$sub, $errorCode] = $this->subscriptionData($state, $key, $customerId, $subId, $token);
+        if ($sub === null) {
+            if ($errorCode === 'session_required') {
+                return $this->sessionExpired($state, $key);
+            }
+            return $this->transfer($state, $key);
+        }
+        $vars = $this->subDetailVars($sub);
+        $card = (string)($vars['card'] ?? '');
         // No card on file: don't say "card on file ends in ." — say something useful.
         $detailKey = $card === '' ? 'subscription_detail_no_card' : 'subscription_detail';
 
@@ -848,8 +1003,14 @@ final class Flow
             return $this->renewNow($state, $key);
         }
         if ($digits === '2') {
+            // Not renewing: repeat what the subscription looks like, then the
+            // usual choices — never jump straight into a bare menu.
             $this->save($state, 'sub_action', $key);
+            $sub = is_array($state['subscription_detail'] ?? null) ? $state['subscription_detail'] : [];
+            $vars = $this->subDetailVars($sub);
+            $detailKey = (string)($vars['card'] ?? '') === '' ? 'subscription_detail_no_card' : 'subscription_detail';
             return $this->xml->response([
+                $this->say($detailKey, $lang, $vars),
                 $this->gatherDtmf('sub_action', '1', 'sub_action_menu', $lang),
             ]);
         }
@@ -1162,15 +1323,13 @@ final class Flow
         $customerId = (int)($state['customer_id'] ?? 0);
         $subId = (int)($state['subscription_id'] ?? 0);
         $token = (string)($state['session_token'] ?? '');
-        $res = $this->api->getSubscription($customerId, $subId, $token);
-        if (!$res['ok']) {
-            if ((string)($res['error']['code'] ?? '') === 'session_required') {
+        [$sub, $errorCode] = $this->subscriptionData($state, $key, $customerId, $subId, $token);
+        if ($sub === null) {
+            if ($errorCode === 'session_required') {
                 return $this->sessionExpired($state, $key);
             }
             return $this->transfer($state, $key);
         }
-        $sub = is_array($res['data']) ? $res['data'] : [];
-        $state['subscription_detail'] = $sub;
         $current = !empty($sub['auto_renew']) ? 'on' : 'off';
         $this->save($state, 'auto_menu', $key);
         return $this->xml->response([
@@ -1249,13 +1408,7 @@ final class Flow
         }
         // Remember the quote so the confirmation can repeat the amount and the
         // charge call can be tied to exactly what the caller agreed to.
-        $state['renewal_quote'] = [
-            'plan' => (string)($data['plan'] ?? ''),
-            'price' => (string)($data['price'] ?? ''),
-            'currency' => (string)($data['currency'] ?? ''),
-            'start' => (string)($data['start'] ?? ''),
-            'end' => (string)($data['end'] ?? ''),
-        ];
+        $state['renewal_quote'] = $this->quoteFromRenewalData($data);
         $vars = [
             'plan' => (string)($data['plan'] ?? ''),
             'price' => $this->fmtMoney($data['price'] ?? ''),
@@ -1275,12 +1428,10 @@ final class Flow
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);
         }
-        // New idempotency key per confirmation screen, so pressing 1 twice
-        // (or a network retry) can never charge twice.
+        // The card is only remembered so the confirmation prompt can name it;
+        // the idempotency key is created at charge time from the per-call
+        // renewal sequence (see chargeRenewal()).
         $state['renewal_card'] = $card;
-        $state['renewal_attempt'] = (int)($state['renewal_attempt'] ?? 0) + 1;
-        // Stays the same for the rest of the call, so retries dedupe.
-        $state['renewal_idempotency_key'] = $this->renewalIdempotencyKey($state);
         $this->save($state, 'renew_confirm', $key);
         // If the quote does not include the card, still allow the charge with
         // a prompt that does not name a card.
@@ -1292,9 +1443,11 @@ final class Flow
     }
 
     /**
-     * Idempotency key for a renewal charge: one per call + subscription, so a
-     * second key-press or a retry after an unclear response cannot charge the
-     * card twice. The API dedupes repeats of the same key.
+     * Idempotency key for a renewal charge: one per call + customer +
+     * subscription + renewal sequence number. A retry after an unclear
+     * response reuses the key (the API dedupes it), while a genuinely new
+     * renewal later in the same call gets a new key because renewal_seq has
+     * moved on.
      */
     private function renewalIdempotencyKey(array $state): string
     {
@@ -1303,8 +1456,26 @@ final class Flow
         if ($call === '') {
             $call = (string)($state['ani'] ?? '');
         }
-        $seed = $call . '|' . (string)($state['customer_id'] ?? '') . '|' . (string)($state['subscription_id'] ?? '');
+        // renewal_seq increments after every completed attempt, so retries of
+        // one confirmation screen share a key (deduped) while a genuinely new
+        // renewal of the same subscription gets a fresh one.
+        $seed = $call . '|' . (string)($state['customer_id'] ?? '') . '|' . (string)($state['subscription_id'] ?? '')
+            . '|' . (string)($state['renewal_seq'] ?? 0);
         return $prefix . '-' . substr(hash('sha256', $seed), 0, 32);
+    }
+
+    /** Normalised amount for comparisons, e.g. "120.00" -> "120.00". */
+    private function moneyKey(mixed $amount): string
+    {
+        if (is_int($amount) || is_float($amount)) {
+            return number_format((float)$amount, 2, '.', '');
+        }
+        $text = trim((string)$amount);
+        if ($text === '') {
+            return '';
+        }
+        $clean = preg_replace('/[^0-9.\-]/', '', $text) ?? '';
+        return is_numeric($clean) ? number_format((float)$clean, 2, '.', '') : $text;
     }
 
     /**
@@ -1346,19 +1517,89 @@ final class Flow
         if ($customerId <= 0 || $subId <= 0 || $token === '') {
             return $this->transfer($state, $key);
         }
+        $quote = is_array($state['renewal_quote'] ?? null) ? $state['renewal_quote'] : [];
+
+        // 1. Re-read the quote and refuse to charge a different amount than
+        //    the one the caller agreed to. (config renewal.recheck_quote)
+        if ((bool)$this->config->get('renewal.recheck_quote', true)) {
+            $fresh = $this->api->getRenewal($customerId, $subId, $token);
+            if (!$fresh['ok']) {
+                $code = (string)($fresh['error']['code'] ?? '');
+                if ($code === 'session_required') {
+                    return $this->sessionExpired($state, $key);
+                }
+                if ($code === 'card_required') {
+                    $this->save($state, 'back', $key);
+                    return $this->xml->response([
+                        $this->say('renewal_no_card', $lang),
+                        $this->gatherDtmf('back', '1', 'back_menu', $lang),
+                    ]);
+                }
+                $this->save($state, 'back', $key);
+                return $this->xml->response([
+                    $this->say('renew_failed', $lang, ['message' => (string)($fresh['error']['message'] ?? '')]),
+                    $this->gatherDtmf('back', '1', 'back_menu', $lang),
+                ]);
+            }
+            $freshQuote = $this->quoteFromRenewalData(is_array($fresh['data']) ? $fresh['data'] : []);
+            if (!$this->sameQuote($quote, $freshQuote)) {
+                // Price/currency/dates moved: nothing is charged, the caller
+                // hears the new numbers and confirms again.
+                $state['renewal_quote'] = $freshQuote;
+                $this->save($state, 'renew_confirm', $key);
+                $this->logger->warning(
+                    (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                    'Renewal quote changed before charge',
+                    ['subscription_id' => $subId, 'old_amount' => $quote['amount'] ?? '', 'new_amount' => $freshQuote['amount']]
+                );
+                $card = (string)($state['renewal_card'] ?? '');
+                $prompt = $card === '' ? 'renew_confirm_prompt_generic' : 'renew_confirm_prompt';
+                $vars = $this->quoteVars($freshQuote);
+                $vars['card'] = $card;
+                return $this->xml->response([
+                    $this->say('renew_price_changed', $lang, $vars),
+                    $this->say('renewal_detail', $lang, $vars),
+                    $this->gatherDtmf('renew_confirm', '1', $prompt, $lang, $vars),
+                ]);
+            }
+            $quote = $freshQuote;
+            $state['renewal_quote'] = $quote;
+        }
+
+        // 2. Tie the charge to the amount that was read out. Fields are
+        //    configurable in case the API names them differently.
+        $expected = [];
+        if ((bool)$this->config->get('renewal.send_expected_amount', true)) {
+            $amountField = (string)$this->config->get('renewal.amount_field', 'expected_amount');
+            $currencyField = (string)$this->config->get('renewal.currency_field', 'currency');
+            $quoteIdField = (string)$this->config->get('renewal.quote_id_field', 'quote_id');
+            if ($amountField !== '' && (string)($quote['price'] ?? '') !== '') {
+                $expected[$amountField] = (string)$quote['price'];
+            }
+            if ($currencyField !== '' && (string)($quote['currency'] ?? '') !== '') {
+                $expected[$currencyField] = (string)$quote['currency'];
+            }
+            if ($quoteIdField !== '' && (string)($quote['quote_id'] ?? '') !== '') {
+                $expected[$quoteIdField] = (string)$quote['quote_id'];
+            }
+        }
+
         $idempotencyKey = (string)($state['renewal_idempotency_key'] ?? '');
         if ($idempotencyKey === '') {
             $idempotencyKey = $this->renewalIdempotencyKey($state);
+            $state['renewal_idempotency_key'] = $idempotencyKey;
         }
 
-        $res = $this->api->renewSubscription($customerId, $subId, $token, $idempotencyKey);
+        $res = $this->api->renewSubscription($customerId, $subId, $token, $idempotencyKey, $expected);
         $warnings = implode(' ', $res['warnings']);
 
         if ($res['ok']) {
             $data = is_array($res['data']) ? $res['data'] : [];
             // The API may return the renewed subscription directly, or wrap it.
             $sub = is_array($data['subscription'] ?? null) ? $data['subscription'] : $data;
-            $quote = is_array($state['renewal_quote'] ?? null) ? $state['renewal_quote'] : [];
+            // Bump the sequence so a later renewal of this subscription in the
+            // same call is a new charge, not a deduplicated replay.
+            $state['renewal_seq'] = (int)($state['renewal_seq'] ?? 0) + 1;
             $state['subscription_id'] = 0;
             $state['renewal_quote'] = [];
             $state['renewal_idempotency_key'] = '';
@@ -1366,6 +1607,8 @@ final class Flow
             $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal charged', [
                 'customer_id' => $customerId,
                 'subscription_id' => $subId,
+                'amount' => (string)($quote['amount'] ?? ''),
+                'currency' => (string)($quote['currency'] ?? ''),
                 'warnings' => $warnings,
             ]);
             return $this->xml->response([
@@ -1383,6 +1626,16 @@ final class Flow
 
         $code = (string)($res['error']['code'] ?? '');
         $message = (string)($res['error']['message'] ?? '');
+        $status = (int)$res['status'];
+
+        // A definite answer from the server (4xx) ends this attempt; an
+        // unknown outcome (timeout / 5xx) keeps the same idempotency key so a
+        // retry is deduplicated instead of charging twice.
+        if ($status >= 400 && $status < 500) {
+            $state['renewal_seq'] = (int)($state['renewal_seq'] ?? 0) + 1;
+            $state['renewal_idempotency_key'] = '';
+        }
+
         if ($code === 'session_required') {
             return $this->sessionExpired($state, $key);
         }
@@ -1391,7 +1644,8 @@ final class Flow
         if (in_array($code, ['card_required', 'card_declined', 'card_expired', 'insufficient_funds', 'payment_failed'], true)) {
             $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal charge failed', [
                 'subscription_id' => $subId,
-                'code' => $code,
+                'error_code' => $code,
+                'status' => $status,
             ]);
             $this->save($state, 'goodbye', $key);
             return $this->xml->response([
@@ -1404,6 +1658,60 @@ final class Flow
             $this->say('renew_failed', $lang, ['message' => $message]),
             $this->gatherDtmf('back', '1', 'back_menu', $lang),
         ]);
+    }
+
+    /** Normalised quote from a GET .../renewal response. @return array<string,mixed> */
+    private function quoteFromRenewalData(array $data): array
+    {
+        return [
+            'plan' => (string)($data['plan'] ?? ''),
+            'price' => (string)($data['price'] ?? ''),
+            'currency' => strtoupper((string)($data['currency'] ?? '')),
+            'start' => (string)($data['start'] ?? ''),
+            'end' => (string)($data['end'] ?? ''),
+            'quote_id' => (string)($data['id'] ?? $data['quote_id'] ?? $data['quoteId'] ?? ''),
+            'amount' => $this->moneyKey($data['price'] ?? ''),
+            'quoted_at' => time(),
+        ];
+    }
+
+    /** True when two quotes describe the same charge. */
+    private function sameQuote(array $old, array $new): bool
+    {
+        if ($old === []) {
+            return false;
+        }
+        if ((string)($old['amount'] ?? '') !== (string)($new['amount'] ?? '')) {
+            return false;
+        }
+        if (strtoupper((string)($old['currency'] ?? '')) !== strtoupper((string)($new['currency'] ?? ''))) {
+            return false;
+        }
+        if ((string)($old['start'] ?? '') !== (string)($new['start'] ?? '')) {
+            return false;
+        }
+        if ((string)($old['end'] ?? '') !== (string)($new['end'] ?? '')) {
+            return false;
+        }
+        $oldId = (string)($old['quote_id'] ?? '');
+        $newId = (string)($new['quote_id'] ?? '');
+        if ($oldId !== '' && $newId !== '' && $oldId !== $newId) {
+            return false;
+        }
+        return true;
+    }
+
+    /** @return array<string,string> */
+    private function quoteVars(array $quote): array
+    {
+        return [
+            'plan' => (string)($quote['plan'] ?? ''),
+            'price' => $this->fmtMoney($quote['price'] ?? ''),
+            'currency' => (string)($quote['currency'] ?? ''),
+            'start' => $this->fmtDate((string)($quote['start'] ?? '')),
+            'end' => (string)($quote['end'] ?? ''),
+            'card' => '',
+        ];
     }
 
     /** @param array<string,mixed> $state */

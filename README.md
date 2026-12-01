@@ -12,6 +12,35 @@ already on the account (`features.renewal_charge_enabled = true`). New-customer
 signup needs a new card, so it stays off (`features.card_taking_enabled =
 false`) and those callers are transferred to the office.
 
+## What changed in 1.5.2 (security + reliability review)
+
+- **Renewal is bound to the quoted price.** The quote is re-read right before
+  charging and compared (price, currency, dates, quote id); a changed price is
+  never charged — the caller hears the new numbers and confirms again. The
+  agreed amount is also sent with the charge (`expected_amount`, `currency`,
+  quote id) when `renewal.send_expected_amount` is on.
+- **Idempotency key includes a per-call renewal sequence.** A retry after an
+  unclear response still dedupes, but a second genuine renewal in the same call
+  is no longer swallowed as a duplicate.
+- **Logs no longer contain API bodies.** Request bodies are logged as field
+  names only; responses as a shape summary. `verification_id`, e-mails, phone
+  numbers, names and addresses are redacted along with the existing secrets.
+- **Call state is short-lived and protected.** 15-minute TTL, only the fields a
+  prompt needs, atomic writes, deletion on every Hangup/Forward, optional
+  libsodium encryption, and a scheduled job (`tools/cleanup.php`) that also
+  closes API sessions left behind by callers who just hang up.
+- **Smaller fixes:** read-only API calls retry once on a timeout/5xx (charges
+  never retry), no `$_REQUEST` (cookies cannot pose as call parameters), ZIP
+  lookup redirects limited to HTTPS on the configured host, prompts stored as
+  JSON instead of executable PHP, `verify_ssl = false` now shows a dashboard
+  banner and logs a warning, subscription reads are cached for a minute, and
+  "not now" on the renew prompt repeats the subscription summary before the
+  menu.
+
+Upgrade steps: `git pull`, restart the server, hard-refresh the admin UI, add
+`tools/cleanup.php` to Task Scheduler, rotate `storage/logs/*.log` once (they
+still hold old response bodies), and optionally set `state.encryption_key`.
+
 ## What it does
 
 | Caller can… | API used |
@@ -35,10 +64,19 @@ check/cash, entering a new card, new-customer signup, missed/damaged issues.
    ended and won't auto-renew).
 2. The IVR reads the quote: plan, price, currency, new start/end dates.
 3. It asks: *"To renew now and charge the card on file ending in 4242, press 1."*
-4. On `1` it calls the renew endpoint once, with an `Idempotency-Key` that is
-   stable for that call + subscription, so a double key-press or a retry cannot
-   charge twice.
-5. Success → *"Your subscription has been renewed … from … to …"*. Declined /
+4. On `1` the IVR **re-reads the quote** and compares it with what the caller
+   just heard (price, currency, start, end, quote id). If anything moved,
+   nothing is charged: the caller hears the new price and confirms again.
+5. The charge is sent with an `Idempotency-Key` built from call + customer +
+   subscription + a per-call renewal sequence number, plus the agreed amount
+   (`expected_amount` / `currency`, and the quote id when the API returns one).
+   - A retry after an unclear response (timeout, 5xx) reuses the **same** key,
+     so the API dedupes it.
+   - A second, genuinely new renewal later in the same call uses a **new**
+     sequence number, so it is a new charge and not a deduplicated replay.
+   - A definite refusal (4xx) also moves the sequence on; nothing is retried
+     automatically.
+6. Success → *"Your subscription has been renewed … from … to …"*. Declined /
    no card → the caller hears why and is transferred to the office. Nothing is
    ever captured by keystroke.
 
@@ -53,6 +91,11 @@ before going live:
     'idempotency_key_prefix' => 'ivr-renew',
     'require_confirmation' => true,
     'offer_on_quote' => true,            // false = quote only, no charge
+    'recheck_quote' => true,             // re-read + compare right before charging
+    'send_expected_amount' => true,      // send the amount the caller agreed to
+    'amount_field' => 'expected_amount', // rename if the API uses other fields
+    'currency_field' => 'currency',
+    'quote_id_field' => 'quote_id',      // sent only when the quote has an id
 ],
 ```
 
@@ -218,8 +261,8 @@ d:/www/dvapp/
   config/            <- OUTSIDE web root (never serve this)
     config.sample.php  reference copy of every setting (tracked in git)
     config.php        YOUR settings (git-ignored; copy of the sample + edits)
-    scripts.sample.php reference prompts (tracked in git)
-    scripts.php       YOUR prompts (git-ignored; edited in the web UI)
+    scripts.sample.json reference prompts (tracked in git)
+    scripts.json      YOUR prompts (git-ignored; edited in the web UI)
     users.txt         admin login: username:password per line
     users.txt.example
   src/               engine (no Composer, no DB, plain PHP 8.5)
@@ -229,6 +272,7 @@ d:/www/dvapp/
   docs/flow.mmd      technical call flow diagram (Mermaid)
   docs/flow-enduser.mmd  plain-language flow + scripts (Mermaid)
   tools/test-api.php CLI tester for the Dee Voch API
+  tools/cleanup.php  scheduled job: expires abandoned calls, closes leaked sessions
 ```
 
 ## Setup on Windows
@@ -245,10 +289,12 @@ d:/www/dvapp/
 4. Create your local config (it is git-ignored, so updates never overwrite it):
    ```bat
    copy config\config.sample.php config\config.php
-   copy config\scripts.sample.php config\scripts.php
    ```
    Settings you leave out of `config.php` fall back to `config.sample.php`,
-   so new settings added by an update apply automatically.
+   so new settings added by an update apply automatically. Prompt scripts need
+   no copy: `config/scripts.json` is written the first time you save in the web
+   UI, and anything it does not contain is read from the tracked
+   `config/scripts.sample.json`.
 5. Edit `config/config.php`:
    - `deevoch_api.api_key` — paste the key Dee Voch sends you.
    - `deevoch_api.base_url` — dev: `https://dev.deevoch.com/api/phone/v1`;
@@ -263,21 +309,36 @@ d:/www/dvapp/
    admin:your-password
    ```
    It is git-ignored, so it never leaves your server.
-7. Edit prompts in the web UI (Admin → Scripts), or in `config/scripts.php`.",1)
+7. Edit prompts in the web UI (Admin → Scripts). They are stored as plain
+   JSON in `config/scripts.json` (never executable PHP).
+8. Schedule the maintenance job (Windows Task Scheduler, every 10 minutes):
+   ```bat
+   "C:\php\php.exe" "d:\www\dvapp\tools\cleanup.php"
+   ```
+   It deletes abandoned call state and closes the API sessions those calls
+   left open. Check it with `--status`; the dashboard shows when it last ran.
+9. Optional but recommended — encrypt call state at rest:
+   ```bat
+   php tools\cleanup.php --gen-key
+   ```
+   Paste the printed key into `config/config.php` → `state.encryption_key`,
+   then run `php tools\cleanup.php --rewrite` once.
 
-t = t.replace(### Updating an existing install
+### Updating an existing install
 
 `git pull` never touches your settings or prompts: `config/config.php`,
-`config/scripts.php`, `config/users.txt` and `public/audio/*.wav` are
+`config/scripts.json`, `config/users.txt` and `public/audio/*.wav` are
 git-ignored. Settings/prompts missing from your files are filled in from
-`config.sample.php` / `scripts.sample.php`, so new options from an update work
+`config.sample.php` / `scripts.sample.json`, so new options from an update work
 without a manual merge. To see what changed in the reference config:
 
 ```bat
 git diff HEAD~1 -- config/config.sample.php
 ```
 
-### Test without a phone
+If you still have the old executable `config/scripts.php`, the app imports it
+into `config/scripts.json` once on the next page load and renames it to
+`scripts.php.bak`. Delete that `.bak` when you are happy with the result.
 
 ### Test without a phone
 
@@ -320,23 +381,64 @@ php tools/test-api.php zone 11219
    `audio.wav_base_url`, and change script entries to
    `['type' => 'wav', 'file' => 'welcome.wav']`.
 
-### Why file-based call state (not PHP session)
+### Call state: lifetime, encryption, cleanup
 
 NetSapiens Core posts to the Web Responder without cookies, so
 `session_id()` cannot track a call. DVApp stores per-call state in
-`storage/state/<hash>.json`, keyed by `OrigCallID` + `TermCallID`
-(TTL 30 min, matching the Dee Voch session). Session tokens and
-verification IDs are never put in URLs.
+`storage/state/<hash>.json`, keyed by `OrigCallID` + `TermCallID`.
+Session tokens and verification IDs are never put in URLs.
+
+What is in a state file is deliberately small: the Dee Voch session token,
+customer/subscription **ids**, the current quote, and the few subscription
+fields a prompt reads. Full API payloads (names, addresses, e-mails, card
+data) are never written to disk.
+
+The file is removed and the API session closed as soon as the responder
+returns `<Forward>` or `<Hangup>`. A caller who just hangs up mid-menu never
+gets there, so there are two more layers:
+
+1. `state.ttl_seconds` (default **900** s / 15 min). A state file untouched for
+   that long is abandoned: it is deleted by the next request (a few files per
+   request) or by the scheduled job.
+2. `tools/cleanup.php` — run it from Windows Task Scheduler every 10 minutes.
+   It closes the API session (`DELETE /session`) held by each expired state
+   file, then deletes the file, and records the run so the dashboard can show
+   it. `--status` prints what is on disk without changing anything.
+
+Encryption at rest is optional and off by default:
+
+```bat
+php tools\cleanup.php --gen-key        :: prints a key
+:: paste it into config/config.php -> state.encryption_key
+php tools\cleanup.php --rewrite        :: re-write existing files with it
+```
+
+With a key set, every state file is a libsodium `secretbox` box; a stolen file
+is useless without `config/config.php`. A key set without the `sodium`
+extension is reported on the dashboard instead of being silently ignored.
+
+Windows note: `chmod 0600` is a no-op on Windows, so restrict the folder to the
+account the web server runs as, once, from an elevated prompt:
+
+```bat
+icacls "d:\www\dvapp\storage\state" /inheritance:r /grant:r "IIS_IUSRS:(OI)(CI)F"
+icacls "d:\www\dvapp\storage\logs"  /inheritance:r /grant:r "IIS_IUSRS:(OI)(CI)F"
+```
+
+(Use the account Apache/IIS actually runs as; `IIS_IUSRS` is the common case.)
 
 ## Config reference (`config/config.php`)
 
 Everything is configurable — no code edits needed for normal changes:
 
-- `deevoch_api.*` — base URL, API key, timeout, SSL verify.
+- `deevoch_api.*` — base URL, API key, timeout, SSL verify, and
+  `retry_readonly` (read-only `GET` calls are retried once on a timeout/5xx;
+  charges never are).
 - `features.*` — new-card taking / signup / **renewal charge** / address /
   auto-renew / renewal quote
 - `renewal.*` — renew endpoint (method, path, extra body), idempotency prefix,
-  confirmation and quote-only switch
+  confirmation and quote-only switch, `recheck_quote`, and the field names used
+  to send the agreed amount
 - `address.*` — ZIP → city/state lookup: `zip_lookup`
   (`auto`/`deevoch_zones`/`zippopotam`/`none`), `zippopotam_url`, timeout,
   `multiple_cities` (`first`/`ask`), `announce`
@@ -344,30 +446,43 @@ Everything is configurable — no code edits needed for normal changes:
 - `languages[]` — phone menu options. Each entry: `key`, `label`, `option`
   (1/2/3…), `tts_language` (BCP-47 for `<Say language>`), `speech_language`
   (for `<Gather language>`), `voice` (for `<Say voice>`). Add a language by
-  adding a line here **and** a translation for every key in `scripts.php`.
+  adding a line here **and** a translation for every key in `scripts.json`.
 - `audio.*` — `default_type` (`tts`|`wav`), `wav_base_url`, TTS defaults,
   upload dir/size, target format (8000 Hz, mono, 16-bit, encoding),
   `ffmpeg_path`.
 - `gather.*` — DTMF timeout, speech model / smartFormat / numerals.
 - `flow.*` — transfer number, code length, max attempts/loops, verification
   channel, email fallback, close session on hangup.
-- `state.*`, `logging.*`, `admin.*` (users file, session lifetime, login
-  throttle), `netsapiens.http_secret`.
+- `state.*` — folder, `ttl_seconds`, `encryption_key`, `sweep_per_request`.
+- `flow.subscription_cache_seconds` — reuse a subscription read for this long
+  instead of calling the API again on every menu hop.
+- `logging.*`, `admin.*` (users file, session lifetime, login throttle),
+  `netsapiens.http_secret`.
 
-## Scripts (`config/scripts.php`)
+## Scripts (`config/scripts.json`)
 
-Every prompt, in every language. The live file is git-ignored — edit it in the
-web UI. `config/scripts.sample.php` is the tracked reference (and the fallback
-if `scripts.php` is missing). Per-script `type: tts|wav`:
+Every prompt, in every language, stored as **plain JSON** — the file is data,
+never PHP that the web server could execute. The live file is git-ignored and
+edited in the web UI. `config/scripts.sample.json` is the tracked reference
+(and the fallback for any prompt `scripts.json` does not have, so prompts added
+by an update appear without a merge). Per-script `type: tts|wav`:
 
-```php
-'welcome' => [
-    'en' => ['type' => 'tts', 'text' => 'Thank you for calling Dee Voch.'],
-    'yi' => ['type' => 'tts', 'text' => '...'],
-    'he' => ['type' => 'tts', 'text' => '...'],
-    // WAV example: 'en' => ['type' => 'wav', 'file' => 'welcome.wav'],
-],
+```json
+{
+  "welcome": {
+    "en": { "type": "tts", "text": "Thank you for calling Dee Voch." },
+    "yi": { "type": "tts", "text": "..." },
+    "he": { "type": "tts", "text": "..." }
+  },
+  "office_hours": {
+    "en": { "type": "wav", "file": "office-hours.wav" }
+  }
+}
 ```
+
+Saves are written to a temp file and renamed into place, with the previous
+version kept as `scripts.json.bak`: a failed save can never leave a half-written
+prompt list.
 
 Placeholders replaced at runtime: `{name} {phone} {email} {count} {options}
 {number} {plan} {status} {start} {end} {end_note} {address} {auto_renew} {card}
@@ -385,7 +500,7 @@ Admin → **Scripts** page (login required):
   from a dropdown of everything in `public/audio/` — refreshed on every page
   load, so a fresh upload is selectable immediately. Voice and language are
   not editable per script in the UI (they come from `config/config.php`).
-  Save writes `config/scripts.php` (backup: `config/scripts.php.bak`).
+  Save writes `config/scripts.json` (backup: `config/scripts.json.bak`).
 - **Upload audio**: upload a `.wav`. It is converted to NetSapiens format —
   **mono, 8000 Hz, 16-bit** — and saved to `public/audio/`. Encoding is
   `pcm_s16le` by default; set `audio.target_encoding` to `pcm_mulaw` (PCMU)
@@ -407,18 +522,41 @@ Admin → **Scripts** page (login required):
 ## Logging
 
 `storage/logs/ivr.log` (call steps), `api.log` (every Dee Voch request +
-response), `admin.log` (logins), `errors.log` (exceptions). Card numbers,
-security codes, one-time codes, session tokens, API keys and passwords are
-always redacted. Add log rotation (e.g. Windows Task Scheduler) if volume
-grows. Clean expired state from the admin dashboard or
-`StateStore::cleanup()`.
+response), `admin.log` (logins), `errors.log` (exceptions).
+
+What is **not** written:
+
+- Request bodies. Logged as field names only (`body_fields`), plus whether a
+  session token and an idempotency key were sent.
+- Response bodies. Logged as a shape summary: type, size, up to 40 field names
+  and only a few safe values (`id`, `customer_id`, `subscription_id`, `count`,
+  `total`, `status`). Names, addresses, e-mails and card last-4 stay out.
+- Secrets and personal data in any context array: API keys, bearer headers,
+  session tokens, verification ids, one-time and security codes, card data,
+  passwords and cookies, names, e-mails, phone numbers and addresses are
+  replaced with `[REDACTED]`, as are 13–19 digit numbers and e-mail addresses.
+
+**Old log files still contain whatever the previous build wrote.** Rotate or
+delete `storage/logs/api.log` (and `ivr.log`) once after upgrading.
+
+Logs are plain text and grow: add rotation (Windows Task Scheduler or your log
+tool) if volume grows. Expired state is cleaned by `tools/cleanup.php` or the
+dashboard button.
 
 ## Security notes
 
 - `config/`, `src/`, `storage/` live outside `public/`; root `.htaccess`
   denies access if DocumentRoot is misconfigured.
-- API key stays server-side only. Never log full card numbers/codes.
+- API key stays server-side only. Request/response bodies are not logged, and
+  secrets plus personal data are redacted (see Logging).
+- The responder reads `$_POST` and `$_GET` only — never `$_REQUEST`, which also
+  carries cookies, so a cookie cannot masquerade as a NetSapiens parameter.
 - Admin: text-file login + CSRF + login throttling + HttpOnly session cookie.
+- `deevoch_api.verify_ssl = false` is never silent: the dashboard shows a red
+  banner and every API call logs a warning. Keep it `true` in production.
+- TLS redirects in the ZIP lookup are limited to HTTPS on the configured host.
+- Call state: short TTL, encrypted when a key is set, deleted on every
+  Hangup/Forward, plus a scheduled sweep (`tools/cleanup.php`).
 - The admin UI shows status only — no PHP version, file paths, endpoint URLs
   or other environment details.
 - `users.txt` is git-ignored — never commit it.

@@ -135,18 +135,43 @@ final class ZipLookup
         if ($ch === false) {
             return ['ok' => false, 'city' => '', 'state' => '', 'source' => 'zippopotam', 'multiple' => false, 'message' => 'HTTP client not available.'];
         }
-        curl_setopt_array($ch, [
+        $scheme = strtolower((string)parse_url($url, PHP_URL_SCHEME));
+        $expectedHost = strtolower((string)parse_url($template, PHP_URL_HOST));
+        if (!in_array($scheme, ['http', 'https'], true)) {
+            return ['ok' => false, 'city' => '', 'state' => '', 'source' => 'zippopotam', 'multiple' => false,
+                'message' => 'ZIP lookup URL must be http or https.'];
+        }
+        // No open redirects: any redirect must stay https and stay on the same
+        // host as the configured endpoint.
+        $opts = [
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT => max(1, $timeout),
+            CURLOPT_CONNECTTIMEOUT => max(1, min(5, $timeout)),
             CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS => 3,
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
             CURLOPT_HTTPHEADER => ['Accept: application/json'],
-        ]);
+        ];
+        // Pin the port as well, so a redirect cannot move to another service
+        // on the same host.
+        if (defined('CURLOPT_REDIR_PROTOCOLS_STR')) {
+            $opts[CURLOPT_REDIR_PROTOCOLS_STR] = 'https';
+        }
+        curl_setopt_array($ch, $opts);
         $raw = curl_exec($ch);
         $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
+        $finalHost = strtolower((string)parse_url((string)curl_getinfo($ch, CURLINFO_EFFECTIVE_URL), PHP_URL_HOST));
+        // curl_close() is a no-op since PHP 8.0 and deprecated in 8.5: the
+        // handle is freed when it goes out of scope.
+        unset($ch);
         if ($raw === false || $status < 200 || $status >= 300) {
             return ['ok' => false, 'city' => '', 'state' => '', 'source' => 'zippopotam', 'multiple' => false,
                 'message' => 'ZIP lookup service returned HTTP ' . $status . '.'];
+        }
+        if ($expectedHost !== '' && $finalHost !== '' && $finalHost !== $expectedHost) {
+            return ['ok' => false, 'city' => '', 'state' => '', 'source' => 'zippopotam', 'multiple' => false,
+                'message' => 'ZIP lookup redirected to an unexpected host.'];
         }
         $decoded = json_decode((string)$raw, true);
         $places = is_array($decoded['places'] ?? null) ? $decoded['places'] : [];

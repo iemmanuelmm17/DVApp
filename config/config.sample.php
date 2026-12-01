@@ -42,9 +42,15 @@ return [
         'base_url' => 'https://dev.deevoch.com/api/phone/v1',
         'api_key' => '', // <-- paste the API key here (never in client code)
         'timeout_seconds' => 15,
+        // Keep this true in production. Setting it false disables certificate
+        // checking (traffic can be intercepted); the dashboard then shows a
+        // red warning and the API log gets a warning line on every request.
         'verify_ssl' => true,
         // 120 req/min per API key. We throttle client-side to stay under it.
         'rate_limit_per_minute' => 120,
+        // Read-only calls (GET) are retried once on a timeout or 5xx. Charges
+        // (POST) are never retried automatically: they rely on Idempotency-Key.
+        'retry_readonly' => 1,
     ],
 
     // ------------------------------------------------------------------
@@ -78,11 +84,11 @@ return [
         ['key' => 'en', 'label' => 'English', 'option' => '1', 'tts_language' => 'en-US', 'speech_language' => 'en-US', 'voice' => 'male'],
         ['key' => 'yi', 'label' => 'Yiddish', 'option' => '2', 'tts_language' => 'yi-US', 'speech_language' => 'yi-US', 'voice' => 'male'],
         ['key' => 'he', 'label' => 'Hebrew', 'option' => '3', 'tts_language' => 'he-IL', 'speech_language' => 'he-IL', 'voice' => 'male'],
-        // Add a 4th language by copying a line and adding scripts in scripts.php.
+        // Add a 4th language by copying a line and adding scripts in scripts.json.
     ],
 
     // ------------------------------------------------------------------
-    // Audio — per-script type is tts|wav (see scripts.php). This is only
+    // Audio — per-script type is tts|wav (see scripts.json). This is only
     // the fallback when a script entry omits its type.
     // ------------------------------------------------------------------
     'audio' => [
@@ -159,6 +165,16 @@ return [
         // Offer "renew" on the renewal quote, not only when a subscription
         // has already ended.
         'offer_on_quote' => true,
+        // Safety: the quote is fetched again immediately before charging and
+        // the charge is refused (caller re-confirms) if the price changed.
+        'recheck_quote' => true,
+        // Send the agreed amount with the charge, so the API can reject a
+        // mismatch instead of charging a different price. Field names are
+        // configurable in case the API uses different ones.
+        'send_expected_amount' => true,
+        'amount_field' => 'expected_amount',
+        'currency_field' => 'currency',
+        'quote_id_field' => 'quote_id', // sent only when the quote has an id
     ],
 
     // ------------------------------------------------------------------
@@ -177,6 +193,9 @@ return [
         'offer_email_verification' => true,
         // End the Dee Voch session when the call ends (DELETE /session).
         'close_session_on_hangup' => true,
+        // Reuse a subscription read for this many seconds instead of asking the
+        // API again on every menu hop (0 = always fetch).
+        'subscription_cache_seconds' => 60,
     ],
 
     // ------------------------------------------------------------------
@@ -186,7 +205,17 @@ return [
     // ------------------------------------------------------------------
     'state' => [
         'dir' => __DIR__ . '/../storage/state',
-        'ttl_seconds' => 1800, // 30 min, matches Dee Voch session lifetime
+        // A call with no activity for this long is abandoned: the file is
+        // deleted and (by tools/cleanup.php) its API session is closed.
+        'ttl_seconds' => 900, // 15 min
+        // Encrypt state files at rest (session token, ids, quote) with
+        // libsodium secretbox. Generate a key with:
+        //   php tools/cleanup.php --gen-key
+        // Leave empty to store plain JSON protected only by file permissions.
+        'encryption_key' => '',
+        // Files older than the TTL removed per responder request (0 = off).
+        // The scheduled job does the bulk of the work.
+        'sweep_per_request' => 5,
     ],
 
     // ------------------------------------------------------------------

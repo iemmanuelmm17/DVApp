@@ -19,9 +19,11 @@ $logger = $app['logger'];
 $logFile = (string)$config->get('logging.ivr_log', 'ivr.log');
 
 // Optional NetSapiens HttpSecret check (set netsapiens.http_secret in config).
+// $_REQUEST is deliberately not used anywhere in this file: it also contains
+// cookies, so a caller-supplied cookie could impersonate a URL parameter.
 $secret = (string)$config->get('netsapiens.http_secret', '');
 if ($secret !== '') {
-    $given = (string)($_REQUEST['HttpSecret'] ?? $_SERVER['HTTP_X_HTTP_SECRET'] ?? '');
+    $given = (string)($_POST['HttpSecret'] ?? $_GET['HttpSecret'] ?? $_SERVER['HTTP_X_HTTP_SECRET'] ?? '');
     if (!hash_equals($secret, $given)) {
         $logger->warning($logFile, 'Responder rejected (bad secret)');
         http_response_code(403);
@@ -35,8 +37,11 @@ if ($secret !== '') {
 // the HttpMethod token. Accept both, plus a JSON body for testing.
 $params = [];
 foreach (['NmsAni', 'NmsDnis', 'AccountUser', 'AccountDomain', 'AccountLastDial', 'Digits', 'SpeechResult', 'OrigCallID', 'TermCallID', 'ToUser', 'ToDomain', 'step', 'dv_session'] as $name) {
-    if (isset($_REQUEST[$name])) {
-        $params[$name] = (string)$_REQUEST[$name];
+    // POST body first, then query string; never cookies.
+    if (isset($_POST[$name]) && is_scalar($_POST[$name])) {
+        $params[$name] = (string)$_POST[$name];
+    } elseif (isset($_GET[$name]) && is_scalar($_GET[$name])) {
+        $params[$name] = (string)$_GET[$name];
     }
 }
 if (str_contains((string)($_SERVER['CONTENT_TYPE'] ?? ''), 'application/json')) {

@@ -13,6 +13,7 @@ final class DeeVochApi
     private Logger $logger;
     private string $baseUrl;
     private string $apiKey;
+    private bool $sslWarned = false;
 
     public function __construct(Config $config, Logger $logger)
     {
@@ -23,12 +24,67 @@ final class DeeVochApi
     }
 
     /**
+     * Certificate checking is on by default. Turning it off is sometimes needed
+     * against a staging box with a private CA, but it must never be silent: the
+     * dashboard shows it and the first call of each request logs it.
+     */
+    private function sslVerificationEnabled(): bool
+    {
+        return (bool)$this->config->get('deevoch_api.verify_ssl', true);
+    }
+
+    private function warnIfSslDisabled(): void
+    {
+        if ($this->sslWarned || $this->sslVerificationEnabled()) {
+            return;
+        }
+        $this->sslWarned = true;
+        $this->logger->warning(
+            (string)$this->config->get('logging.api_log', 'api.log'),
+            'TLS certificate verification is DISABLED (deevoch_api.verify_ssl = false). '
+            . 'Traffic to the API can be intercepted. Turn it back on for production.'
+        );
+    }
+
+    /**
      * Generic request.
      * @param array<string,mixed>|null $body
      * @param array<string,string> $extraHeaders
      * @return array{ok:bool,status:int,data:mixed,warnings:list<string>,error:array{code:string,message:string}|null,raw:mixed}
      */
     public function request(string $method, string $path, ?array $body = null, ?string $sessionToken = null, array $extraHeaders = []): array
+    {
+        // A single retry on timeout / 5xx, but ONLY for read-only calls.
+        // Charging calls are never retried blindly; they rely on the caller
+        // supplying an Idempotency-Key instead.
+        $isReadOnly = strtoupper($method) === 'GET';
+        $retries = $isReadOnly ? max(0, (int)$this->config->get('deevoch_api.retry_readonly', 1)) : 0;
+        $attempt = 0;
+        $result = $this->failure(0, 'server_error', 'Request was not sent.');
+        while ($attempt <= $retries) {
+            $attempt++;
+            $result = $this->perform($method, $path, $body, $sessionToken, $extraHeaders);
+            $retryable = (int)$result['status'] === 0 || (int)$result['status'] >= 500;
+            if (!$retryable || $attempt > $retries) {
+                break;
+            }
+            $this->logger->warning(
+                (string)$this->config->get('logging.api_log', 'api.log'),
+                'API retry',
+                ['path' => $path, 'attempt' => $attempt, 'status' => (int)$result['status']]
+            );
+            usleep(250000);
+        }
+        return $result;
+    }
+
+    /**
+     * One HTTP attempt.
+     * @param array<string,mixed>|null $body
+     * @param array<string,string> $extraHeaders
+     * @return array{ok:bool,status:int,data:mixed,warnings:list<string>,error:array{code:string,message:string}|null,raw:mixed}
+     */
+    private function perform(string $method, string $path, ?array $body, ?string $sessionToken, array $extraHeaders): array
     {
         $url = $this->baseUrl . '/' . ltrim($path, '/');
         $headers = [
@@ -46,11 +102,16 @@ final class DeeVochApi
         }
 
         $logFile = (string)$this->config->get('logging.api_log', 'api.log');
+        $this->warnIfSslDisabled();
+
+        // Never log request bodies: they carry phone numbers, one-time codes
+        // and customer data. Field names are enough to debug.
         $this->logger->info($logFile, 'API request', [
-            'method' => $method,
+            'method' => strtoupper($method),
             'path' => $path,
-            'body' => $body,
+            'body_fields' => is_array($body) ? array_keys($body) : [],
             'has_session' => $sessionToken !== null && $sessionToken !== '',
+            'has_idempotency' => isset($extraHeaders['Idempotency-Key']),
         ]);
 
         $ch = curl_init($url);
@@ -58,13 +119,15 @@ final class DeeVochApi
             return $this->failure(0, 'server_error', 'Could not initialise HTTP client.');
         }
         $payload = $body === null ? null : json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $verifyTls = $this->sslVerificationEnabled();
         curl_setopt_array($ch, [
             CURLOPT_CUSTOMREQUEST => strtoupper($method),
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HTTPHEADER => $headers,
             CURLOPT_TIMEOUT => (int)$this->config->get('deevoch_api.timeout_seconds', 15),
-            CURLOPT_SSL_VERIFYPEER => (bool)$this->config->get('deevoch_api.verify_ssl', true),
-            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_SSL_VERIFYPEER => $verifyTls,
+            CURLOPT_SSL_VERIFYHOST => $verifyTls ? 2 : 0,
+            CURLOPT_FOLLOWLOCATION => false,
         ]);
         if ($payload !== null) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
@@ -73,7 +136,9 @@ final class DeeVochApi
         $raw = curl_exec($ch);
         $status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $curlError = curl_error($ch);
-        curl_close($ch);
+        // curl_close() is a no-op since PHP 8.0 and deprecated in 8.5: the
+        // handle is freed when it goes out of scope.
+        unset($ch);
 
         if ($raw === false) {
             $this->logger->error($logFile, 'API transport error', ['path' => $path, 'error' => $curlError]);
@@ -81,10 +146,19 @@ final class DeeVochApi
         }
 
         $decoded = json_decode((string)$raw, true);
+
+        // Log a summary only — names, addresses, emails, card last-4 and
+        // verification ids must never reach the log file.
         $this->logger->info($logFile, 'API response', [
             'path' => $path,
             'status' => $status,
-            'body' => $decoded,
+            'error_code' => is_array($decoded) && is_array($decoded['error'] ?? null)
+                ? (string)($decoded['error']['code'] ?? '')
+                : '',
+            'warnings' => is_array($decoded) && is_array($decoded['warnings'] ?? null)
+                ? count($decoded['warnings'])
+                : 0,
+            'data' => $this->summarize($decoded['data'] ?? null),
         ]);
 
         if ($status >= 200 && $status < 300 && is_array($decoded)) {
@@ -112,6 +186,30 @@ final class DeeVochApi
             $result['error'] = array_merge($result['error'], $error);
         }
         return $result;
+    }
+
+    /**
+     * Shape-only summary of a response body for logging: no values, except a
+     * few non-personal identifiers that make support calls possible.
+     * @return array<string,mixed>
+     */
+    private function summarize(mixed $data): array
+    {
+        if (!is_array($data)) {
+            return ['type' => gettype($data)];
+        }
+        $safeIds = ['id', 'customer_id', 'subscription_id', 'count', 'total', 'status'];
+        $summary = [
+            'type' => array_is_list($data) ? 'list' : 'object',
+            'size' => array_is_list($data) ? count($data) : count(array_keys($data)),
+            'fields' => array_slice(array_map('strval', array_keys($data)), 0, 40),
+        ];
+        foreach ($safeIds as $key) {
+            if (isset($data[$key]) && is_scalar($data[$key])) {
+                $summary[$key] = is_bool($data[$key]) ? $data[$key] : (string)$data[$key];
+            }
+        }
+        return $summary;
     }
 
     /** @return array{ok:bool,status:int,data:mixed,warnings:list<string>,error:array{code:string,message:string}|null,raw:mixed} */

@@ -39,6 +39,98 @@ function dv_merge_config(array $base, array $override): array
     return $base;
 }
 
+/**
+ * Read a prompt-script JSON file. Returns [] when missing or unreadable;
+ * entries that are not arrays of language => entry are dropped.
+ *
+ * @return array<string,array<string,array<string,string>>>
+ */
+function dv_scripts_read(string $file): array
+{
+    if (!is_file($file)) {
+        return [];
+    }
+    $raw = @file_get_contents($file);
+    if ($raw === false || trim($raw) === '') {
+        return [];
+    }
+    $data = json_decode($raw, true);
+    if (!is_array($data)) {
+        return [];
+    }
+    $out = [];
+    foreach ($data as $key => $byLang) {
+        if (!is_string($key) || !is_array($byLang)) {
+            continue;
+        }
+        foreach ($byLang as $lang => $entry) {
+            if (!is_string($lang) || !is_array($entry)) {
+                continue;
+            }
+            $type = (string)($entry['type'] ?? 'tts');
+            if (!in_array($type, ['tts', 'wav'], true)) {
+                continue;
+            }
+            $clean = ['type' => $type];
+            if ($type === 'wav') {
+                $clean['file'] = (string)($entry['file'] ?? '');
+            } else {
+                $clean['text'] = (string)($entry['text'] ?? '');
+            }
+            $out[$key][$lang] = $clean;
+        }
+    }
+    return $out;
+}
+
+/**
+ * Write prompt scripts as JSON: temp file, then rename, so a crash can never
+ * leave a half-written script list behind. No PHP is ever generated here, so
+ * the file cannot be executed even if the folder is web-reachable.
+ *
+ * @param array<string,mixed> $scripts
+ */
+function dv_scripts_write(string $file, array $scripts): bool
+{
+    $json = json_encode($scripts, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($json === false) {
+        return false;
+    }
+    $dir = dirname($file);
+    if (!is_dir($dir) || !is_writable($dir)) {
+        return false;
+    }
+    $tmp = $file . '.' . bin2hex(random_bytes(6)) . '.tmp';
+    if (@file_put_contents($tmp, $json . "\n") === false) {
+        return false;
+    }
+    @chmod($tmp, 0640);
+    if (!@rename($tmp, $file)) {
+        @unlink($tmp);
+        return false;
+    }
+    @chmod($file, 0640);
+    return true;
+}
+
+/**
+ * @param array<string,array<string,array<string,string>>> $sample
+ * @param array<string,array<string,array<string,string>>> $local
+ * @return array<string,array<string,array<string,string>>>
+ */
+function dv_merge_scripts(array $sample, array $local): array
+{
+    $merged = [];
+    foreach ([$sample, $local] as $set) {
+        foreach ($set as $key => $byLang) {
+            foreach ($byLang as $lang => $entry) {
+                $merged[$key][$lang] = $entry;
+            }
+        }
+    }
+    return $merged;
+}
+
 function dv_load(): array
 {
     $configDir = __DIR__ . '/../config';
@@ -50,27 +142,6 @@ function dv_load(): array
     $local = is_file($localFile) ? (require $localFile) : [];
     $configArray = dv_merge_config(is_array($sample) ? $sample : [], is_array($local) ? $local : []);
 
-    // Prompt scripts: local file wins per prompt; prompts it does not have
-    // (added by an update) come from the tracked sample.
-    $sampleScripts = is_file($configDir . '/scripts.sample.php') ? (require $configDir . '/scripts.sample.php') : [];
-    $localScripts = is_file($configDir . '/scripts.php') ? (require $configDir . '/scripts.php') : [];
-    $scripts = [];
-    foreach ([$sampleScripts, $localScripts] as $set) {
-        if (!is_array($set)) {
-            continue;
-        }
-        foreach ($set as $key => $byLang) {
-            if (!is_array($byLang)) {
-                continue;
-            }
-            foreach ($byLang as $lang => $entry) {
-                if (is_array($entry)) {
-                    $scripts[$key][$lang] = $entry;
-                }
-            }
-        }
-    }
-
     $config = new Config(is_array($configArray) ? $configArray : []);
     date_default_timezone_set($config->get('app.timezone', 'America/New_York'));
 
@@ -79,5 +150,47 @@ function dv_load(): array
     // Never display errors to callers or browsers in production.
     ini_set('display_errors', '0');
 
-    return ['config' => $config, 'scripts' => is_array($scripts) ? $scripts : [], 'logger' => $logger];
+    // Prompt scripts are plain JSON, not executable PHP: local file wins per
+    // prompt, prompts it does not have (added by an update) come from the
+    // tracked sample.
+    $scriptsFile = $configDir . '/scripts.json';
+    $sampleScripts = dv_scripts_read($configDir . '/scripts.sample.json');
+    $localScripts = dv_scripts_read($scriptsFile);
+
+    // One-time upgrade from the old config/scripts.php: copy its contents into
+    // scripts.json (old file is kept as scripts.php.bak) and never execute it
+    // again.
+    $legacyFile = $configDir . '/scripts.php';
+    if ($localScripts === [] && !is_file($scriptsFile) && is_file($legacyFile)) {
+        $legacy = require $legacyFile;
+        if (is_array($legacy)) {
+            $imported = [];
+            foreach ($legacy as $key => $byLang) {
+                if (!is_array($byLang)) {
+                    continue;
+                }
+                foreach ($byLang as $lang => $entry) {
+                    if (is_array($entry)) {
+                        $type = (string)($entry['type'] ?? 'tts');
+                        $imported[(string)$key][(string)$lang] = $type === 'wav'
+                            ? ['type' => 'wav', 'file' => (string)($entry['file'] ?? '')]
+                            : ['type' => 'tts', 'text' => (string)($entry['text'] ?? '')];
+                    }
+                }
+            }
+            if ($imported !== [] && dv_scripts_write($scriptsFile, $imported)) {
+                $localScripts = $imported;
+                @copy($legacyFile, $legacyFile . '.bak');
+                @unlink($legacyFile);
+                $logger->info(
+                    (string)$config->get('logging.admin_log', 'admin.log'),
+                    'Prompt scripts migrated from scripts.php to scripts.json'
+                );
+            }
+        }
+    }
+
+    $scripts = dv_merge_scripts($sampleScripts, $localScripts);
+
+    return ['config' => $config, 'scripts' => $scripts, 'logger' => $logger];
 }

@@ -59,14 +59,42 @@ final class Logger
         @file_put_contents($path, $line, FILE_APPEND | LOCK_EX);
     }
 
+    /**
+     * Secrets and personal data that must never reach a log file. Keys are
+     * compared lower-cased with punctuation removed, so "X-Session-Token",
+     * "session_token" and "sessionToken" are all caught.
+     */
+    private const REDACT_KEYS = [
+        // Credentials / secrets
+        'apikey', 'authorization', 'authtoken', 'sessiontoken', 'xsessiontoken', 'xtoken',
+        'token', 'secret', 'httsecret', 'httpsecret', 'password', 'passcode', 'pin',
+        'idempotencykey', 'privatekey', 'encryptionkey', 'cookie', 'cookies',
+        // One-time codes / verification
+        'code', 'securitycode', 'verificationcode', 'verificationid', 'verification',
+        'otp',
+        // Payment
+        'card', 'cardnumber', 'pan', 'cvv', 'cvc', 'securitycode', 'expiry',
+        'expiration', 'accountnumber', 'routingnumber', 'iban',
+        // Personal data
+        'name', 'firstname', 'lastname', 'fullname', 'email', 'emailaddress',
+        'phone', 'phonenumber', 'ani', 'number', 'address', 'addressline1',
+        'addressline2', 'street', 'suite', 'apartment', 'city', 'state', 'zip',
+        'zipcode', 'postalcode', 'country', 'dob', 'birthdate', 'ssn', 'taxid',
+    ];
+
+    private function isSensitiveKey(string $key): bool
+    {
+        $normalized = preg_replace('/[^a-z0-9]/', '', strtolower($key)) ?? '';
+        return $normalized !== '' && in_array($normalized, self::REDACT_KEYS, true);
+    }
+
     /** Recursively redact sensitive keys and long tokens. */
     public function redact(mixed $value): mixed
     {
         if (is_array($value)) {
             $out = [];
             foreach ($value as $k => $v) {
-                $key = strtolower((string)$k);
-                if (in_array($key, ['api_key', 'authorization', 'session_token', 'x-session-token', 'code', 'security_code', 'number', 'card', 'password', 'idempotency-key', 'idempotency_key'], true)) {
+                if ($this->isSensitiveKey((string)$k)) {
                     $out[$k] = '[REDACTED]';
                     continue;
                 }
@@ -75,8 +103,14 @@ final class Logger
             return $out;
         }
         if (is_string($value)) {
-            // Redact card-like digit runs (13-19 digits, optional spaces/dashes).
+            // Long digit runs (card / account numbers, optional spaces/dashes).
             $redacted = preg_replace('/\b(?:\d[ -]?){13,19}\b/', '[REDACTED]', $value);
+            // E-mail addresses.
+            $redacted = preg_replace(
+                '/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/',
+                '[REDACTED]',
+                is_string($redacted) ? $redacted : $value
+            );
             return is_string($redacted) ? $redacted : $value;
         }
         return $value;

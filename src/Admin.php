@@ -70,8 +70,35 @@ final class Admin
             . '<a href="index.php?page=flow">Call flow</a>'
             . '<a href="index.php?page=simulate">Call simulator</a>'
             . '<form method="post" action="index.php?page=logout" style="display:inline"><input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '"><button type="submit">Logout' . $user . '</button></form></nav><hr>'
+            . $this->warningBanner()
             . $body
             . '<hr><p class="muted">DVApp build ' . $this->esc($this->version()) . '</p></body></html>';
+    }
+
+    /**
+     * Loud banner for settings that weaken security, so they are never left on
+     * by accident.
+     */
+    private function warningBanner(): string
+    {
+        $warnings = [];
+        if (!(bool)$this->config->get('deevoch_api.verify_ssl', true)) {
+            $warnings[] = 'TLS certificate verification is OFF for API calls '
+                . '(deevoch_api.verify_ssl = false). Card data and session tokens can be intercepted.';
+        }
+        if ((bool)$this->config->get('features.card_taking_enabled', false)) {
+            $warnings[] = 'New card entry is ENABLED. This IVR is meant for renewals on the card '
+                . 'on file only; set features.card_taking_enabled to false unless that is intended.';
+        }
+        if ($warnings === []) {
+            return '';
+        }
+        $items = '';
+        foreach ($warnings as $warning) {
+            $items .= '<li>' . $this->esc($warning) . '</li>';
+        }
+        return '<div class="card" style="border-color:#c00;background:#fff4f4">'
+            . '<h2 style="color:#c00">Security warning</h2><ul>' . $items . '</ul></div>';
     }
 
     public function handle(): string
@@ -140,6 +167,22 @@ final class Admin
         $stateDir = (string)$this->config->get('state.dir', '');
         $logWritable = $logDir !== '' && is_dir($logDir) && is_writable($logDir);
         $stateWritable = $stateDir !== '' && is_dir($stateDir) && is_writable($stateDir);
+        $tlsChecked = (bool)$this->config->get('deevoch_api.verify_ssl', true);
+        if ($this->state->isEncrypted()) {
+            $stateSecurity = $this->state->encryptionUsable()
+                ? 'encrypted (libsodium secretbox)'
+                : '<strong style="color:#c00">key set but encryption unavailable — install/enable the sodium extension</strong>';
+        } else {
+            $stateSecurity = 'not encrypted — relies on file permissions and the short lifetime '
+                . '(set state.encryption_key to encrypt)';
+        }
+        $lastCleanup = 'never — schedule tools/cleanup.php (every 10 minutes is enough)';
+        $marker = rtrim($this->state->dir(), '/\\') . DIRECTORY_SEPARATOR . '.last-cleanup';
+        if (is_file($marker)) {
+            $ago = time() - (int)@filemtime($marker);
+            $lastCleanup = $ago < 90 ? 'a moment ago'
+                : ($ago < 5400 ? (int)round($ago / 60) . ' minutes ago' : (int)round($ago / 3600) . ' hours ago');
+        }
         $langs = $this->config->languages();
         $langRows = '';
         foreach ($langs as $lang) {
@@ -158,6 +201,12 @@ final class Admin
             . '<tr><th>Admin users</th><td>' . count($users) . '</td></tr>'
             . '<tr><th>Logs writable</th><td>' . ($logWritable ? 'yes' : 'NO — check permissions') . '</td></tr>'
             . '<tr><th>Call state writable</th><td>' . ($stateWritable ? 'yes' : 'NO — check permissions') . '</td></tr>'
+            . '<tr><th>TLS certificate check</th><td>' . ($tlsChecked
+                ? 'on'
+                : '<strong style="color:#c00">OFF — API traffic can be intercepted</strong>') . '</td></tr>'
+            . '<tr><th>Call state on disk</th><td>' . $stateSecurity . '</td></tr>'
+            . '<tr><th>Call state lifetime</th><td>' . (int)$this->state->ttl() . ' seconds after last activity</td></tr>'
+            . '<tr><th>Abandoned-call cleanup</th><td>' . $lastCleanup . '</td></tr>'
             . '</table></div>'
             . '<div class="card"><h2>Languages (phone menu)</h2><table><tr><th>Option</th><th>Label</th><th>Key</th><th>TTS language</th></tr>'
             . '<tr><td colspan="4" class="muted">Read-only here — change languages and voice in config/config.php.</td></tr>'
@@ -361,8 +410,8 @@ final class Admin
         }
 
         $editor = '<div class="card"><h2>Prompt scripts (TTS / WAV)</h2>'
-            . '<p>Edit text for TTS, or pick a WAV file. Saving writes <code>config/scripts.php</code> '
-            . '(a backup is kept as <code>config/scripts.php.bak</code>). '
+            . '<p>Edit text for TTS, or pick a WAV file. Saving writes <code>config/scripts.json</code> '
+            . '(a backup is kept as <code>config/scripts.json.bak</code>). '
             . 'Add new keys/languages by editing the file directly.</p>'
             . '<form method="post" action="index.php?page=scripts">'
             . '<input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '">'
@@ -424,19 +473,19 @@ final class Admin
             }
         }
 
-        $scriptsFile = __DIR__ . '/../config/scripts.php';
+        // Plain JSON, written to a temp file and renamed into place: the file
+        // is data, never executable PHP, and a failed save cannot truncate a
+        // working script list.
+        $scriptsFile = __DIR__ . '/../config/scripts.json';
         if (is_file($scriptsFile)) {
             @copy($scriptsFile, $scriptsFile . '.bak');
         }
-        $exported = var_export($new, true);
-        $header = "<?php\n/**\n * DVApp prompt scripts — edited via web UI on " . date('Y-m-d H:i:s')
-            . ".\n * Backup of previous version: config/scripts.php.bak\n *\n * Format per script: 'key' => ['en' => ['type' => 'tts', 'text' => '...'], ...]\n * type: 'tts' (<Say>) or 'wav' (<Play> with 'file').\n * Voice and language are NOT set per script — they come from the languages[]\n * list and audio.tts_default_* in config/config.php.\n * Placeholders: {name} {phone} {email} {count} {options} {plan} {status}\n * {start} {end} {address} {auto_renew} {card} {price} {currency}\n * {warnings} {attempts_left} {message} {zip}\n */\n\ndeclare(strict_types=1);\n\nreturn " . $exported . ";\n";
-        if (@file_put_contents($scriptsFile, $header) === false) {
-            return [false, 'Could not write config/scripts.php. Check file permissions.'];
+        if (!dv_scripts_write($scriptsFile, $new)) {
+            return [false, 'Could not write config/scripts.json. Check file permissions.'];
         }
         $this->scripts = $new;
         $this->logger->info((string)$this->config->get('logging.admin_log', 'admin.log'), 'Scripts saved via web UI');
-        return [true, 'Scripts saved to config/scripts.php (backup: config/scripts.php.bak).'];
+        return [true, 'Scripts saved to config/scripts.json (backup: config/scripts.json.bak).'];
     }
 
     /**

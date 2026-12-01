@@ -3,6 +3,8 @@ config/users.txt
 storage/logs/*.log
 storage/state/*.json
 storage/state/*.lock
+storage/state/.last-cleanup
+storage/state/*.tmp
 *.log
 
 # Local config — copied from config/*.sample.php, edited on the server,
@@ -10,6 +12,7 @@ storage/state/*.lock
 # sample, so updates never overwrite your edits.
 config/config.php
 config/config.local.php
+config/scripts.json
 config/scripts.php
 config/*.bak
 config/*.tmp
