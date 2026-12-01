@@ -14,6 +14,30 @@ and `features.add_subscription_enabled`). Card entry stays off
 implemented, so those callers are transferred to the office — see **Signup and
 additional subscriptions** below.
 
+## What changed in 1.6.1 (verification code send failures)
+
+A first code request that came back as *"We could not send a code"* had three
+causes; all three are fixed, and the caller now has a way forward instead of a
+dead end.
+
+- **A 2xx with an empty body was treated as a failure.** `204 No Content` /
+  `202 Accepted` (and any non-JSON 2xx) fell through to the error branch, so a
+  code that *was* sent looked like `server_error`. Any 2xx is now a success; an
+  empty body is logged and treated as "sent, no payload".
+- **One automatic retry on a transport failure.** A timeout or `5xx` on
+  `POST /verifications` (the first request of a call is the one most likely to
+  hit a cold gateway) is retried once — nothing was sent in that case, so a
+  retry cannot double-send.
+- **No more dead end.** Any other failure (including `sms_failed` when there is
+  no email on file) now offers *"Press 1 to try again, or 0 for our office"*
+  instead of transferring immediately. Throttling (`too_many_codes`, `429`)
+  still stops at once — those must not be retried.
+- **A missing verification id** no longer loops on *"Please enter the code"*:
+  the caller hears that there is no code for this call and can ask for a new one.
+- Every send failure is now logged with `status` and `error_code` (never the
+  number or the code), and `api.log` records a warning when a 2xx arrives with
+  an empty body — so the next occurrence is diagnosable from the log alone.
+
 ## What changed in 1.6.0 (additional subscriptions)
 
 Main menu **5** now lets a verified caller buy *one more* subscription and
@@ -215,6 +239,8 @@ flowchart TD
     F -- No --> H["Hears: We sent a code by text message. Please read it to me."]
     G --> H
     H --> I["Hears: Please enter the 6 digit code now."]
+    H -. "we could not send it" .-> H2["Hears: I could not send a code just now.<br/>Press 1 to try again, or 0 for our office."]
+    H2 -- "1" --> H
     I --> J{Code<br/>correct?}
     J -- Wrong --> K["Hears: That code is not correct. You have tries left.<br/>Please enter the code again."]
     K --> I

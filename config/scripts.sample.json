@@ -1216,5 +1216,47 @@
       "type": "tts",
       "text": "לא מצאתי תוכניות להוספה כעת. המשרד שלנו יכול לעזור."
     }
+  },
+  "verification_retry": {
+    "en": {
+      "type": "tts",
+      "text": "I could not send a code just now."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב יעצט נישט געקענט שיקן א קאוד."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא הצלחתי לשלוח קוד כעת."
+    }
+  },
+  "verification_retry_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press 1 to try again, or 0 to speak with our office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דריקט 1 צו פרובירןכאמאל, אדער 0 צו רעדן מיט אונזער אפיס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לחצו 1 לניסיון נוסף, או 0 לדיבור עם המשרד שלנו."
+    }
+  },
+  "enter_code_missing": {
+    "en": {
+      "type": "tts",
+      "text": "I do not have a code for this call. Press 1 and I will send a new one, or press 0 for our office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב נישט קיין קאוד פאר דעם רוף. דריקט 1 און איך וועל שיקן א נייעם, אדער דריקט 0 פאר אונזער אפיס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "אין לי קוד לשיחה הזו. לחצו 1 ואשלח קוד חדש, או 0 למשרד שלנו."
+    }
   }
 }

@@ -198,7 +198,18 @@ final class DeeVochApi
         }
         $this->logger->info($logFile, 'API response', $logContext);
 
-        if ($status >= 200 && $status < 300 && is_array($decoded)) {
+        if ($status >= 200 && $status < 300) {
+            // Any 2xx is a success, even with an empty or non-JSON body
+            // (204 No Content, 202 Accepted). Treating those as failures used
+            // to turn a sent verification code into "we could not send a code".
+            if (!is_array($decoded)) {
+                $this->logger->warning($logFile, 'API success with an empty body', [
+                    'path' => $path,
+                    'status' => $status,
+                    'body_bytes' => strlen((string)$raw),
+                ]);
+                $decoded = [];
+            }
             $data = $decoded['data'] ?? null;
             $warnings = $decoded['warnings'] ?? [];
             return [

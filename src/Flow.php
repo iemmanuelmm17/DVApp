@@ -48,6 +48,7 @@ final class Flow
             'lookup' => '2. Lookup caller (NmsAni)',
             'verify_channel' => '3. Verification channel (1 text / 2 email)',
             'enter_code' => '4. Enter the verification code',
+            'verify_retry' => '4b. Code could not be sent: try again',
             'choose_customer' => '5. Choose which customer account',
             'main_menu' => '6. Main menu',
             'sub_select' => '7. Choose a subscription',
@@ -287,6 +288,7 @@ final class Flow
             'lookup' => $this->stepLookup($state, $key),
             'verify_channel' => $this->stepVerifyChannel($state, $digits, $key),
             'enter_code' => $this->stepEnterCode($state, $digits, $key),
+            'verify_retry' => $this->stepVerifyRetry($state, $digits, $key),
             'choose_customer' => $this->stepChooseCustomer($state, $digits, $key),
             'main_menu' => $this->stepMainMenu($state, $digits, $key),
             'sub_select' => $this->stepSubSelect($state, $digits, $key),
@@ -434,9 +436,31 @@ private function sendCode(array $state, string $channel, string $key): string
         }
 
         $ani = (string)($state['ani'] ?? '');
+        $logFile = (string)$this->config->get('logging.ivr_log', 'ivr.log');
         $res = $this->api->sendVerification($channel, $ani);
+
+        // The first request of a call is the one most likely to time out (cold
+        // gateway): nothing was sent in that case, so one retry is safe and
+        // saves the caller a transfer.
+        $status = (int)$res['status'];
+        if (!$res['ok'] && ($status === 0 || $status >= 500)) {
+            $this->logger->warning($logFile, 'Verification send failed, retrying once', [
+                'channel' => $channel,
+                'status' => $status,
+                'error_code' => (string)($res['error']['code'] ?? ''),
+            ]);
+            $res = $this->api->sendVerification($channel, $ani);
+        }
+
         if (!$res['ok']) {
             $code = (string)($res['error']['code'] ?? '');
+            $status = (int)$res['status'];
+            // Never log the number or the code — just what the API said.
+            $this->logger->warning($logFile, 'Verification send failed', [
+                'channel' => $channel,
+                'status' => $status,
+                'error_code' => $code,
+            ]);
             if ($code === 'sms_failed' && $channel === 'phone' && (bool)($state['has_email_on_file'] ?? false)) {
                 $this->save($state, 'verify_channel', $key);
                 return $this->xml->response([
@@ -451,12 +475,13 @@ private function sendCode(array $state, string $channel, string $key): string
             if ($this->isRateLimited($res)) {
                 return $this->blockedResponse($state, $key, 'system_busy');
             }
-            $this->save($state, 'transfer', $key);
+            // Anything else: let the caller try again instead of ending the
+            // call on one bad request.
+            $state['verification_channel'] = $channel;
+            $this->save($state, 'verify_retry', $key);
             return $this->xml->response([
-                $this->say('verification_failed', $lang),
-                $this->xml->wait('1'),
-                $this->say('transfer_to_office', $lang),
-                $this->transferNumberVerb(),
+                $this->say('verification_retry', $lang),
+                $this->gatherDtmf('verify_retry', '1', 'verification_retry_prompt', $lang),
             ]);
         }
         $data = is_array($res['data']) ? $res['data'] : [];
@@ -469,6 +494,26 @@ private function sendCode(array $state, string $channel, string $key): string
         return $this->xml->response([
             $this->say($prompt, $lang),
             $this->gatherDtmf('enter_code', (string)$this->config->get('flow.verification_code_length', 6), 'enter_code', $lang),
+        ]);
+    }
+
+    /**
+     * "We could not send a code" — press 1 to try again, 0 for the office.
+     * @param array<string,mixed> $state
+     */
+    private function stepVerifyRetry(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($digits === '1') {
+            return $this->sendCode($state, (string)($state['verification_channel'] ?? 'phone'), $key);
+        }
+        $this->save($state, 'verify_retry', $key);
+        return $this->xml->response([
+            $this->say('invalid_input', $lang),
+            $this->gatherDtmf('verify_retry', '1', 'verification_retry_prompt', $lang),
         ]);
     }
 
@@ -490,7 +535,18 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         }
 
         $verificationId = (string)($state['verification_id'] ?? '');
-        if ($verificationId === '' || !preg_match('/^\d{' . (int)$codeLength . '}$/', $digits)) {
+        if ($verificationId === '') {
+            // The send succeeded but gave us nothing to check against (an empty
+            // 2xx body, or a state that lost the id). Asking for the code again
+            // would loop forever, so offer a real way forward.
+            $state['verification_channel'] = (string)($state['verification_channel'] ?? 'phone');
+            $this->save($state, 'verify_retry', $key);
+            return $this->xml->response([
+                $this->say('enter_code_missing', $lang),
+                $this->gatherDtmf('verify_retry', '1', 'verification_retry_prompt', $lang),
+            ]);
+        }
+        if (!preg_match('/^\d{' . (int)$codeLength . '}$/', $digits)) {
             $this->save($state, 'enter_code', $key);
             return $this->xml->response([
                 $this->say('invalid_input', $lang),

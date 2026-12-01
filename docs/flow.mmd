@@ -6,9 +6,12 @@ flowchart TD
     IsCustomer -- Yes --> HasEmail{Email on file?}
     HasEmail -- Yes --> Channel[Choose channel<br/>1 Text · 2 Email]
     HasEmail -- No --> SendSMS["POST /verifications<br/>type=phone"]
-    Channel --> SendCode["POST /verifications<br/>type=phone or email"]
-    SendSMS --> EnterCode[Enter 6-digit code<br/>DTMF, digitEndTimeout multi]
-    SendCode --> EnterCode
+    Channel --> SendCode["POST /verifications<br/>type=phone or email<br/>(one retry on timeout/5xx)"]
+    SendSMS --> SendOK{Sent?}
+    SendSMS -. "no: not a throttle / 429" .-> SendRetry[Say it could not be sent<br/>1 try again · 0 Office]
+    SendRetry -- "1" --> SendCode
+    SendOK -- Yes --> EnterCode[Enter 6-digit code<br/>DTMF, digitEndTimeout multi]
+    SendCode --> SendOK
     EnterCode --> Check["POST /verifications/{id}/check"]
     Check --> CodeOK{Code OK?}
     CodeOK -- Wrong --> Wrong[Wrong code<br/>attempts_left → re-enter]
