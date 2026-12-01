@@ -399,8 +399,10 @@ Admin → **Scripts** page (login required):
   Deleted files are logged to `admin.log`.
 - **Call flow** tab: renders both charts — the plain-language end-user view
   (what the caller hears) and the technical view — from `docs/*.mmd`. Zoom
-  with the +/− buttons or Ctrl + scroll, drag to pan, and download each chart
-  as **SVG**, **PNG** or the **.mmd** source.
+  with the +/− buttons, Ctrl + scroll or double-click, drag to pan, **Fit** to
+  show the whole chart again, and download each chart as **SVG**, **PNG** or
+  the **.mmd** source (downloads always contain the full chart, not just the
+  zoomed view).
 
 ## Logging
 
