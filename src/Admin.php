@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin web UI: login, dashboard, API tester, logs, scripts, call simulator.
+ * Admin web UI: login, dashboard, logs, scripts, call flow, call simulator.
  * All pages except login require the text-file login (see Auth).
  */
 
@@ -33,17 +33,15 @@ final class Admin
         $this->xml = $xml;
     }
 
-    /** Build marker, so it is obvious which copy of the files is live. */
+    /**
+     * Build marker only — no paths, timestamps or environment details.
+     * Enough to tell which release is live, nothing useful to an attacker.
+     */
     private function version(): string
     {
         $file = __DIR__ . '/../VERSION';
         $v = is_file($file) ? trim((string)@file_get_contents($file)) : '';
-        if ($v === '') {
-            $v = 'unknown';
-        }
-        // Also show when this copy of the UI code was last modified.
-        $mtime = @filemtime(__FILE__);
-        return $v . ($mtime !== false ? ' (' . date('Y-m-d H:i', $mtime) . ')' : '');
+        return $v !== '' ? $v : 'unknown';
     }
 
     private function esc(string $value): string
@@ -67,13 +65,13 @@ final class Admin
             . 'input,select,textarea{padding:.4rem;margin:.2rem 0}button{padding:.5rem 1rem;cursor:pointer}'
             . '.card{border:1px solid #ddd;border-radius:8px;padding:1rem;margin:1rem 0}.muted{color:#666}</style></head>'
             . '<body><h1>DVApp — ' . $this->esc($title) . '</h1>'
-            . '<nav><a href="index.php">Dashboard</a><a href="index.php?page=api">API tester</a>'
+            . '<nav><a href="index.php">Dashboard</a>'
             . '<a href="index.php?page=logs">Logs</a><a href="index.php?page=scripts">Scripts</a>'
             . '<a href="index.php?page=flow">Call flow</a>'
             . '<a href="index.php?page=simulate">Call simulator</a>'
             . '<form method="post" action="index.php?page=logout" style="display:inline"><input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '"><button type="submit">Logout' . $user . '</button></form></nav><hr>'
             . $body
-            . '<hr><p class="muted">DVApp build ' . $this->esc($this->version()) . ' · loaded from ' . $this->esc(__DIR__) . '</p></body></html>';
+            . '<hr><p class="muted">DVApp build ' . $this->esc($this->version()) . '</p></body></html>';
     }
 
     public function handle(): string
@@ -94,7 +92,6 @@ final class Admin
         }
 
         return match ($page) {
-            'api' => $this->apiPage($method),
             'logs' => $this->logsPage(),
             'scripts' => $this->scriptsPage($method),
             'flow' => $this->flowPage(),
@@ -141,6 +138,8 @@ final class Admin
         $users = $this->auth->loadUsers();
         $logDir = $this->logger->logDir();
         $stateDir = (string)$this->config->get('state.dir', '');
+        $logWritable = $logDir !== '' && is_dir($logDir) && is_writable($logDir);
+        $stateWritable = $stateDir !== '' && is_dir($stateDir) && is_writable($stateDir);
         $langs = $this->config->languages();
         $langRows = '';
         foreach ($langs as $lang) {
@@ -149,25 +148,23 @@ final class Admin
                 . $this->esc((string)($lang['key'] ?? '')) . '</td><td>'
                 . $this->esc((string)($lang['tts_language'] ?? '')) . '</td></tr>';
         }
-        $body = '<div class="card"><h2>System</h2><table>'
+        // Status only: no PHP version, no file paths, no endpoint URLs.
+        $body = '<div class="card"><h2>Status</h2><table>'
             . '<tr><th>Build</th><td>' . $this->esc($this->version()) . '</td></tr>'
-            . '<tr><th>PHP</th><td>' . $this->esc(PHP_VERSION) . '</td></tr>'
-            . '<tr><th>API base URL</th><td>' . $this->esc((string)$this->config->get('deevoch_api.base_url', '')) . '</td></tr>'
             . '<tr><th>API key</th><td>' . ($apiKeySet ? 'set' : '<strong>NOT SET — edit config/config.php</strong>') . '</td></tr>'
             . '<tr><th>Card taking (new cards)</th><td>' . ((bool)$this->config->get('features.card_taking_enabled', false) ? 'ENABLED' : 'disabled') . '</td></tr>'
-            . '<tr><th>ZIP lookup (address)</th><td>' . $this->esc((string)$this->config->get('address.zip_lookup', 'auto')) . '</td></tr>'
-            . '<tr><th>Renewal charge (card on file)</th><td>' . ((bool)$this->config->get('features.renewal_charge_enabled', true) ? 'enabled — ' : 'disabled — ')
-            . $this->esc((string)$this->config->get('renewal.method', 'POST') . ' ' . (string)$this->config->get('renewal.path', '')) . '</td></tr>'
-            . '<tr><th>Admin users</th><td>' . count($users) . ' (file: ' . $this->esc($this->auth->usersFile()) . ')</td></tr>'
-            . '<tr><th>Log dir writable</th><td>' . (is_writable($logDir) ? 'yes' : 'NO — check permissions') . '</td></tr>'
-            . '<tr><th>State dir writable</th><td>' . (is_writable($stateDir) ? 'yes' : 'NO — check permissions') . '</td></tr>'
+            . '<tr><th>Renewal charge (card on file)</th><td>' . ((bool)$this->config->get('features.renewal_charge_enabled', true) ? 'enabled' : 'disabled') . '</td></tr>'
+            . '<tr><th>Address ZIP lookup</th><td>' . ((string)$this->config->get('address.zip_lookup', 'auto') === 'none' ? 'off' : 'on') . '</td></tr>'
+            . '<tr><th>Admin users</th><td>' . count($users) . '</td></tr>'
+            . '<tr><th>Logs writable</th><td>' . ($logWritable ? 'yes' : 'NO — check permissions') . '</td></tr>'
+            . '<tr><th>Call state writable</th><td>' . ($stateWritable ? 'yes' : 'NO — check permissions') . '</td></tr>'
             . '</table></div>'
             . '<div class="card"><h2>Languages (phone menu)</h2><table><tr><th>Option</th><th>Label</th><th>Key</th><th>TTS language</th></tr>'
             . '<tr><td colspan="4" class="muted">Read-only here — change languages and voice in config/config.php.</td></tr>'
             . $langRows . '</table></div>'
             . '<div class="card"><h2>Maintenance</h2>'
             . '<form method="post" action="index.php?page=cleanup"><input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '"><button type="submit">Clean expired call state</button></form>'
-            . '<p class="muted">Responder: responder.php — point NetSapiens “To Web” at its full URL. See README.md for dial-translation setup.</p></div>';
+            . '<p class="muted">Point NetSapiens “To Web” at the responder URL. See README.md for dial-translation setup.</p></div>';
         return $this->layout('Dashboard', $body);
     }
 
@@ -179,42 +176,6 @@ final class Admin
         }
         header('Location: index.php');
         return '';
-    }
-
-    private function apiPage(string $method): string
-    {
-        $result = '';
-        if ($method === 'POST') {
-            if (!$this->auth->csrfValid((string)($_POST['csrf'] ?? ''))) {
-                $result = '<p><strong>Invalid CSRF token.</strong></p>';
-            } else {
-                $httpMethod = strtoupper((string)($_POST['method'] ?? 'GET'));
-                $path = trim((string)($_POST['path'] ?? 'terms'));
-                $bodyJson = trim((string)($_POST['body'] ?? ''));
-                $body = null;
-                if ($bodyJson !== '') {
-                    $body = json_decode($bodyJson, true);
-                    if (!is_array($body)) {
-                        $result = '<p><strong>Body is not valid JSON.</strong></p>';
-                    }
-                }
-                if ($result === '') {
-                    $session = trim((string)($_POST['session_token'] ?? ''));
-                    $res = $this->api->request($httpMethod, $path, $body, $session !== '' ? $session : null);
-                    $result = '<p>Status: ' . (int)$res['status'] . ' — ' . ($res['ok'] ? 'OK' : 'Error ' . $this->esc((string)($res['error']['code'] ?? ''))) . '</p>'
-                        . '<pre>' . $this->esc(json_encode($this->logger->redact($res['raw']), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '(no body)') . '</pre>';
-                }
-            }
-        }
-        $body = '<p>Test Dee Voch phone API calls. Responses are logged (redacted) to api.log.</p>'
-            . '<form method="post" action="index.php?page=api">'
-            . '<input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '">'
-            . '<label>Method <select name="method"><option>GET</option><option>POST</option><option>PATCH</option><option>PUT</option><option>DELETE</option></select></label> '
-            . '<label>Path <input name="path" value="terms" size="40"></label><br>'
-            . '<label>Session token (optional) <input name="session_token" size="50"></label><br>'
-            . '<label>Body (JSON, optional)<br><textarea name="body" rows="6" cols="80" placeholder=\'{"phone":"7185550199"}\'></textarea></label><br>'
-            . '<button type="submit">Send</button></form>' . $result;
-        return $this->layout('API tester', $body);
     }
 
     private function logsPage(): string
@@ -581,31 +542,115 @@ final class Admin
     private function flowPage(): string
     {
         $docsDir = __DIR__ . '/../docs';
-        $endUser = @file_get_contents($docsDir . '/flow-enduser.mmd');
-        $technical = @file_get_contents($docsDir . '/flow.mmd');
-        $endUser = is_string($endUser) ? trim($endUser) : '';
-        $technical = is_string($technical) ? trim($technical) : '';
+        $docs = [
+            'enduser' => ['file' => 'flow-enduser.mmd', 'title' => 'End-user view', 'download' => 'call-flow-end-user',
+                'hint' => 'Plain language: what the caller hears at each step. Safe to share with staff and testers.'],
+            'technical' => ['file' => 'flow.mmd', 'title' => 'Technical view', 'download' => 'call-flow-technical',
+                'hint' => 'The same call with API calls and step names.'],
+        ];
 
-        if ($endUser === '' && $technical === '') {
-            return $this->layout('Call flow', '<p><strong>docs/flow-enduser.mmd and docs/flow.mmd were not found.</strong></p>');
+        $sections = '';
+        $found = 0;
+        foreach ($docs as $doc) {
+            $src = @file_get_contents($docsDir . '/' . $doc['file']);
+            $src = is_string($src) ? trim($src) : '';
+            if ($src === '') {
+                $sections .= '<div class="card"><h2>' . $this->esc($doc['title']) . '</h2>'
+                    . '<p class="muted">Diagram file missing: <code>docs/' . $this->esc($doc['file']) . '</code></p></div>';
+                continue;
+            }
+            $found++;
+            $safe = $this->esc($src);
+            $sections .= '<div class="card"><h2>' . $this->esc($doc['title']) . '</h2>'
+                . '<p class="muted">' . $this->esc($doc['hint']) . '</p>'
+                . '<div class="diagram" data-name="' . $this->esc($doc['download']) . '">'
+                . '<div class="diagram-tools">'
+                . '<button type="button" data-act="out" title="Zoom out">&minus;</button>'
+                . '<button type="button" data-act="in" title="Zoom in">+</button>'
+                . '<button type="button" data-act="reset">Reset</button>'
+                . '<span class="muted">Ctrl + scroll to zoom, drag to move</span>'
+                . '<span class="spacer"></span>'
+                . '<button type="button" data-act="svg">Download SVG</button>'
+                . '<button type="button" data-act="png">Download PNG</button>'
+                . '<button type="button" data-act="mmd">Download .mmd</button>'
+                . '</div>'
+                . '<div class="diagram-view"><pre class="mermaid">' . $safe . '</pre></div>'
+                . '<textarea class="mmd-source" hidden>' . $safe . '</textarea>'
+                . '</div>'
+                . '<details><summary>Show diagram source</summary><pre>' . $safe . '</pre></details>'
+                . '</div>';
         }
 
-        $section = static function (string $title, string $hint, string $src): string {
-            if ($src === '') {
-                return '<div class="card"><h2>' . $title . '</h2><p class="muted">File not found.</p></div>';
-            }
-            $safe = htmlspecialchars($src, ENT_QUOTES, 'UTF-8');
-            return '<div class="card"><h2>' . $title . '</h2><p class="muted">' . $hint . '</p>'
-                . '<div class="diagram"><pre class="mermaid">' . $safe . '</pre></div>'
-                . '<details><summary>Show diagram source (edit in docs/)</summary><pre>' . $safe . '</pre></details></div>';
-        };
+        if ($found === 0) {
+            return $this->layout('Call flow', '<p><strong>No diagram files found in docs/.</strong></p>');
+        }
 
-        $body = '<p>These charts are generated from the Mermaid files in <code>docs/</code>.</p>'
-            . $section('End-user view', 'Plain language: what the caller hears at each step. Safe to share with staff and testers.', $endUser)
-            . $section('Technical view', 'Same call, with the API calls and step names.', $technical)
+        $body = '<style>'
+            . '.diagram{border:1px solid #ddd;border-radius:8px;overflow:hidden;background:#fff}'
+            . '.diagram-tools{display:flex;gap:.4rem;align-items:center;padding:.4rem;border-bottom:1px solid #eee;flex-wrap:wrap;background:#fafafa}'
+            . '.diagram-tools .spacer{flex:1}'
+            . '.diagram-view{height:65vh;overflow:hidden;cursor:grab;touch-action:none}'
+            . '.diagram-view>pre.mermaid{background:transparent;padding:0;margin:0;display:block}'
+            . '.diagram-view svg{max-width:none!important;height:auto}'
+            . '</style>'
+            . '<p>The charts come from the Mermaid files in <code>docs/</code>. Zoom with the buttons '
+            . '(or Ctrl + scroll), drag to pan, and download as SVG, PNG or the Mermaid source.</p>'
+            . $sections
             . '<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>'
-            . '<script>if(window.mermaid){mermaid.initialize({startOnLoad:true,theme:"default",flowchart:{useMaxWidth:true}});}'
-            . 'else{document.querySelectorAll(".mermaid").forEach(function(p){p.insertAdjacentHTML("afterend","<p class=\\"muted\\">Diagram library could not load (no internet?). Use the source below.</p>");});}</script>';
+            . '<script>' . "\n"
+            . 'if(window.mermaid){mermaid.initialize({startOnLoad:true,theme:"default",flowchart:{useMaxWidth:false}});}'
+            . 'else{document.querySelectorAll(".diagram-view").forEach(function(v){'
+            . 'v.insertAdjacentHTML("beforebegin","<p class=\\"muted\\">Diagram library could not load (no internet?). Use the source below.</p>");});}' . "\n"
+            . '(function(){'
+            . 'function save(blob,name){var u=URL.createObjectURL(blob);var a=document.createElement("a");'
+            . 'a.href=u;a.download=name;document.body.appendChild(a);a.click();a.remove();'
+            . 'setTimeout(function(){URL.revokeObjectURL(u);},1500);}'
+            . 'function svgEl(box){return box.querySelector(".diagram-view svg");}'
+            . 'function fileName(box,ext){return (box.getAttribute("data-name")||"call-flow")+"."+ext;}'
+            . 'function serialize(svg){var c=svg.cloneNode(true);'
+            . 'c.setAttribute("xmlns","http://www.w3.org/2000/svg");'
+            . 'var st=document.createElementNS("http://www.w3.org/2000/svg","style");'
+            . 'st.textContent="text{font-family:system-ui,sans-serif}";c.insertBefore(st,c.firstChild);'
+            . 'return new XMLSerializer().serializeToString(c);}'
+            . 'document.querySelectorAll(".diagram").forEach(function(box){'
+            . 'var view=box.querySelector(".diagram-view");var scale=1,tx=0,ty=0;'
+            . 'function apply(){view.style.transform="translate("+tx+"px,"+ty+"px) scale("+scale+")";view.style.transformOrigin="0 0";}'
+            . 'box.querySelectorAll("[data-act]").forEach(function(btn){btn.addEventListener("click",function(){'
+            . 'var a=btn.getAttribute("data-act");var svg=svgEl(box);'
+            . 'if(a==="in"){scale=Math.min(5,scale*1.2);apply();}'
+            . 'else if(a==="out"){scale=Math.max(0.2,scale/1.2);apply();}'
+            . 'else if(a==="reset"){scale=1;tx=0;ty=0;apply();}'
+            . 'else if(a==="mmd"){var ta=box.querySelector(".mmd-source");'
+            . 'save(new Blob([ta?ta.value:""],{type:"text/plain"}),fileName(box,"mmd"));}'
+            . 'else if(a==="svg"){if(!svg){alert("The diagram is still loading. Try again in a moment.");return;}'
+            . 'save(new Blob([serialize(svg)],{type:"image/svg+xml"}),fileName(box,"svg"));}'
+            . 'else if(a==="png"){if(!svg){alert("The diagram is still loading. Try again in a moment.");return;}'
+            . 'var vb=svg.viewBox&&svg.viewBox.baseVal;'
+            . 'var w=(vb&&vb.width)||svg.getBoundingClientRect().width;'
+            . 'var h=(vb&&vb.height)||svg.getBoundingClientRect().height;'
+            . 'var data=serialize(svg);var img=new Image();'
+            . 'img.onload=function(){var s2=2;var cv=document.createElement("canvas");'
+            . 'cv.width=Math.max(1,Math.round(w*s2));cv.height=Math.max(1,Math.round(h*s2));'
+            . 'var ctx=cv.getContext("2d");ctx.fillStyle="#ffffff";ctx.fillRect(0,0,cv.width,cv.height);'
+            . 'ctx.setTransform(s2,0,0,s2,0,0);ctx.drawImage(img,0,0,w,h);'
+            . 'cv.toBlob(function(b){if(b){save(b,fileName(box,"png"));}else{alert("PNG export failed — use Download SVG.");}});};'
+            . 'img.onerror=function(){alert("PNG export failed — use Download SVG.");};'
+            . 'img.src="data:image/svg+xml;base64,"+btoa(unescape(encodeURIComponent(data)));}'
+            . '});});'
+            . 'view.addEventListener("wheel",function(e){if(!e.ctrlKey){return;}e.preventDefault();'
+            . 'scale=Math.min(5,Math.max(0.2,scale*(e.deltaY<0?1.1:0.9)));apply();},{passive:false});'
+            . 'var drag=false,sx=0,sy=0;'
+            . 'view.addEventListener("mousedown",function(e){drag=true;sx=e.clientX-tx;sy=e.clientY-ty;'
+            . 'view.style.cursor="grabbing";e.preventDefault();});'
+            . 'window.addEventListener("mousemove",function(e){if(!drag){return;}tx=e.clientX-sx;ty=e.clientY-sy;apply();});'
+            . 'window.addEventListener("mouseup",function(){drag=false;view.style.cursor="grab";});'
+            . 'view.addEventListener("touchstart",function(e){if(e.touches.length!==1){return;}'
+            . 'drag=true;sx=e.touches[0].clientX-tx;sy=e.touches[0].clientY-ty;},{passive:true});'
+            . 'view.addEventListener("touchmove",function(e){if(!drag||e.touches.length!==1){return;}'
+            . 'tx=e.touches[0].clientX-sx;ty=e.touches[0].clientY-sy;apply();},{passive:true});'
+            . 'view.addEventListener("touchend",function(){drag=false;});'
+            . '});})();'
+            . '</script>';
 
         return $this->layout('Call flow', $body);
     }
@@ -613,31 +658,53 @@ final class Admin
     private function simulatePage(string $method): string
     {
         $result = '';
+        $ani = '17185550199';
+        $step = 'language';
+        $digits = '';
+        $speech = '';
+
         if ($method === 'POST') {
             if (!$this->auth->csrfValid((string)($_POST['csrf'] ?? ''))) {
                 $result = '<p><strong>Invalid CSRF token.</strong></p>';
             } else {
+                $ani = trim((string)($_POST['ani'] ?? $ani));
+                $step = trim((string)($_POST['step'] ?? $step));
+                $digits = trim((string)($_POST['digits'] ?? ''));
+                $speech = trim((string)($_POST['speech'] ?? ''));
+                if (!array_key_exists($step, Flow::steps())) {
+                    $step = 'language';
+                }
+                // Call IDs are fixed internally: one simulator = one call.
                 $params = [
-                    'NmsAni' => trim((string)($_POST['ani'] ?? '17185550199')),
-                    'NmsDnis' => trim((string)($_POST['dnis'] ?? '12125551212')),
-                    'OrigCallID' => trim((string)($_POST['orig'] ?? 'sim-1')),
-                    'TermCallID' => trim((string)($_POST['term'] ?? 'sim-2')),
-                    'step' => trim((string)($_POST['step'] ?? 'language')),
-                    'Digits' => trim((string)($_POST['digits'] ?? '')),
-                    'SpeechResult' => trim((string)($_POST['speech'] ?? '')),
+                    'NmsAni' => $ani,
+                    'NmsDnis' => '12125551212',
+                    'OrigCallID' => 'sim-orig',
+                    'TermCallID' => 'sim-term',
+                    'step' => $step,
+                    'Digits' => $digits,
+                    'SpeechResult' => $speech,
                 ];
                 $xml = $this->flow->handle($params);
-                $result = '<pre>' . $this->esc($xml) . '</pre>';
+                $result = '<div class="card"><h3>XML returned</h3><pre>' . $this->esc($xml) . '</pre></div>';
             }
         }
-        $body = '<p>Simulate a NetSapiens Web Responder request without a phone call. Use the same OrigCallID/TermCallID across steps to keep call state.</p>'
+
+        $options = '';
+        foreach (Flow::steps() as $value => $label) {
+            $options .= '<option value="' . $this->esc($value) . '"'
+                . ($value === $step ? ' selected' : '') . '>' . $this->esc($label) . '</option>';
+        }
+
+        $body = '<p>Run one step of the IVR without a phone call. The dropdown lists every '
+            . 'step the responder understands; the call keeps its state between runs.</p>'
             . '<form method="post" action="index.php?page=simulate">'
             . '<input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '">'
-            . '<label>Caller (NmsAni) <input name="ani" value="17185550199"></label> '
-            . '<label>Step <input name="step" value="language"></label><br>'
-            . '<label>OrigCallID <input name="orig" value="sim-1"></label> <label>TermCallID <input name="term" value="sim-2"></label><br>'
-            . '<label>Digits <input name="digits" value=""></label> <label>SpeechResult <input name="speech" value=""></label><br>'
-            . '<button type="submit">Run step</button></form>' . $result;
+            . '<label>Step <select name="step">' . $options . '</select></label><br>'
+            . '<label>Caller number <input name="ani" value="' . $this->esc($ani) . '" size="16"></label><br>'
+            . '<label>Keypad digits <input name="digits" value="' . $this->esc($digits) . '" size="10"></label> '
+            . '<label>Speech result <input name="speech" value="' . $this->esc($speech) . '" size="30"></label><br>'
+            . '<button type="submit">Run step</button></form>'
+            . $result;
         return $this->layout('Call simulator', $body);
     }
 }

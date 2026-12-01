@@ -54,13 +54,26 @@ if (str_contains((string)($_SERVER['CONTENT_TYPE'] ?? ''), 'application/json')) 
 $api = new DeeVochApi($config, $logger);
 $state = new StateStore($config);
 $xml = new Xml($config);
-$flow = new Flow($config, $app['scripts'], $api, $state, $logger, $xml);
+$zipLookup = new ZipLookup($config, $api, $logger);
+$flow = new Flow($config, $app['scripts'], $api, $state, $logger, $xml, $zipLookup);
 
 try {
     $response = $flow->handle($params);
 } catch (Throwable $e) {
     $logger->error((string)$config->get('logging.error_log', 'errors.log'), 'Responder exception', ['message' => $e->getMessage()]);
-    $response = $xml->response([$xml->say('Something went wrong. I will transfer you to our office.', 'en-US', 'female'), $xml->hangup()]);
+    // Fallback: use the configured "error_generic" prompt and defaults, then
+    // forward to the office (or hang up when no transfer number is set).
+    $fallbackText = (string)($app['scripts']['error_generic']['en']['text'] ?? 'Something went wrong. I will transfer you to our office.');
+    $verbs = [
+        $xml->say(
+            $fallbackText,
+            (string)$config->get('audio.tts_default_language', 'en-US'),
+            (string)$config->get('audio.tts_default_voice', 'male')
+        ),
+    ];
+    $transferNumber = trim((string)$config->get('flow.transfer_number', ''));
+    $verbs[] = $transferNumber !== '' ? $xml->forward($transferNumber) : $xml->hangup();
+    $response = $xml->response($verbs);
 }
 
 header('Content-Type: application/xml; charset=UTF-8');

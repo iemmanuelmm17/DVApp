@@ -36,6 +36,39 @@ final class Flow
         $this->zipLookup = $zipLookup;
     }
 
+    /**
+     * Every step the responder understands, with a friendly label. Used by
+     * the admin call simulator so its dropdown cannot drift out of sync.
+     * @return array<string,string>
+     */
+    public static function steps(): array
+    {
+        return [
+            'language' => '1. Language menu (start of call)',
+            'lookup' => '2. Lookup caller (NmsAni)',
+            'verify_channel' => '3. Verification channel (1 text / 2 email)',
+            'enter_code' => '4. Enter the verification code',
+            'choose_customer' => '5. Choose which customer account',
+            'main_menu' => '6. Main menu',
+            'sub_select' => '7. Choose a subscription',
+            'sub_action' => '8. Subscription menu',
+            'sub_purpose' => '9. What the subscription includes',
+            'renew_now' => '10. Renew right away? (ended subscription)',
+            'renew_confirm' => '11. Confirm the renewal charge',
+            'addr_zip' => '12. Address: ZIP code',
+            'addr_line1' => '13. Address: street',
+            'addr_line2' => '14. Address: suite / floor',
+            'addr_city' => '15. Address: city (only if ZIP unknown)',
+            'addr_state' => '16. Address: state (only if ZIP unknown)',
+            'addr_confirm' => '17. Address: confirm',
+            'auto_menu' => '18. Auto-renew menu',
+            'renewal' => '19. Renewal price',
+            'back' => '20. Back menu',
+            'transfer' => '21. Transfer to office',
+            'goodbye' => '22. Hang up / goodbye',
+        ];
+    }
+
     // -- Script helpers -------------------------------------------------
 
     /** Resolve a script entry for a language, falling back to English. */

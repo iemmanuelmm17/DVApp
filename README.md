@@ -286,9 +286,9 @@ php -S 127.0.0.1:8000 -t public public/router.php
 ```
 
 Open `http://127.0.0.1:8000/` and log in. Use **Call simulator** to step
-through the IVR (same `OrigCallID`/`TermCallID` across steps keeps state),
-**API tester** to call Dee Voch endpoints directly, and **Logs** to read
-`storage/logs/*.log`. CLI tester:
+through the IVR — pick the step from the dropdown, type the keypad digits (and
+a speech result where relevant); the simulator keeps one call's state between
+runs. Use **Logs** to read `storage/logs/*.log`. CLI tester:
 
 > **Getting 403 Forbidden on the public IP?** You are probably opening
 > `http://<IP>/dvapp/` (project root, no index file). Open
@@ -398,7 +398,9 @@ Admin → **Scripts** page (login required):
   confirmation lists them, so you know what stops playing before you confirm.
   Deleted files are logged to `admin.log`.
 - **Call flow** tab: renders both charts — the plain-language end-user view
-  (what the caller hears) and the technical view — from `docs/*.mmd`.
+  (what the caller hears) and the technical view — from `docs/*.mmd`. Zoom
+  with the +/− buttons or Ctrl + scroll, drag to pan, and download each chart
+  as **SVG**, **PNG** or the **.mmd** source.
 
 ## Logging
 
@@ -415,6 +417,8 @@ grows. Clean expired state from the admin dashboard or
   denies access if DocumentRoot is misconfigured.
 - API key stays server-side only. Never log full card numbers/codes.
 - Admin: text-file login + CSRF + login throttling + HttpOnly session cookie.
+- The admin UI shows status only — no PHP version, file paths, endpoint URLs
+  or other environment details.
 - `users.txt` is git-ignored — never commit it.
 
 ## Open questions / recommendations

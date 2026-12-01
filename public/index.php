@@ -1,6 +1,6 @@
 <?php
 /**
- * DVApp admin web interface (login, dashboard, API tester, logs, scripts,
+ * DVApp admin web interface (login, dashboard, logs, scripts, call flow,
  * call simulator). Point your web server DocumentRoot at public/.
  */
 
