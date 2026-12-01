@@ -10,6 +10,7 @@
  *   php tools/test-api.php renewal <customer_id> <subscription_id> <session_token>
  *   php tools/test-api.php renew <customer_id> <subscription_id> <session_token> [--confirm]
  *       Without --confirm this only prints what WOULD be sent (no charge).
+ *   php tools/test-api.php plans <session_token>
  *   php tools/test-api.php zone 11219
  *   php tools/test-api.php terms
  *   php tools/test-api.php call GET  customers/123/subscriptions --session <token>
@@ -78,6 +79,9 @@ switch ($cmd) {
             $app['logger']
         );
         break;
+    case 'plans':
+        out($api->getPlans((string)($argv[2] ?? '')), $app['logger']);
+        break;
     case 'zone':
         out($api->getZone((string)($argv[2] ?? '')), $app['logger']);
         break;
@@ -140,7 +144,7 @@ switch ($cmd) {
         out($api->request($method, $path, $body, $token === '' ? null : $token), $app['logger']);
         break;
     default:
-        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|customer|subscriptions|renewal|renew|zone|terms|call> ...\n";
+        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|customer|subscriptions|renewal|renew|plans|zone|terms|call> ...\n";
         echo "  call <METHOD> <path> [json] [--session TOKEN] [--confirm]  probe any endpoint\n";
         exit(1);
 }

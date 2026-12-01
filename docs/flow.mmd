@@ -17,7 +17,7 @@ flowchart TD
     Resend --> EnterCode
     CodeOK -- OK --> Multi{More than<br/>one customer?}
     Multi -- Yes --> PickCustomer[Choose customer<br/>1..N]
-    Multi -- No --> MainMenu[Main menu<br/>1 Subscriptions · 2 Address<br/>3 Auto-renew · 4 Renewal · 0 Office]
+    Multi -- No --> MainMenu[Main menu<br/>1 Subscriptions · 2 Address · 3 Auto-renew<br/>4 Renewal · 5 Add a subscription · 0 Office]
     PickCustomer --> MainMenu
 
     MainMenu -- "1" --> ListSubs["GET /customers/{id}/subscriptions"]
@@ -78,6 +78,23 @@ flowchart TD
     RenCharge -- "charged_not_saved" --> RenNotSaved[Payment taken<br/>Office finishes → Transfer]
     RenCharge -- "declined / no card" --> RenDeclined[Say why<br/>Transfer to office]
     RenConfirm -- "2" --> Back
+
+    MainMenu -- "5" --> AddPlans["GET /plans<br/>(read-only)"]
+    AddPlans -- "no plans / error" --> AddNone[Say so<br/>→ Office]
+    AddPlans -- "1..8" --> AddQuote["POST /quote<br/>plan_id + customer_id"]
+    AddPlans -- "9" --> MainMenu
+    AddPlans -- "0" --> Transfer
+    AddQuote -- "card expired / missing" --> AddNoCard[Say why<br/>→ Office]
+    AddQuote -- "quoted" --> AddConfirm[Read plan, price, dates, warnings<br/>1 Add + charge card on file · 2 Another plan · 0 Office<br/>fresh UUID key]
+    AddConfirm -- "2" --> AddPlans
+    AddConfirm -- "1" --> AddCreate["POST /customers/{id}/subscriptions<br/>plan_id + expected_amount<br/>same key on retry"]
+    AddCreate -- OK --> AddDone[Added<br/>plan + dates → Back]
+    AddCreate -- "409 price_changed" --> AddQuote
+    AddCreate -- "409 request_in_progress" --> AddCreate
+    AddCreate -- "timeout (unknown)" --> AddCreate
+    AddCreate -- "charged_not_saved" --> AddNotSaved[Payment taken<br/>Office finishes → Transfer]
+    AddCreate -- "declined / no card" --> AddDeclined[Say why<br/>→ Office]
+    AddCreate -- "429" --> Busy[Busy<br/>→ Office]
 
     SubMenu -- "5" --> MainMenu
     AddrDone --> Back[Back menu<br/>1 Main menu · 0 Office]

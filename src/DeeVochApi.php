@@ -354,6 +354,42 @@ final class DeeVochApi
         return $this->request($method, $path, $body === [] ? null : $body, $sessionToken, $headers);
     }
 
+    // -- Additional subscription for an existing customer ---------------
+    // The card on file is charged, exactly like a renewal: no card data is
+    // ever sent from here.
+
+    /**
+     * Plans that can be added to an account.
+     * Path is configurable (subscription.plans_path).
+     */
+    public function getPlans(?string $sessionToken = null): array
+    {
+        $path = trim((string)$this->config->get('subscription.plans_path', 'plans'), '/');
+        return $this->request('GET', $path === '' ? 'plans' : $path, null, $sessionToken);
+    }
+
+    /**
+     * Create one more subscription for a customer that already exists.
+     * Path and body are configurable (subscription.*) because the exact shape
+     * differs between API versions.
+     *
+     * @param array<string,mixed> $body
+     * @return array{ok:bool,status:int,data:mixed,warnings:list<string>,error:array<string,mixed>|null,raw:mixed}
+     */
+    public function createSubscription(int $customerId, string $sessionToken, string $idempotencyKey, array $body): array
+    {
+        $method = (string)$this->config->get('subscription.create_method', 'POST');
+        $template = (string)$this->config->get('subscription.create_path', 'customers/{customer_id}/subscriptions');
+        $path = str_replace('{customer_id}', (string)$customerId, $template);
+        $configured = $this->config->get('subscription.body', []);
+        $payload = array_merge(is_array($configured) ? $configured : [], $body);
+        $headers = [];
+        if ($idempotencyKey !== '') {
+            $headers['Idempotency-Key'] = $idempotencyKey;
+        }
+        return $this->request($method, $path, $payload === [] ? null : $payload, $sessionToken, $headers);
+    }
+
     // -- Signup helpers (read-only; charges stay disabled) -------------
 
     public function getZone(string $zip): array

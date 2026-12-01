@@ -5,7 +5,7 @@
  * Flow (existing customers only, no card taking):
  *   language -> lookup -> verify channel -> enter code -> choose customer
  *   -> main menu -> subscriptions / address / auto-renew / renewal quote
- *   -> back / transfer / goodbye.
+ *   -> add a subscription -> back / transfer / goodbye.
  *
  * State is file-based (see StateStore). Never put session tokens or
  * verification ids in URLs. All API errors map to spoken scripts.
@@ -63,9 +63,11 @@ final class Flow
             'addr_confirm' => '17. Address: confirm',
             'auto_menu' => '18. Auto-renew menu',
             'renewal' => '19. Renewal price',
-            'back' => '20. Back menu',
-            'transfer' => '21. Transfer to office',
-            'goodbye' => '22. Hang up / goodbye',
+            'add_plan' => '20. Add a subscription: choose a plan',
+            'add_confirm' => '21. Add a subscription: confirm the charge',
+            'back' => '22. Back menu',
+            'transfer' => '23. Transfer to office',
+            'goodbye' => '24. Hang up / goodbye',
         ];
     }
 
@@ -300,6 +302,8 @@ final class Flow
             'addr_confirm' => $this->stepAddrConfirm($state, $digits, $key),
             'auto_menu' => $this->stepAutoMenu($state, $digits, $key),
             'renewal' => $this->stepRenewal($state, $key),
+            'add_plan' => $this->stepAddPlan($state, $digits, $key),
+            'add_confirm' => $this->stepAddConfirm($state, $digits, $key),
             'back' => $this->stepBack($state, $digits, $key),
             'transfer' => $this->transfer($state, $key),
             'goodbye' => $this->goodbye($state, $key),
@@ -646,6 +650,12 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             }
             $state['purpose'] = 'renewal';
             return $this->listSubscriptions($state, $key);
+        }
+        if ($digits === '5') {
+            if (!(bool)$this->config->get('features.add_subscription_enabled', true)) {
+                return $this->transfer($state, $key);
+            }
+            return $this->showPlanMenu($state, $key);
         }
         if ($digits === '0') {
             return $this->transfer($state, $key);
@@ -1194,6 +1204,569 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         return $this->goMainMenu($state, $key);
     }
 
+    // -- Add a subscription (existing customer, card on file) --------------
+
+    /**
+     * Plans a caller can add. 1-8 pick a plan, 9 goes back to the main menu,
+     * 0 transfers to the office. Nothing is charged until the caller confirms
+     * the price on the next screen.
+     * @param array<string,mixed> $state
+     */
+    private function showPlanMenu(array $state, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $customerId = (int)($state['customer_id'] ?? 0);
+        $token = (string)($state['session_token'] ?? '');
+        if ($customerId <= 0 || $token === '') {
+            return $this->transfer($state, $key);
+        }
+        $res = $this->api->getPlans($token);
+        if (!$res['ok']) {
+            $code = (string)($res['error']['code'] ?? '');
+            if ($code === 'session_required') {
+                return $this->sessionExpired($state, $key);
+            }
+            if ($this->isRateLimited($res)) {
+                return $this->blockedResponse($state, $key, 'system_busy');
+            }
+            $this->logger->warning(
+                (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                'Could not read the plan list',
+                ['status' => (int)$res['status'], 'error_code' => $code]
+            );
+            return $this->blockedResponse($state, $key, 'add_no_plans');
+        }
+        $plans = $this->slimPlans($this->planList($res['data']));
+        if ($plans === []) {
+            $this->logger->warning(
+                (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                'The plan list is empty',
+                []
+            );
+            return $this->blockedResponse($state, $key, 'add_no_plans');
+        }
+        $state['add_plans'] = $plans;
+        $state['add_plan'] = 0;
+        $state['add_quote'] = [];
+        $state['add_key'] = '';
+        $verbs = [$this->say('add_start', $lang)];
+        foreach ($plans as $index => $plan) {
+            $verbs[] = $this->say('add_plan_item', $lang, $this->planVars($plan, $index + 1));
+        }
+        $verbs[] = $this->gatherDtmf('add_plan', '1', 'add_plan_prompt', $lang);
+        $this->save($state, 'add_plan', $key);
+        return $this->xml->response($verbs);
+    }
+
+    /**
+     * Plan rows out of whichever wrapper the API uses.
+     * @return list<array<string,mixed>>
+     */
+    private function planList(mixed $data): array
+    {
+        if (!is_array($data)) {
+            return [];
+        }
+        foreach (['plans', 'items', 'results', 'data'] as $wrapper) {
+            if (isset($data[$wrapper]) && is_array($data[$wrapper])) {
+                $data = $data[$wrapper];
+                break;
+            }
+        }
+        // A single plan object is still a list of one.
+        if (isset($data['id']) || isset($data['plan_id'])) {
+            return [$data];
+        }
+        $out = [];
+        foreach ($data as $row) {
+            if (is_array($row)) {
+                $out[] = $row;
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Only what the prompts read, and only plans we can name and number.
+     * @param list<array<string,mixed>> $plans
+     * @return list<array<string,mixed>>
+     */
+    private function slimPlans(array $plans): array
+    {
+        // 9 is the main menu, so at most eight plans fit on the keypad.
+        $max = min(8, max(1, (int)$this->config->get('subscription.max_plans', 5)));
+        $out = [];
+        foreach ($plans as $plan) {
+            $id = (int)($plan['id'] ?? $plan['plan_id'] ?? 0);
+            if ($id <= 0) {
+                continue;
+            }
+            $name = trim((string)($plan['name'] ?? $plan['title'] ?? ($plan['plan']['name'] ?? '')));
+            if ($name === '') {
+                continue;
+            }
+            $out[] = [
+                'id' => $id,
+                'name' => $name,
+                'price' => (string)($plan['price'] ?? $plan['amount'] ?? ''),
+                'currency' => strtoupper((string)($plan['currency'] ?? '')),
+            ];
+            if (count($out) >= $max) {
+                break;
+            }
+        }
+        return $out;
+    }
+
+    /** @return array<string,string> */
+    private function planVars(array $plan, int $number): array
+    {
+        return [
+            'number' => (string)$number,
+            'plan' => (string)($plan['name'] ?? ''),
+            'price' => $this->fmtMoney($plan['price'] ?? ''),
+            'currency' => (string)($plan['currency'] ?? ''),
+        ];
+    }
+
+    /** @return array<string,string> */
+    private function addQuoteVars(array $quote, array $plan): array
+    {
+        $name = (string)($quote['plan'] ?? '');
+        if ($name === '') {
+            $name = (string)($plan['name'] ?? '');
+        }
+        return [
+            'plan' => $name,
+            'price' => $this->fmtMoney($quote['price'] ?? ''),
+            'currency' => (string)($quote['currency'] ?? ''),
+            'start' => $this->fmtDate((string)($quote['start'] ?? '')),
+            'end' => $this->fmtDate((string)($quote['end'] ?? '')),
+            'warnings' => implode(' ', is_array($quote['warnings'] ?? null) ? $quote['warnings'] : []),
+            'card' => '',
+        ];
+    }
+
+    /**
+     * Quotes rarely carry both dates. Pick the prompt that matches, so a
+     * missing end date is never read out as "runs to ."
+     * @param array<string,mixed> $quote
+     */
+    private function addDatesScript(string $base, array $quote): string
+    {
+        $start = (string)($quote['start'] ?? '');
+        $end = (string)($quote['end'] ?? '');
+        if ($start !== '' && $end !== '') {
+            return $base;
+        }
+        if ($start !== '') {
+            return $base . '_start';
+        }
+        return $base . '_simple';
+    }
+
+    /**
+     * Body for POST /quote from the plan (field names configurable).
+     * @param array<string,mixed> $plan
+     * @return array<string,mixed>
+     */
+    private function addQuoteBody(array $plan, int $customerId): array
+    {
+        $body = $this->config->get('subscription.quote_body', []);
+        $body = is_array($body) ? $body : [];
+        $field = (string)$this->config->get('subscription.plan_id_field', 'plan_id');
+        if ($field !== '') {
+            $body[$field] = (int)($plan['id'] ?? 0);
+        }
+        if ((bool)$this->config->get('subscription.send_customer_id', true) && $customerId > 0) {
+            $body['customer_id'] = $customerId;
+        }
+        return $body;
+    }
+
+    /**
+     * Price the chosen plan, check the card, then ask the caller to confirm.
+     * $prefix is an extra line spoken before the price (used when the price
+     * changed between the quote and the charge).
+     * @param array<string,mixed> $state
+     * @param array<string,mixed> $plan
+     */
+    private function showAddQuote(array $state, string $key, array $plan, string $prefix = ''): string
+    {
+        $lang = (string)$state['language'];
+        $customerId = (int)($state['customer_id'] ?? 0);
+        $token = (string)($state['session_token'] ?? '');
+        $res = $this->api->quote($this->addQuoteBody($plan, $customerId), $token);
+        if (!$res['ok']) {
+            $code = (string)($res['error']['code'] ?? '');
+            if ($code === 'session_required') {
+                return $this->sessionExpired($state, $key);
+            }
+            if ($this->isRateLimited($res)) {
+                return $this->blockedResponse($state, $key, 'system_busy');
+            }
+            if ($code === 'card_required') {
+                return $this->blockedResponse($state, $key, 'add_no_card');
+            }
+            if (in_array($code, ['cannot_add', 'not_allowed', 'plan_unavailable', 'plan_not_found'], true)) {
+                return $this->blockedResponse($state, $key, 'add_not_allowed');
+            }
+            $this->logger->warning(
+                (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                'Add-subscription quote failed',
+                ['status' => (int)$res['status'], 'error_code' => $code]
+            );
+            $this->save($state, 'add_plan', $key);
+            return $this->xml->response([
+                $this->say('add_failed', $lang, ['message' => (string)($res['error']['message'] ?? '')]),
+                $this->gatherDtmf('add_plan', '1', 'add_plan_prompt', $lang),
+            ]);
+        }
+
+        $data = is_array($res['data']) ? $res['data'] : [];
+        $quote = $this->quoteFromRenewalData($data);
+        $quote['plan_id'] = (int)($plan['id'] ?? 0);
+        if ((string)($quote['plan'] ?? '') === '') {
+            $quote['plan'] = (string)($plan['name'] ?? '');
+        }
+        if ((string)($quote['price'] ?? '') === '') {
+            $quote['price'] = (string)($plan['price'] ?? '');
+        }
+        if ((string)($quote['currency'] ?? '') === '') {
+            $quote['currency'] = (string)($plan['currency'] ?? '');
+        }
+        $quote['warnings'] = $this->quoteWarnings($data, $res['warnings']);
+        $state['add_quote'] = $quote;
+
+        // Same rule as a renewal: never offer a card we know is gone.
+        $card = $this->renewalCardStatus($state, $data, $customerId, $token);
+        if ($card['missing']) {
+            return $this->blockedResponse($state, $key, 'add_no_card');
+        }
+        if ($card['expired']) {
+            return $this->blockedResponse($state, $key, 'add_card_expired');
+        }
+
+        // A new confirmation screen always gets a new idempotency key.
+        $state['add_key'] = $this->newAddKey();
+        $state['add_card'] = $card['last_four'];
+        $vars = $this->addQuoteVars($quote, $plan);
+        $vars['card'] = $card['last_four'];
+        $this->save($state, 'add_confirm', $key);
+
+        $verbs = [];
+        if ($prefix !== '') {
+            $verbs[] = $this->say($prefix, $lang, $vars);
+        }
+        $verbs[] = $this->say($this->addDatesScript('add_quote', $quote), $lang, $vars);
+        $verbs[] = $this->gatherDtmf(
+            'add_confirm',
+            '1',
+            $card['last_four'] === '' ? 'add_confirm_prompt_generic' : 'add_confirm_prompt',
+            $lang,
+            $vars
+        );
+        return $this->xml->response($verbs);
+    }
+
+    /** @param array<string,mixed> $state */
+    private function stepAddPlan(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $plans = is_array($state['add_plans'] ?? null) ? $state['add_plans'] : [];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($digits === '9') {
+            return $this->goMainMenu($state, $key);
+        }
+        $index = (int)$digits - 1;
+        if ($digits === '' || !isset($plans[$index])) {
+            $this->save($state, 'add_plan', $key);
+            return $this->xml->response([
+                $this->say('invalid_input', $lang),
+                $this->gatherDtmf('add_plan', '1', 'add_plan_prompt', $lang),
+            ]);
+        }
+        $state['add_plan'] = (int)($plans[$index]['id'] ?? 0);
+        return $this->showAddQuote($state, $key, $plans[$index]);
+    }
+
+    /**
+     * "Press 1 to add it" — the only place a subscription is created.
+     * @param array<string,mixed> $state
+     */
+    private function stepAddConfirm(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($digits === '2') {
+            // Back to the plan list: the quoted price is dropped, a new key is
+            // minted when the next quote is confirmed.
+            $state['add_quote'] = [];
+            $state['add_key'] = '';
+            $plans = is_array($state['add_plans'] ?? null) ? $state['add_plans'] : [];
+            if ($plans === []) {
+                return $this->showPlanMenu($state, $key);
+            }
+            $verbs = [];
+            foreach ($plans as $index => $plan) {
+                $verbs[] = $this->say('add_plan_item', $lang, $this->planVars($plan, $index + 1));
+            }
+            $verbs[] = $this->gatherDtmf('add_plan', '1', 'add_plan_prompt', $lang);
+            $this->save($state, 'add_plan', $key);
+            return $this->xml->response($verbs);
+        }
+        if ($digits !== '1') {
+            $card = (string)($state['add_card'] ?? '');
+            $quote = is_array($state['add_quote'] ?? null) ? $state['add_quote'] : [];
+            $vars = $this->addQuoteVars($quote, []);
+            $vars['card'] = $card;
+            $this->save($state, 'add_confirm', $key);
+            return $this->xml->response([
+                $this->say('invalid_input', $lang),
+                $this->gatherDtmf(
+                    'add_confirm',
+                    '1',
+                    $card === '' ? 'add_confirm_prompt_generic' : 'add_confirm_prompt',
+                    $lang,
+                    $vars
+                ),
+            ]);
+        }
+        return $this->addSubscription($state, $key);
+    }
+
+    /**
+     * Body for creating the subscription: the plan, the price the caller just
+     * agreed to, and the quote id when the API gave us one.
+     * @param array<string,mixed> $quote
+     * @return array<string,mixed>
+     */
+    private function subscriptionBody(int $planId, array $quote): array
+    {
+        $body = $this->config->get('subscription.body', []);
+        $body = is_array($body) ? $body : [];
+        $planField = (string)$this->config->get('subscription.plan_id_field', 'plan_id');
+        if ($planField !== '') {
+            $body[$planField] = $planId;
+        }
+        if ((bool)$this->config->get('subscription.send_expected_amount', true)) {
+            $amountField = (string)$this->config->get('subscription.amount_field', 'expected_amount');
+            $currencyField = (string)$this->config->get('subscription.currency_field', 'currency');
+            $quoteIdField = (string)$this->config->get('subscription.quote_id_field', 'quote_id');
+            if ($amountField !== '' && (string)($quote['price'] ?? '') !== '') {
+                $body[$amountField] = (string)$quote['price'];
+            }
+            if ($currencyField !== '' && (string)($quote['currency'] ?? '') !== '') {
+                $body[$currencyField] = (string)$quote['currency'];
+            }
+            if ($quoteIdField !== '' && (string)($quote['quote_id'] ?? '') !== '') {
+                $body[$quoteIdField] = (string)$quote['quote_id'];
+            }
+        }
+        // '' = let the API pick the start date (next cycle). 'quote' = the date
+        // the caller just heard. Anything else is sent literally.
+        $start = (string)$this->config->get('subscription.start', '');
+        if ($start === 'quote') {
+            $start = (string)($quote['start'] ?? '');
+        }
+        if ($start !== '') {
+            $field = (string)$this->config->get('subscription.start_field', 'start');
+            if ($field !== '') {
+                $body[$field] = $start;
+            }
+        }
+        return $body;
+    }
+
+    /**
+     * Create the subscription, then say what happened. Every outcome is
+     * definite: the caller is never left wondering whether it was added.
+     * @param array<string,mixed> $state
+     */
+    private function addSubscription(array $state, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $customerId = (int)($state['customer_id'] ?? 0);
+        $token = (string)($state['session_token'] ?? '');
+        $quote = is_array($state['add_quote'] ?? null) ? $state['add_quote'] : [];
+        $planId = (int)($quote['plan_id'] ?? 0);
+        if ($customerId <= 0 || $token === '' || $planId <= 0) {
+            return $this->transfer($state, $key);
+        }
+
+        $idempotencyKey = (string)($state['add_key'] ?? '');
+        if ($idempotencyKey === '') {
+            $idempotencyKey = $this->newAddKey();
+            $state['add_key'] = $idempotencyKey;
+        }
+        $body = $this->subscriptionBody($planId, $quote);
+        $res = $this->api->createSubscription($customerId, $token, $idempotencyKey, $body);
+
+        // One retry with the SAME key on a timeout or while an earlier request
+        // for this subscription is still being processed.
+        $retries = max(0, (int)$this->config->get('subscription.retry_on_unknown_outcome', 1));
+        $attempt = 0;
+        while ($attempt < $retries) {
+            $status = (int)$res['status'];
+            $code = (string)($res['error']['code'] ?? '');
+            if ($status !== 0 && $code !== 'request_in_progress') {
+                break;
+            }
+            $attempt++;
+            $wait = $code === 'request_in_progress'
+                ? max(1, (int)$this->config->get('subscription.in_progress_wait_seconds', 2))
+                : max(0, (int)$this->config->get('subscription.timeout_retry_wait_seconds', 1));
+            $this->logger->warning(
+                (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                'Add subscription retry with same key',
+                [
+                    'customer_id' => $customerId,
+                    'plan_id' => $planId,
+                    'status' => $status,
+                    'error_code' => $code,
+                    'attempt' => $attempt,
+                ]
+            );
+            if ($wait > 0) {
+                sleep($wait);
+            }
+            $res = $this->api->createSubscription($customerId, $token, $idempotencyKey, $body);
+        }
+
+        $status = (int)$res['status'];
+        $code = (string)($res['error']['code'] ?? '');
+        $warnings = implode(' ', $res['warnings']);
+
+        if ($res['ok']) {
+            $data = is_array($res['data']) ? $res['data'] : [];
+            $sub = is_array($data['subscription'] ?? null) ? $data['subscription'] : $data;
+            $done = $quote;
+            if (is_array($sub)) {
+                if ((string)($sub['start'] ?? '') !== '') {
+                    $done['start'] = (string)$sub['start'];
+                }
+                if ((string)($sub['end'] ?? '') !== '') {
+                    $done['end'] = (string)$sub['end'];
+                }
+                $name = $this->planName($sub);
+                if ($name !== '' && $name !== 'your plan') {
+                    $done['plan'] = $name;
+                }
+            }
+            $state['add_quote'] = [];
+            $state['add_key'] = '';
+            $state['add_card'] = '';
+            $state['add_plans'] = [];
+            $state['add_plan'] = 0;
+            // The subscription list on disk no longer matches the account.
+            $state['subscriptions'] = [];
+            $state['subscription_id'] = 0;
+            $this->save($state, 'back', $key);
+            $this->logger->info(
+                (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                'Subscription added',
+                [
+                    'customer_id' => $customerId,
+                    'plan_id' => $planId,
+                    'amount' => (string)($quote['price'] ?? ''),
+                    'currency' => (string)($quote['currency'] ?? ''),
+                ]
+            );
+            $vars = $this->addQuoteVars($done, []);
+            $vars['warnings'] = $warnings;
+            return $this->xml->response([
+                $this->say($this->addDatesScript('add_success', $done), $lang, $vars),
+                $this->gatherDtmf('back', '1', 'back_menu', $lang),
+            ]);
+        }
+
+        // A definite answer ends this attempt and uses the key up.
+        if ($status >= 400 && $status < 500) {
+            $state['add_key'] = '';
+        }
+
+        // Charged but not saved: never charge again, hand over to the office.
+        if ($code === 'charged_not_saved') {
+            $this->logger->error(
+                (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                'Subscription charged but not saved',
+                ['customer_id' => $customerId, 'plan_id' => $planId, 'status' => $status]
+            );
+            $state['add_quote'] = [];
+            $state['add_key'] = '';
+            return $this->blockedResponse($state, $key, 'add_charged_not_saved');
+        }
+
+        // The price moved between the quote and the charge: quote again and let
+        // the caller confirm the new price. Nothing was created.
+        if ($code === 'price_changed' || ($status === 409 && $code === '')) {
+            $this->logger->warning(
+                (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                'Subscription price changed at creation time',
+                [
+                    'customer_id' => $customerId,
+                    'plan_id' => $planId,
+                    'old_amount' => (string)($quote['price'] ?? ''),
+                ]
+            );
+            $plan = ['id' => $planId, 'name' => (string)($quote['plan'] ?? '')];
+            return $this->showAddQuote($state, $key, $plan, 'add_price_changed');
+        }
+
+        // Still processing after the retry: not confirmed, so hand over.
+        if ($code === 'request_in_progress') {
+            $state['add_key'] = '';
+            $this->save($state, 'goodbye', $key);
+            return $this->xml->response([
+                $this->say('add_pending', $lang),
+                $this->say('transfer_to_office', $lang),
+                $this->transferNumberVerb(),
+            ]);
+        }
+
+        if ($this->isRateLimited($res)) {
+            return $this->blockedResponse($state, $key, 'system_busy');
+        }
+        if ($code === 'session_required') {
+            return $this->sessionExpired($state, $key);
+        }
+        if ($code === 'card_required') {
+            return $this->blockedResponse($state, $key, 'add_no_card');
+        }
+        if ($code === 'card_expired') {
+            return $this->blockedResponse($state, $key, 'add_card_expired');
+        }
+        if (in_array($code, ['card_declined', 'insufficient_funds', 'payment_failed', 'payment_declined'], true)) {
+            $this->logger->warning(
+                (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                'Add subscription charge failed',
+                ['customer_id' => $customerId, 'plan_id' => $planId, 'error_code' => $code, 'status' => $status]
+            );
+            return $this->blockedResponse($state, $key, 'add_declined');
+        }
+        if (in_array($code, ['cannot_add', 'not_allowed', 'duplicate', 'already_subscribed', 'plan_unavailable', 'plan_not_found'], true)) {
+            return $this->blockedResponse($state, $key, 'add_not_allowed');
+        }
+
+        $this->save($state, 'back', $key);
+        return $this->xml->response([
+            $this->say('add_failed', $lang, ['message' => (string)($res['error']['message'] ?? '')]),
+            $this->gatherDtmf('back', '1', 'back_menu', $lang),
+        ]);
+    }
+
+    /** A fresh idempotency key for one "add a subscription" screen. */
+    private function newAddKey(): string
+    {
+        return $this->newIdempotencyKey(
+            (string)$this->config->get('subscription.idempotency_key_prefix', 'ivr-add')
+        );
+    }
+
     // -- Address change ----------------------------------------------------
 
     /** @param array<string,mixed> $state */
@@ -1606,7 +2179,15 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     {
         $card = is_array($data['card'] ?? null) ? $data['card'] : [];
         $lastFour = (string)($card['last_four'] ?? $data['card_last_four'] ?? '');
+        // The quote's own card block wins over anything cached: it describes
+        // the card this charge would use.
+        $fromData = $lastFour !== '';
         $expired = !empty($card['expired']);
+        if ($lastFour === '') {
+            // Already read once in this call (renewal, then add a subscription):
+            // no need to hit the API again just to say the last four.
+            $lastFour = (string)($state['card_last4'] ?? '');
+        }
         if (!$expired) {
             $quoted = is_array($state['renewal_quote']['card'] ?? null) ? $state['renewal_quote']['card'] : [];
             $expired = !empty($quoted['expired']);
@@ -1655,6 +2236,14 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 }
                 $knownCards = true;
                 $state['card_status_at'] = time();
+                if ($cards === [] && !$fromData) {
+                    // The account has no cards at all: forget anything cached
+                    // from earlier in the call.
+                    $lastFour = '';
+                    unset($state['card_last4']);
+                } elseif ($lastFour !== '') {
+                    $state['card_last4'] = $lastFour;
+                }
             }
         }
 
@@ -1959,7 +2548,17 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
      */
     private function newRenewalKey(): string
     {
-        $prefix = (string)$this->config->get('renewal.idempotency_key_prefix', 'ivr-renew');
+        return $this->newIdempotencyKey(
+            (string)$this->config->get('renewal.idempotency_key_prefix', 'ivr-renew')
+        );
+    }
+
+    /**
+     * One UUID per confirmation screen, with a readable prefix so a charge is
+     * easy to find in Dee Voch's logs.
+     */
+    private function newIdempotencyKey(string $prefix): string
+    {
         $bytes = random_bytes(16);
         $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40); // version 4
         $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80); // RFC 4122 variant

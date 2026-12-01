@@ -6,13 +6,39 @@ online account, via a NetSapiens Web Responder. It talks to the
 NetSapiens XML verbs (`Response` / `Say` / `Play` / `Gather` / `Forward` /
 `Hangup`).
 
-**Scope: existing customers only. No new card entry — but renewals do work.**
-The IVR never asks for a card number; it can only charge the card that is
-already on the account (`features.renewal_charge_enabled = true`). Card entry
-stays off (`features.card_taking_enabled = false`) and the signup /
-add-a-subscription flows are not implemented, so those callers are transferred
-to the office — see **Signup and additional subscriptions** below for what each
-one would need.
+**Scope: existing customers only. No new card entry — but renewals and extra
+subscriptions do work.** The IVR never asks for a card number; it can only
+charge the card that is already on the account (`features.renewal_charge_enabled`
+and `features.add_subscription_enabled`). Card entry stays off
+(`features.card_taking_enabled = false`) and new-customer signup is not
+implemented, so those callers are transferred to the office — see **Signup and
+additional subscriptions** below.
+
+## What changed in 1.6.0 (additional subscriptions)
+
+Main menu **5** now lets a verified caller buy *one more* subscription and
+charge the card already on file — the same care as the renewal charge, and still
+no card data anywhere near this server.
+
+- **Plans are read, not hard-coded.** `GET /plans` (`subscription.plans_path`),
+  up to eight of them (`subscription.max_plans`), each read out with its price.
+  If the API will not list them, the caller is told and transferred — the IVR
+  never invents a plan.
+- **The price is quoted first** (`POST /quote` with the plan and the customer),
+  read back with its dates and warnings, and only then confirmed: *"You are
+  adding Monthly for 45.00 USD… press 1"*. A digit 2 goes back to the list.
+- **The charge is bound to what the caller heard.** `expected_amount`,
+  `currency` and `quote_id` go with the create call; `409 price_changed` speaks
+  the new price and asks again instead of creating anything at a different
+  price.
+- **One-shot UUID idempotency keys**, exactly as in the renewal flow: minted at
+  the confirmation screen, reused only for the retry of that same attempt,
+  cleared on any definite answer.
+- **Every outcome is stated**: added (with the new dates), declined, no card,
+  expired card, still processing, payment taken but not saved (`charged_not_saved`
+  → the office finishes it, never a second charge), busy, or not allowed.
+- `features.add_subscription_enabled` turns the whole option off; the menu then
+  behaves exactly as in 1.5.3.
 
 ## What changed in 1.5.3 (API-doc corrections)
 
@@ -99,11 +125,11 @@ still hold old response bodies), and optionally set `state.encryption_key`.
 | Turn auto-renew on/off | `PATCH .../{sid}` |
 | Hear renewal price/dates for an ended subscription | `GET .../{sid}/renewal` |
 | **Renew now, charging the card on file** (with amount confirmation) | `POST .../{sid}/renew` (configurable, `Idempotency-Key`) |
+| **Buy an additional subscription** (main menu 5), charging the card on file | `GET /plans`, `POST /quote`, `POST /customers/{id}/subscriptions` (configurable, `Idempotency-Key`) |
 | Talk to the office / hang up | `<Forward>` / `<Hangup>` |
 
 Still transfer to office: cancel/refund/pause, plan changes, paying by
-check/cash, entering a new card, new-customer signup, buying an additional
-subscription, missed/damaged issues.
+check/cash, entering a new card, new-customer signup, missed/damaged issues.
 
 Subscription statuses are spoken exactly as the API names them — `active`,
 `upcoming`, `paused`, `inactive`, `canceled` — and what the IVR offers comes from
@@ -169,6 +195,7 @@ before going live:
 Test it safely from the CLI (dry run unless you add `--confirm`):
 
 ```bat
+php tools/test-api.php plans <session_token>                 # plans that can be added
 php tools/test-api.php call POST customers/42/subscriptions '{"plan_id":12}' --session <token>  # probe, dry run
 php tools/test-api.php renewal 42 9001 <session_token>
 php tools/test-api.php renew 42 9001 <session_token>
@@ -196,7 +223,7 @@ flowchart TD
     J -- Yes --> M["Hears: Thank you, you are verified."]
     M --> N{More than one<br/>person on this number?}
     N -- Yes --> O["Hears: This phone number has more than one account.<br/>Press 1 for name 1 · Press 2 for name 2"]
-    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices · 0 Office"]
+    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices<br/>5 Add a subscription · 0 Office"]
     O --> P
 
     P -- "1" --> Q["Hears: You have 2 subscriptions on your account. Here they are.<br/>Subscription 1: 1 Year plan. It is active. It ends on January 1, 2027.<br/>Subscription 2: 6 Month plan. It is expired. It ends on March 3, 2026."]
@@ -222,12 +249,15 @@ flowchart TD
     U --> V["Hears: The new address is ...<br/>Press 1 to confirm · 2 to change again · 3 to cancel"]
     V -- "1" --> W["Hears: Your delivery address has been updated.<br/>+ any warnings"]
     U -. "ZIP not found" .-> U2["City (say it) → State (say it), then confirm as usual"]
+    U -. "we do not deliver there" .-> U3["Hears: ZIP 90210 is outside our delivery area.<br/>→ Office (before any address is spoken)"]
 
     P -- "3" --> X["Hears: Auto renew is currently on.<br/>Press 1 to turn on · 2 to turn off · 3 main menu · 0 Office"]
     S -- "3" --> X
     X -- "1 or 2" --> Y["Hears: Auto renew is now on/off."]
 
     P -- "4" --> Z["Hears: To renew the 1 Year plan, the price is ...<br/>It would run from ... to ...<br/>Then: press 1 to renew now with the card on file, 2 to go back."]
+    Z -. "card expired" .-> Z0["Hears: The card on file has expired ... office can help<br/>→ Office"]
+    Z -. "price changed" .-> Z1["Hears the new price and is asked to confirm again"]
     Z -- "1" --> R4
     S -- "4" --> Z
 
@@ -242,80 +272,26 @@ flowchart TD
     X -- "0" --> AB
     Q2 -- "0" --> AB
     AB --> AC([Call ends<br/>Thank you for calling Dee Voch. Goodbye.])
+
+    P -- "5" --> A1["Hears: You can add another subscription to this account.<br/>Here is what we can add today.<br/>1. Weekly, 12.00 USD. 2. Monthly, 45.00 USD. 3. Yearly, 480.00 USD."]
+    A1 --> A2["Hears: Press the number of the plan you would like.<br/>Press 9 to go back to the main menu, or 0 to speak with our office."]
+    A2 -- "1, 2 or 3" --> A3["Hears: You are adding Monthly for 45.00 USD.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>To add this subscription and charge the card on file ending in 4242, press 1.<br/>To choose a different plan, press 2. For our office, press 0."]
+    A3 -- "1" --> A4["Hears: Your Monthly subscription has been added.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>Press 1 for the main menu, 0 for our office."]
+    A3 -- "2" --> A1
+    A3 -. "price went up since the quote" .-> A5["Hears: The price for this subscription has just changed,<br/>so nothing has been charged. The new total is 49.00 USD.<br/>Then the new price is read and confirmed again."]
+    A5 --> A3
+    A3 -. "card declined" .-> A6["Hears: The card on file could not be charged,<br/>so the subscription was not added. → Office"]
+    A3 -. "no card / expired card" .-> A7["Hears: There is no card on this account ... → Office"]
 ```
 
 Source: `docs/flow.mmd` (renders on GitHub; paste into [mermaid.live](https://mermaid.live) to preview/edit).
 
 ## End-user guide (plain language)
 
-What the caller hears at each step. No technical terms — share this with
-office staff or testers. Source: `docs/flow-enduser.mmd`.
-
-```mermaid
-flowchart TD
-    A([Caller rings]) --> B["Hears: Thank you for calling Dee Voch.<br/>Press 1 for English · 2 for Yiddish · 3 for Hebrew"]
-    B --> C{Do we know<br/>this number?}
-    C -- No --> D["Hears: We do not have an account for this phone number.<br/>I will transfer you to our office."]
-    C -- Yes --> E["Hears: Thank you. I found your account. Let us verify you first."]
-    E --> F{Email on file?}
-    F -- Yes --> G["Hears: To verify you, we will send a 6 digit code.<br/>For a text message, press 1. For email, press 2."]
-    F -- No --> H["Hears: We sent a code by text message. Please read it to me."]
-    G --> H
-    H --> I["Hears: Please enter the 6 digit code now."]
-    I --> J{Code<br/>correct?}
-    J -- Wrong --> K["Hears: That code is not correct. You have tries left.<br/>Please enter the code again."]
-    K --> I
-    J -- Expired --> L["Hears: The code has expired. We will send a new code."]
-    L --> H
-    J -- Yes --> M["Hears: Thank you, you are verified."]
-    M --> N{More than one<br/>person on this number?}
-    N -- Yes --> O["Hears: This phone number has more than one account.<br/>Press 1 for name 1 · Press 2 for name 2"]
-    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices · 0 Office"]
-    O --> P
-
-    P -- "1" --> Q["Hears: You have 2 subscriptions on your account. Here they are.<br/>Subscription 1: 1 Year plan. It is active. It ends on January 1, 2027.<br/>Subscription 2: 6 Month plan. It is expired. It ends on March 3, 2026."]
-    Q --> Q2["Hears: Press the number of the subscription you would like,<br/>or press 0 to speak with our office."]
-    Q2 --> R["Hears: Subscription 1 Year plan. Status active.<br/>From ... to ... Delivery address: ...<br/>Auto renew is on. Card on file ends in 4242."]
-    R --> R2{Ended and<br/>not auto-renewing?}
-    R2 -- Yes --> R3["Hears: This subscription has ended and will not renew by itself.<br/>Would you like to renew it right away?<br/>Press 1 to renew now, or press 2 to hear your other options."]
-    R3 -- "1" --> R4["Hears: The renewal price is $120.00 USD,<br/>covering January 1 to December 31.<br/>To renew now and charge the card on file ending in 4242, press 1.<br/>Press 2 to go back without renewing. Press 0 for our office."]
-    R4 -- "1" --> R5["Hears: Your subscription has been renewed.<br/>1 Year plan is now active from January 1 to December 31."]
-    R4 -- "2" --> S
-    R5 --> AA
-    R4 -- "card declined" --> R6["Hears: The card on file could not be charged,<br/>so the renewal did not go through.<br/>I will transfer you to our office. Please hold."]
-    R6 --> AB
-    R3 -- "2" --> S
-    R2 -- No --> S["Hears: What would you like to do with this subscription?<br/>1 Hear what it includes · 2 Change address<br/>3 Auto renew · 4 Renewal price · 5 Main menu · 0 Office"]
-
-    S -- "1" --> T0["Hears: This subscription is for: 1 Year plan, delivered every 12 months.<br/>(then the same options are repeated)"]
-    T0 --> S
-
-    P -- "2" --> T["Hears: We will change the delivery address.<br/>Please say the new address when asked."]
-    S -- "2" --> T
-    T --> U["ZIP code (keypad) → Street (say it) → Apartment (say it or skip)<br/>→ City (say it) → State (say it)"]
-    U --> V["Hears: The new address is ...<br/>Press 1 to confirm · 2 to change again · 3 to cancel"]
-    V -- "1" --> W["Hears: Your delivery address has been updated.<br/>+ any warnings"]
-
-    P -- "3" --> X["Hears: Auto renew is currently on.<br/>Press 1 to turn on · 2 to turn off · 3 main menu · 0 Office"]
-    S -- "3" --> X
-    X -- "1 or 2" --> Y["Hears: Auto renew is now on/off."]
-
-    P -- "4" --> Z["Hears: To renew the 1 Year plan, the price is ...<br/>It would run from ... to ...<br/>Then: press 1 to renew now with the card on file, 2 to go back."]
-    Z -- "1" --> R4
-    S -- "4" --> Z
-
-    W --> AA["Hears: Press 1 to go back to the main menu.<br/>Press 0 to speak with our office."]
-    Y --> AA
-    Z --> AA
-    S -- "5" --> P
-    AA -- "1" --> P
-    AA -- "0" --> AB["Hears: I will transfer you to our office. Please hold."]
-    P -- "0" --> AB
-    S -- "0" --> AB
-    X -- "0" --> AB
-    Q2 -- "0" --> AB
-    AB --> AC([Call ends<br/>Thank you for calling Dee Voch. Goodbye.])
-```
+The plain-language diagram is the one above (**Call flow diagram**) — what the
+caller hears at each step, with no API names. Share that section with office
+staff and testers. The same file is in `docs/flow-enduser.mmd`, and Admin →
+**Call flow** shows both versions with a download button.
 
 ## Layout (Windows: project at `d:/www/dvapp`)
 
@@ -504,7 +480,8 @@ Everything is configurable — no code edits needed for normal changes:
 - `deevoch_api.*` — base URL, API key, timeout, SSL verify, and
   `retry_readonly` (read-only `GET` calls are retried once on a timeout/5xx;
   charges never are).
-- `features.*` — new-card taking / signup / **renewal charge** / address /
+- `features.*` — new-card taking / signup / **renewal charge** /
+  **add a subscription** / address /
   auto-renew / renewal quote
 - `renewal.*` — renew endpoint (method, path, extra body), idempotency prefix,
   confirmation and quote-only switch, `recheck_quote`, and the field names used
@@ -526,6 +503,10 @@ Everything is configurable — no code edits needed for normal changes:
 - `flow.*` — transfer number, code length, `max_verification_attempts` (counted
   across resends), `max_codes_per_call`, max loops, verification channel, email
   fallback, close session on hangup, subscription cache.
+- `subscription.*` — add-a-subscription: `plans_path`, `max_plans` (≤ 8),
+  `create_path`/`create_method`, `plan_id_field`, `send_expected_amount` +
+  field names, `start` (`''` = API decides, `'quote'` = the date the caller
+  heard), retry timings.
 - `netsapiens.*` — `http_secret` (set it), `allowed_ips` (IPs/CIDR),
   `trust_forwarded_for`, `secret_warning_interval`.
 - `state.*` — folder, `ttl_seconds`, `encryption_key`, `sweep_per_request`.
@@ -596,41 +577,55 @@ Admin → **Scripts** page (login required):
 
 ## Signup and additional subscriptions
 
-Two questions people ask, with different answers:
+Two different questions, two different answers.
 
-1. **Can a brand-new customer sign up without adding a card?** Only if the API
-   will create a customer and a subscription with no payment method on it
-   (billed by the office / by invoice). That has never been tested, and nothing
-   in the read surface promises it: `GET /terms` and `POST /quote` are card-free,
-   but creating the customer and the subscription is exactly the step the docs
-   describe as taking payment.
-2. **Can an existing customer buy an additional subscription?** This is the
-   promising one, because it needs no card data at all — the card on file is
-   already on the account, the same way renewals charge it. In principle the IVR
-   would `POST /quote`, read the price/dates, confirm, then create the
-   subscription against `customers/{id}` with `expected_amount` and a fresh
-   idempotency key — the same shape as the renewal charge in `chargeRenewal()`.
+### An existing customer buying one more subscription — **works (main menu 5)**
 
-Neither is implemented. Both still transfer to the office, and
-`features.new_customer_signup_enabled` stays `false`.
+No new card is involved: the card already on the account is charged, exactly as
+in a renewal. The flow is
 
-To settle (1) without writing a flow on a guess, use the generic probe — it
-prints the resolved URL and refuses to send anything but a `GET` without
-`--confirm`:
+1. `GET /plans` (`subscription.plans_path`) → up to `subscription.max_plans`
+   plans (max 8, because 9 is the main menu), each read out with its price.
+2. The caller presses a number → `POST /quote` with `plan_id` and the customer,
+   so the price is priced against *their* account.
+3. The quote is read back — plan, price, dates, warnings — with the card that
+   will be charged, then confirmed: *press 1 to add it, 2 for another plan*.
+4. `POST /customers/{customer_id}/subscriptions` with the agreed amount
+   (`expected_amount`, `currency`, `quote_id`) and a fresh `Idempotency-Key`.
+5. Every outcome is spoken: added (with the new dates), declined, no card,
+   expired card, price changed (quote again), still processing, payment taken
+   but not saved (the office finishes it), busy, not allowed.
+
+If the caller has no usable card, they hear why and are transferred *before* the
+confirm prompt — the IVR never takes a card number, so there is no point offering
+a charge that cannot work.
+
+Turn it off with `features.add_subscription_enabled = false`.
+
+### A brand-new customer signing up without a card — **not implemented**
+
+That needs the API to create a customer *and* a subscription with no payment
+method on it (billed by the office / by invoice). `GET /terms` and `POST /quote`
+are card-free, but creating the customer is exactly the step the docs describe as
+taking payment, and this code has never called that endpoint, so it is not
+something to guess at in a live IVR.
+
+To settle it on dev, use the generic probe — it prints the resolved URL and
+refuses to send anything but a `GET` without `--confirm`:
 
 ```bash
 php tools/test-api.php call GET  customers/123 --session <token>
-php tools/test-api.php call POST customers/{id}/subscriptions '{"plan_id":12}' --session <token>   # dry run
-php tools/test-api.php call POST customers/{id}/subscriptions '{"plan_id":12}' --session <token> --confirm
+php tools/test-api.php call POST customers '{"..."}' --session <token>                     # dry run
+php tools/test-api.php call POST customers '{"..."}' --session <token> --confirm
 ```
 
 If that answers `card_required` (or the endpoint does not exist), a card-free
 signup is not available to the IVR and the office keeps doing it. If it succeeds
-without a payment method, the flow above is a day's work, mostly prompts.
+without a payment method, the remaining work is a customer-creation step in front
+of the flow above.
 
-What would **not** change either way: no card number, expiry or CVC ever reaches
-this server. A new card is entered by the office or on the web page, never in
-the IVR.
+Either way: no card number, expiry or CVC ever reaches this server. A new card is
+entered by the office or on the web page, never in the IVR.
 
 ## Who may call the responder (abuse protection)
 

@@ -16,7 +16,7 @@ flowchart TD
     J -- Yes --> M["Hears: Thank you, you are verified."]
     M --> N{More than one<br/>person on this number?}
     N -- Yes --> O["Hears: This phone number has more than one account.<br/>Press 1 for name 1 · Press 2 for name 2"]
-    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices · 0 Office"]
+    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices<br/>5 Add a subscription · 0 Office"]
     O --> P
 
     P -- "1" --> Q["Hears: You have 2 subscriptions on your account. Here they are.<br/>Subscription 1: 1 Year plan. It is active. It ends on January 1, 2027.<br/>Subscription 2: 6 Month plan. It is expired. It ends on March 3, 2026."]
@@ -65,3 +65,13 @@ flowchart TD
     X -- "0" --> AB
     Q2 -- "0" --> AB
     AB --> AC([Call ends<br/>Thank you for calling Dee Voch. Goodbye.])
+
+    P -- "5" --> A1["Hears: You can add another subscription to this account.<br/>Here is what we can add today.<br/>1. Weekly, 12.00 USD. 2. Monthly, 45.00 USD. 3. Yearly, 480.00 USD."]
+    A1 --> A2["Hears: Press the number of the plan you would like.<br/>Press 9 to go back to the main menu, or 0 to speak with our office."]
+    A2 -- "1, 2 or 3" --> A3["Hears: You are adding Monthly for 45.00 USD.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>To add this subscription and charge the card on file ending in 4242, press 1.<br/>To choose a different plan, press 2. For our office, press 0."]
+    A3 -- "1" --> A4["Hears: Your Monthly subscription has been added.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>Press 1 for the main menu, 0 for our office."]
+    A3 -- "2" --> A1
+    A3 -. "price went up since the quote" .-> A5["Hears: The price for this subscription has just changed,<br/>so nothing has been charged. The new total is 49.00 USD.<br/>Then the new price is read and confirmed again."]
+    A5 --> A3
+    A3 -. "card declined" .-> A6["Hears: The card on file could not be charged,<br/>so the subscription was not added. → Office"]
+    A3 -. "no card / expired card" .-> A7["Hears: There is no card on this account ... → Office"]

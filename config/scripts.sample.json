@@ -212,15 +212,15 @@
   "main_menu": {
     "en": {
       "type": "tts",
-      "text": "What would you like to do? To hear about your subscriptions, press 1. To change a delivery address, press 2. To change auto renew, press 3. To hear renewal prices, press 4. To speak with our office, press 0."
+      "text": "What would you like to do? To hear about your subscriptions, press 1. To change a delivery address, press 2. To change auto renew, press 3. To hear renewal prices, press 4. To add another subscription, press 5. To speak with our office, press 0."
     },
     "yi": {
       "type": "tts",
-      "text": "וואס ווילט איר טון? צו הערן וועגן אייערע אבאנעמענטן דריקט 1. צו טוישן א דעליווערי אדרעס דריקט 2. צו טוישן אויטא ריניו דריקט 3. צו הערן ריניו פרייזן דריקט 4. צו רעדן מיט אונזער אפיס דריקט 0."
+      "text": "וואס ווילט איר טון? צו הערן וועגן אייערע אבאנעמענטן דריקט 1. צו טוישן א דעליווערי אדרעס דריקט 2. צו טוישן אויטא ריניו דריקט 3. צו הערן ריניו פרייזן דריקט 4. צו צולייגן נאך אן אבאנעמענט דריקט 5. צו רעדן מיט אונזער אפיס דריקט 0."
     },
     "he": {
       "type": "tts",
-      "text": "מה תרצה לעשות? לשמוע על המנויים שלך לחץ 1. לשינוי כתובת משלוח לחץ 2. לשינוי חידוש אוטומטי לחץ 3. לשמוע מחירי חידוש לחץ 4. לדבר עם המשרד שלנו לחץ 0."
+      "text": "מה תרצה לעשות? לשמוע על המנויים שלך לחץ 1. לשינוי כתובת משלוח לחץ 2. לשינוי חידוש אוטומטי לחץ 3. לשמוע מחירי חידוש לחץ 4. להוספת מנוי נוסף לחץ 5. לדבר עם המשרד שלנו לחץ 0."
     }
   },
   "subscriptions_header": {
@@ -935,6 +935,286 @@
     "he": {
       "type": "tts",
       "text": "הוזנו יותר מדי קודים שגויים. מטעמי אבטחה לא ניתן להמשיך בשיחה."
+    }
+  },
+  "add_start": {
+    "en": {
+      "type": "tts",
+      "text": "You can add another subscription to this account. Here is what we can add today."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איר קענט צולייגן נאך אן אבאנעמענט צו דעם חשבון. דאס איז וואס מיר קענען יעצט צולייגן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "אפשר להוסיף מנוי נוסף לחשבון הזה. אלה התוכניות שאפשר להוסיף כעת."
+    }
+  },
+  "add_plan_item": {
+    "en": {
+      "type": "tts",
+      "text": "{number}. {plan}, {price} {currency}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "{number}. {plan}, {price} {currency}."
+    },
+    "he": {
+      "type": "tts",
+      "text": "{number}. {plan}, {price} {currency}."
+    }
+  },
+  "add_plan_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press the number of the plan you would like. Press 9 to go back to the main menu, or 0 to speak with our office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דריקט דעם נומער פון דעם פלאן וואס איר ווילט. דריקט 9 צוריק צום הויפט מעני, אדער 0 צו רעדן מיט אונזער אפיס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לחצו את מספר התוכנית הרצויה. לחצו 9 לחזרה לתפריט הראשי, או 0 לדיבור עם המשרד שלנו."
+    }
+  },
+  "add_quote": {
+    "en": {
+      "type": "tts",
+      "text": "You are adding {plan} for {price} {currency}. It runs from {start} to {end}. {warnings}"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איר לייגט צו {plan} פאר {price} {currency}. עס לויפט פון {start} ביז {end}. {warnings}"
+    },
+    "he": {
+      "type": "tts",
+      "text": "אתם מוסיפים {plan} תמורת {price} {currency}. זה יפעל מתאריך {start} עד {end}. {warnings}"
+    }
+  },
+  "add_quote_start": {
+    "en": {
+      "type": "tts",
+      "text": "You are adding {plan} for {price} {currency}. It starts on {start}. {warnings}"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איר לייגט צו {plan} פאר {price} {currency}. עס הייבט זיך אן {start}. {warnings}"
+    },
+    "he": {
+      "type": "tts",
+      "text": "אתם מוסיפים {plan} תמורת {price} {currency}. זה מתחיל בתאריך {start}. {warnings}"
+    }
+  },
+  "add_quote_simple": {
+    "en": {
+      "type": "tts",
+      "text": "You are adding {plan} for {price} {currency}. {warnings}"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איר לייגט צו {plan} פאר {price} {currency}. {warnings}"
+    },
+    "he": {
+      "type": "tts",
+      "text": "אתם מוסיפים {plan} תמורת {price} {currency}. {warnings}"
+    }
+  },
+  "add_confirm_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "To add this subscription and charge the card on file ending in {card}, press 1. To choose a different plan, press 2. To speak with our office, press 0."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "צו צולייגן דעם אבאנעמענט און באלאסטירן די קארט אויף רעקארד וואס ענדיגט זיך מיט {card}, דריקט 1. צו קלויבן אן אנדער פלאן, דריקט 2. צו רעדן מיט אונזער אפיס, דריקט 0."
+    },
+    "he": {
+      "type": "tts",
+      "text": "כדי להוסיף את המנוי ולחייב את הכרטיס הרשום המסתיים ב-{card}, לחצו 1. לבחירת תוכנית אחרת, לחצו 2. לדיבור עם המשרד שלנו, לחצו 0."
+    }
+  },
+  "add_confirm_prompt_generic": {
+    "en": {
+      "type": "tts",
+      "text": "To add this subscription and charge the card on file, press 1. To choose a different plan, press 2. To speak with our office, press 0."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "צו צולייגן דעם אבאנעמענט און באלאסטירן די קארט אויף רעקארד, דריקט 1. צו קלויבן אן אנדער פלאן, דריקט 2. צו רעדן מיט אונזער אפיס, דריקט 0."
+    },
+    "he": {
+      "type": "tts",
+      "text": "כדי להוסיף את המנוי ולחייב את הכרטיס הרשום, לחצו 1. לבחירת תוכנית אחרת, לחצו 2. לדיבור עם המשרד שלנו, לחצו 0."
+    }
+  },
+  "add_success": {
+    "en": {
+      "type": "tts",
+      "text": "Your {plan} subscription has been added. It runs from {start} to {end}. {warnings}"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אייער {plan} אבאנעמענט איז צוגעלייגט געווארן. עס לויפט פון {start} ביז {end}. {warnings}"
+    },
+    "he": {
+      "type": "tts",
+      "text": "המנוי {plan} נוסף לחשבון. זה יפעל מתאריך {start} עד {end}. {warnings}"
+    }
+  },
+  "add_success_start": {
+    "en": {
+      "type": "tts",
+      "text": "Your {plan} subscription has been added. It starts on {start}. {warnings}"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אייער {plan} אבאנעמענט איז צוגעלייגט געווארן. עס הייבט זיך אן {start}. {warnings}"
+    },
+    "he": {
+      "type": "tts",
+      "text": "המנוי {plan} נוסף לחשבון. זה מתחיל בתאריך {start}. {warnings}"
+    }
+  },
+  "add_success_simple": {
+    "en": {
+      "type": "tts",
+      "text": "Your {plan} subscription has been added. {warnings}"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אייער {plan} אבאנעמענט איז צוגעלייגט געווארן. {warnings}"
+    },
+    "he": {
+      "type": "tts",
+      "text": "המנוי {plan} נוסף לחשבון. {warnings}"
+    }
+  },
+  "add_no_card": {
+    "en": {
+      "type": "tts",
+      "text": "There is no card on this account, so I cannot add a subscription on the phone. Our office can help you."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "עס איז קיין קארט אויף דעם חשבון, דעריבער קען איך נישט צולייגן אן אבאנעמענט אויפן טעלעפאן. אונזער אפיס קען אייך העלפן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "אין כרטיס בחשבון הזה, ולכן איני יכול להוסיף מנוי בטלפון. המשרד שלנו יכול לעזור."
+    }
+  },
+  "add_card_expired": {
+    "en": {
+      "type": "tts",
+      "text": "The card on file has expired, and I cannot take a new card on the phone. Our office can help you add the subscription."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די קארט אויף רעקארד איז אפגעלאפן, און איך קען נישט אויפנעמען א נייע קארט אויפן טעלעפאן. אונזער אפיס קען אייך העלפן צולייגן דעם אבאנעמענט."
+    },
+    "he": {
+      "type": "tts",
+      "text": "הכרטיס הרשום פג תוקף, ואיני יכול לקבל כרטיס חדש בטלפון. המשרד שלנו יכול לעזור להוסיף את המנוי."
+    }
+  },
+  "add_declined": {
+    "en": {
+      "type": "tts",
+      "text": "The card on file could not be charged, so the subscription was not added. {message} Our office can help you finish it."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "מען האט נישט געקענט באלאסטירן די קארט אויף רעקארד, ממילא איז דער אבאנעמענט נישט צוגעלייגט געווארן. {message} אונזער אפיס קען אייך העלפן עס פארענדיקן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא ניתן היה לחייב את הכרטיס הרשום, ולכן המנוי לא נוסף. {message} המשרד שלנו יכול לעזור להשלים את זה."
+    }
+  },
+  "add_pending": {
+    "en": {
+      "type": "tts",
+      "text": "Your request is still being processed. Our office will confirm it with you."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אייער בקשה ווערט נאך פראצעסירט. אונזער אפיס וועט עס באשטעטיקן מיט אייך."
+    },
+    "he": {
+      "type": "tts",
+      "text": "הבקשה שלכם עדיין בעיבוד. המשרד שלנו יאשר אותה איתכם."
+    }
+  },
+  "add_charged_not_saved": {
+    "en": {
+      "type": "tts",
+      "text": "Your payment went through, but the subscription could not be saved on the phone. Our office has been notified and will complete it."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אייער צאלונג איז דורכגעגאנגען, אבער דער אבאנעמענט האט זיך נישט געקענט אפהיטן אויפן טעלעפאן. אונזער אפיס איז געמאלדן געווארן און וועט עס פארענדיקן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "התשלום בוצע, אך המנוי לא נשמר בטלפון. המשרד שלנו עודכן וישלים אותו."
+    }
+  },
+  "add_failed": {
+    "en": {
+      "type": "tts",
+      "text": "I could not add that subscription. {message}"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב נישט געקענט צולייגן דעם אבאנעמענט. {message}"
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא הצלחתי להוסיף את המנוי. {message}"
+    }
+  },
+  "add_not_allowed": {
+    "en": {
+      "type": "tts",
+      "text": "This account cannot add a subscription right now. Our office can help you."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דער חשבון קען יעצט נישט צולייגן אן אבאנעמענט. אונזער אפיס קען אייך העלפן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "החשבון הזה אינו יכול להוסיף מנוי כעת. המשרד שלנו יכול לעזור."
+    }
+  },
+  "add_price_changed": {
+    "en": {
+      "type": "tts",
+      "text": "The price for this subscription has just changed, so nothing has been charged. The new total is {price} {currency}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דער פרייז פון דעם אבאנעמענט האט זיך יעצט געטוישט, און קיין חשבון איז נישט געמאכט געווארן. דער נייער סכום איז {price} {currency}."
+    },
+    "he": {
+      "type": "tts",
+      "text": "המחיר של המנוי הזה השתנה כעת, ולכן לא בוצע חיוב. הסכום החדש הוא {price} {currency}."
+    }
+  },
+  "add_no_plans": {
+    "en": {
+      "type": "tts",
+      "text": "I could not find any plans to add right now. Our office can help you."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב יעצט נישט געפונען קיין פלענער צוצולייגן. אונזער אפיס קען אייך העלפן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא מצאתי תוכניות להוספה כעת. המשרד שלנו יכול לעזור."
     }
   }
 }

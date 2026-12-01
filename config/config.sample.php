@@ -69,13 +69,20 @@ return [
     //                          never ask for a card number on the phone.
     //   renewal_charge_enabled — renew an existing subscription by charging
     //                          the card already on file. No card entry.
-    //   new_customer_signup_enabled — signup / add-a-subscription flows are not
-    //   implemented (see README: Signup and additional subscriptions).
+    //   new_customer_signup_enabled — create a brand-new customer. Not
+    //                          implemented: see the subscription block below
+    //                          for adding a subscription to an EXISTING one.
+    //   add_subscription_enabled — buy one more subscription for an existing
+    //                          customer, charging the card on file.
     // ------------------------------------------------------------------
     'features' => [
         'card_taking_enabled' => false,
         'new_customer_signup_enabled' => false, // not implemented; office handles signup
         'renewal_charge_enabled' => true, // charge the card already on file
+        // Buy an ADDITIONAL subscription (main menu 5) and charge the card on
+        // file. No card data is taken: if there is no usable card, the caller
+        // is transferred to the office.
+        'add_subscription_enabled' => true,
         'address_change_enabled' => true,
         'auto_renew_change_enabled' => true,
         'renewal_quote_enabled' => true,
@@ -200,6 +207,45 @@ return [
         'retry_on_unknown_outcome' => 1,
         'timeout_retry_wait_seconds' => 1,
         // 409 request_in_progress: wait, then retry with the same key.
+        'in_progress_wait_seconds' => 2,
+    ],
+
+    // ------------------------------------------------------------------
+    // Adding a subscription to an existing customer (main menu 5).
+    // Same rule as a renewal: only the card on file is ever charged.
+    // Endpoint and field names are configurable because the exact shape can
+    // differ between API versions — probe them on dev first with
+    //   php tools/test-api.php call GET plans --session <token>
+    //   php tools/test-api.php call POST customers/{id}/subscriptions '{"plan_id":1}' --session <token>
+    // ------------------------------------------------------------------
+    'subscription' => [
+        // GET the plans that can be added (read-only).
+        'plans_path' => 'plans',
+        // At most 8: 9 is the main menu on the plan screen.
+        'max_plans' => 5,
+        // Extra JSON sent to POST /quote (leave empty if none).
+        'quote_body' => [],
+        'plan_id_field' => 'plan_id',
+        'send_customer_id' => true, // quote prices against this account
+        // Create the subscription.
+        'create_method' => 'POST',
+        'create_path' => 'customers/{customer_id}/subscriptions',
+        // Extra JSON sent with the create call (leave empty if none).
+        'body' => [],
+        // Idempotency-Key prefix; a fresh UUID is added per confirmation.
+        'idempotency_key_prefix' => 'ivr-add',
+        // Send the price the caller agreed to, so the API can refuse a silent
+        // price change (409 price_changed) instead of charging it.
+        'send_expected_amount' => true,
+        'amount_field' => 'expected_amount',
+        'currency_field' => 'currency',
+        'quote_id_field' => 'quote_id', // sent only when the quote has an id
+        // '' = let the API choose the start date (next cycle). 'quote' = the
+        // date the caller heard. Anything else is sent literally (YYYY-MM-DD).
+        'start' => '',
+        'start_field' => 'start',
+        'retry_on_unknown_outcome' => 1,
+        'timeout_retry_wait_seconds' => 1,
         'in_progress_wait_seconds' => 2,
     ],
 
