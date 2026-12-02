@@ -100,6 +100,56 @@ $send = (array)($sim->api->lastCall('customers/12345/subscriptions') ?? []);
 check('the total field is configurable', isset($send['body']['expected_amount']) && !isset($send['body']['expected_total']), json_encode($send['body'] ?? []));
 eq('the card field is configurable', 77, (int)($send['body']['payment']['id'] ?? 0));
 
+// The start date: the quote's date wins, the zone's week is the fallback.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+toConfirm($sim);
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(['subscriptions' => [['id' => 1]]]));
+$sim->dtmf('1');
+$send = (array)($sim->api->lastCall('customers/12345/subscriptions') ?? []);
+eq('a quote with no start falls back to the zone week', '2026-12-07', (string)($send['body']['subscriptions'][0]['start'] ?? ''));
+
+$sim = new Sim(['subscription' => ['start' => 'zone']]);
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'start' => '2026-12-14']));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+toConfirm($sim);
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'start' => '2026-12-14']));
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(['subscriptions' => [['id' => 1]]]));
+$sim->dtmf('1');
+$send = (array)($sim->api->lastCall('customers/12345/subscriptions') ?? []);
+eq('start = zone ignores the quoted date', '2026-12-07', (string)($send['body']['subscriptions'][0]['start'] ?? ''));
+
+// A per-line promo note is spoken before the caller confirms.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'subscriptions' => [[
+    'price' => 399, 'start' => '2026-12-07', 'promo_note' => 'The first two weeks are free.',
+]]]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+$sim->dtmf('5');
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('1312 50th street');
+$xml = $sim->speech('skip');
+check('a promo note is read on the confirm screen', str_contains(said($xml), 'first two weeks are free'), said($xml));
+
+// A cycle the API would sell without a card still goes to the office.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'card_required' => false]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => []]));
+$sim->dtmf('5');
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('1312 50th street');
+$xml = $sim->speech('skip');
+check('a card-free quote still hands over without a card', hasForward($xml), $xml);
+check('a card-free quote makes no create call', $sim->api->callsTo('customers/12345/subscriptions') === []);
+
 // A pinned card wins over the default card.
 $sim = new Sim(['subscription' => ['card_id' => 88]]);
 $sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
@@ -132,8 +182,6 @@ $sim->speech('1312 50th street');
 $xml = $sim->speech('skip');
 check('no session token transfers at the quote', hasForward($xml), $xml);
 check('no session token makes no API call', $sim->api->callsTo('quote') === []);
-
-done();
 
 // ===========================================================================
 // Other menu entries still behave (guard + api changes are shared)

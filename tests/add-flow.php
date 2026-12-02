@@ -136,7 +136,7 @@ eq('the create subscription has the ZIP', '11219', (string)($sub['zip'] ?? ''));
 eq('the create subscription has the cycle id', 2, (int)($sub['cycle_id'] ?? 0));
 eq('the create delivery line 1', '1312 50th street', (string)($sub['delivery']['address_line_1'] ?? ''));
 eq('the create delivery city', 'Brooklyn', (string)($sub['delivery']['city'] ?? ''));
-eq('the create start is the zone start week', '2026-12-07', (string)($sub['start'] ?? ''));
+eq('the create start is the date the caller heard', '2026-12-07', (string)($sub['start'] ?? ''));
 eq('auto_renew follows the cycle', false, (bool)($sub['auto_renew'] ?? null));
 eq('the card is a saved card id', 77, (int)($body['card']['card_id'] ?? 0));
 check('no card number is ever sent', !isset($body['card']['number']) && !isset($body['card_number']), json_encode($body['card'] ?? []));

@@ -17,6 +17,36 @@ the quote/create response fields are confirmed on dev
 implemented, so those callers are transferred to the office — see **Signup and
 additional subscriptions** below.
 
+## What changed in 1.8.2 (the create probe: card id, quoted start, promo notes)
+
+The dev create probe came back `422 card_invalid — "That card does not belong to
+this customer."` — which is the best possible answer short of a charge: the API
+validated `customer_id`, `subscriptions[]`, `delivery`, `start`, `auto_renew`
+and `expected_total` without complaint and only refused the card, because the
+id sent was the card's **last four** (`2224`) instead of its id (`9715`). The
+flow itself always used the id (`GET customers/{id}` → `cards[].id`); the probe
+tool is what needed the guard.
+
+- **The probe now shows the cards and refuses a wrong id.** `add` lists
+  `id 9715  visa ...2224  expires 12 / 29` for the customer before it builds the
+  body, and stops with *"That is the last four of a card, not its id: use
+  --card-id 9715"* instead of letting the API answer 422. The dry-run hint names
+  the real id too.
+- **The start date sent is the date the caller heard.** The quote returns a
+  `start` per line, so `subscription.start` now defaults to `'quote'` and falls
+  back to the zone's next start week only when the quote has none. Before, a
+  cutoff that moved the start between the quote and the create could deliver a
+  date the caller was never read.
+- **Promo notes are spoken.** `promo_note` (and `discount`) ride in the existing
+  `{warnings}` slot of the confirm and success prompts, so a promo is never
+  silent. No new prompt keys.
+- **`card_required` is remembered.** The quote says whether it wants a card
+  (`card_required: true` on dev). If it ever says `false` and the account has no
+  card, there is no tested body for a card-free create, so the call still goes
+  to the office — but `ivr.log` now records *"Quote needs no card but the
+  account has none: handing over"* so the case is visible rather than looking
+  like a plain "no card".
+
 ## What changed in 1.8.1 (probe tooling: a session token without leaving the CLI)
 
 Groundwork for confirming the add-subscription quote on dev. The quote refuses
@@ -64,7 +94,8 @@ and keeps the same guarantees around the charge.
   address_line_2?, city, state, zip}`. The confirm screen reads the total, the
   dates, the address and the card, then takes one key.
 - **`POST /customers/{id}/subscriptions` sends the documented body**: the same
-  `subscriptions[]` with `start` (the zone's next start week by default) and
+  `subscriptions[]` with `start` (the date the quote gave, i.e. the one the
+  caller heard; the zone's next start week when the quote has none) and
   `auto_renew` (on when the cycle requires it), `card: {card_id}` — a saved card
   id from the customer record, never a number — and `expected_total` as a JSON
   number. `Idempotency-Key` is minted at the confirmation screen and reused only
@@ -638,8 +669,8 @@ php tests/regression.php
   guard, declines, unknown outcomes, missing/expired cards and the feature
   switch. 104 checks.
 - `tests/regression.php` — address change, renewal, cancel handoff, the
-  `subscription.*` config switches, and that a call keeps its state across
-  screens. 38 checks.
+  `subscription.*` config switches (including `start`), promo notes, a card-free
+  quote, and that a call keeps its state across screens. 43 checks.
 
 Both print `PASSED — n checks, 0 failed` and exit non-zero otherwise.
 
@@ -753,8 +784,9 @@ Everything is configurable — no code edits needed for normal changes:
   `create_path`/`create_method` + `body`, `card_field`/`card_id_field` (where a
   saved card id goes), `card_id` (pin one card; 0 = default, else first
   unexpired), `expected_total_field`, `recheck_quote` (re-quote and compare right
-  before charging), `start` (`'zone'` = the zone's next start week, `'quote'` =
-  the date the caller heard, `''` = API decides, or a literal date),
+  before charging), `start` (`'quote'` (default) = the date the caller heard,
+  falling back to the zone's next start week; `'zone'` = always the zone's next
+  start week; `''` = API decides; or a literal date),
   `auto_renew` (`true`/`false` forces it, `null` = on when the cycle requires
   it), retry timings.
 - `netsapiens.*` — `http_secret` (set it), `allowed_ips` (IPs/CIDR),
@@ -876,16 +908,17 @@ screen names its last four, so the caller hears what will be charged.
 
 Turn it off with `features.add_subscription_enabled = false`.
 
-**Status.** The documented shape has one half confirmed on dev (the zone
-payload: `plans[]`, `cycle_id`, integer prices, `start_weeks`, currency). The
-quote and create bodies above follow the documentation but their exact **response**
-fields are not yet confirmed: the total is read from `total`/`expected_total`/
-`grand_total`/`amount`/`price`, or summed from `subscriptions[]`; the start comes
-from the zone (or the quote, per `subscription.start`); the new dates are read
-from `subscriptions[]` when present. Because dev always answers
-`card_declined`, a successful create cannot be observed there — confirm the
-*request* shape with `php tools/test-api.php add …`, and keep the feature off
-until that has been done on a real account.
+**Status.** Confirmed on dev: the zone payload (`plans[]`, `cycle_id`, integer
+prices, `start_weeks`, currency) and the quote response — `total` (the number the
+caller hears), `currency`, `card_required`, and per line `start`, `end`, `price`,
+`price_before_discount`, `discount`, `promo_note`. The create body was accepted
+through validation and refused only on the card id (the probe sent the last four
+instead of the id; `cards[].id` is what the flow sends). Still unconfirmed: the
+create's **success** response — the flow reads the new dates from
+`subscriptions[].start`/`end` and falls back to the quoted dates — and whether
+the API enforces `expected_total` (the flow does not rely on it: it re-quotes and
+compares right before charging). Keep `features.add_subscription_enabled` off
+until one create has been observed on a real account.
 
 ### A brand-new customer signing up without a card — **not implemented**
 

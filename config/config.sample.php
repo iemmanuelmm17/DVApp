@@ -273,10 +273,11 @@ return [
         // Re-quote immediately before the charge and compare totals. The API may
         // ignore expected_total, so this comparison is what protects the caller.
         'recheck_quote' => true,
-        // 'zone' = the zone's next start week (plans publish them), 'quote' = the
-        // date the caller heard, '' = let the API choose. Anything else is sent
-        // literally (YYYY-MM-DD).
-        'start' => 'zone',
+        // Which start date to send. 'quote' (default) = the date the caller
+        // actually heard, falling back to the zone's next start week; 'zone' =
+        // always the zone's next start week; '' = let the API choose. Anything
+        // else is sent literally (YYYY-MM-DD).
+        'start' => 'quote',
         // true/false forces auto renew; null = on when the cycle requires it
         // (plans[].auto_renew_required), off otherwise.
         'auto_renew' => null,

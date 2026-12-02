@@ -247,6 +247,52 @@ switch ($cmd) {
                 . '  issues ' . (string)($plan['publications'] ?? '?')
                 . '  auto_renew_required ' . (!empty($plan['auto_renew_required']) ? 'yes' : 'no') . "\n";
         }
+        // The card to charge is the customer's card *id*, never the last four
+        // on the card. Show what the account has, and refuse an id it does not
+        // own before anything is sent.
+        $cards = [];
+        if ((int)$opts['customer'] > 0 && $opts['session'] !== '') {
+            $customerRes = $api->getCustomer((int)$opts['customer'], (string)$opts['session']);
+            if ($customerRes['ok'] && is_array($customerRes['data'])) {
+                $cards = is_array($customerRes['data']['cards'] ?? null) ? $customerRes['data']['cards'] : [];
+            }
+            if (!$customerRes['ok']) {
+                echo "Cards: could not read customers/" . (int)$opts['customer'] . ' ('
+                    . (string)($customerRes['error']['code'] ?? 'error') . ")\n";
+            } elseif ($cards === []) {
+                echo "Cards on file: none (the IVR would hand this caller to the office)\n";
+            } else {
+                echo "Cards on file (use the id, not the last four):\n";
+                foreach ($cards as $card) {
+                    if (!is_array($card)) {
+                        continue;
+                    }
+                    echo '  id ' . (int)($card['id'] ?? 0)
+                        . '  ' . (string)($card['type'] ?? 'card')
+                        . ' ...' . (string)($card['last_four'] ?? '')
+                        . '  expires ' . (string)($card['expires'] ?? '?')
+                        . (!empty($card['expired']) ? '  EXPIRED' : '') . "\n";
+                }
+            }
+        }
+        if ((int)$opts['card-id'] > 0 && $cards !== []) {
+            $known = [];
+            foreach ($cards as $card) {
+                if (is_array($card)) {
+                    $known[(int)($card['id'] ?? 0)] = (string)($card['last_four'] ?? '');
+                }
+            }
+            if (!array_key_exists((int)$opts['card-id'], $known)) {
+                echo "\nNo card with id " . (int)$opts['card-id'] . ' on customer ' . (int)$opts['customer'] . ".\n";
+                foreach ($known as $id => $lastFour) {
+                    if ($lastFour !== '' && $lastFour === (string)$opts['card-id']) {
+                        echo 'That is the last four of a card, not its id: use --card-id ' . $id . ".\n";
+                    }
+                }
+                echo 'Card ids here: ' . implode(', ', array_keys($known)) . "\n";
+                exit(1);
+            }
+        }
         if (!preg_match('/^\d{5}$/', $zip) || $cycleId <= 0) {
             echo "\nNext: php tools/test-api.php add " . ($zip === '' ? '<zip>' : $zip)
                 . " <cycle_id> --customer <id> --session <token> --line1 \"1312 50th St\"\n";
@@ -333,7 +379,15 @@ switch ($cmd) {
         echo "\nCreate request body (expected_total from the quote):\n"
             . json_encode($app['logger']->redact($createBody), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
         if (!$confirm) {
-            echo "DRY RUN - the quote was sent, the create was not. Add --card-id <id> --confirm to create.\n";
+            $hint = '';
+            foreach ($cards as $card) {
+                if (is_array($card) && empty($card['expired'])) {
+                    $hint = ' --card-id ' . (int)($card['id'] ?? 0);
+                    break;
+                }
+            }
+            echo "DRY RUN - the quote was sent, the create was not. Add"
+                . ($hint !== '' ? $hint : ' --card-id <id>') . " --confirm to create.\n";
             break;
         }
         if ((int)$opts['card-id'] <= 0 || (int)$opts['customer'] <= 0) {

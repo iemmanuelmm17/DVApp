@@ -1791,17 +1791,21 @@ private function stepSubAction(array $state, string $digits, string $key): strin
      */
     private function addStartDate(array $state): string
     {
-        $mode = (string)$this->config->get('subscription.start', 'zone');
+        $mode = (string)$this->config->get('subscription.start', 'quote');
         if ($mode === '') {
             return '';
         }
-        if ($mode === 'zone') {
-            $zone = is_array($state['add_zone'] ?? null) ? $state['add_zone'] : [];
-            return (string)($zone['start'] ?? '');
-        }
+        $zone = is_array($state['add_zone'] ?? null) ? $state['add_zone'] : [];
+        $quote = is_array($state['add_quote'] ?? null) ? $state['add_quote'] : [];
         if ($mode === 'quote') {
-            $quote = is_array($state['add_quote'] ?? null) ? $state['add_quote'] : [];
-            return (string)($quote['start'] ?? '');
+            // The date the caller actually heard. A quote that carries no start
+            // falls back to the zone's next start week rather than sending
+            // nothing.
+            $start = (string)($quote['start'] ?? '');
+            return $start !== '' ? $start : (string)($zone['start'] ?? '');
+        }
+        if ($mode === 'zone') {
+            return (string)($zone['start'] ?? '');
         }
         return $mode; // literal YYYY-MM-DD
     }
@@ -1837,6 +1841,15 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $first = $subs[0] ?? [];
         $zone = is_array($state['add_zone'] ?? null) ? $state['add_zone'] : [];
         $total = $this->quoteTotal($data, $subs, (string)($cycle['price'] ?? ''));
+        // A per-line promo note is spoken in the existing {warnings} slot, so a
+        // discount or a "first delivery on us" is never silent.
+        $notes = $warnings;
+        foreach ($subs as $line) {
+            $promo = trim((string)($line['promo_note'] ?? ''));
+            if ($promo !== '' && !in_array($promo, $notes, true)) {
+                $notes[] = $promo;
+            }
+        }
         return [
             'plan' => (string)($cycle['name'] ?? ''),
             'cycle_id' => (int)($cycle['cycle_id'] ?? 0),
@@ -1845,7 +1858,9 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             'currency' => strtoupper((string)($data['currency'] ?? ($first['currency'] ?? ($zone['currency'] ?? '')))),
             'start' => (string)($data['start'] ?? ($first['start'] ?? ($zone['start'] ?? ''))),
             'end' => (string)($data['end'] ?? ($first['end'] ?? '')),
-            'warnings' => $warnings,
+            // Does the API want a card for this subscription? Absent = yes.
+            'card_required' => !array_key_exists('card_required', $data) || (bool)$data['card_required'],
+            'warnings' => $notes,
             'address' => '',
             'card' => '',
         ];
@@ -1895,6 +1910,16 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             return $this->sessionExpired($state, $key);
         }
         if ($cardInfo['card'] === null) {
+            if (($quote['card_required'] ?? true) === false) {
+                // The API would sell this cycle without a card, but there is no
+                // prompt (and no tested body) for a card-free create, so the
+                // office takes it rather than the IVR guessing.
+                $this->logger->warning(
+                    (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                    'Quote needs no card but the account has none: handing over',
+                    ['cycle_id' => (int)($quote['cycle_id'] ?? 0)]
+                );
+            }
             return $this->blockedResponse(
                 $state,
                 $key,
