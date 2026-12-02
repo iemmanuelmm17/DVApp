@@ -17,6 +17,29 @@ the quote/create response fields are confirmed on dev
 implemented, so those callers are transferred to the office — see **Signup and
 additional subscriptions** below.
 
+## What changed in 1.8.1 (probe tooling: a session token without leaving the CLI)
+
+Groundwork for confirming the add-subscription quote on dev. The quote refuses
+an unverified caller (`403 not_your_account`), and the session token that fixes
+that was redacted out of every CLI answer — with no way to get one, the probe
+could not run.
+
+- **`php tools/test-api.php session <phone>`** sends a verification code and
+  prints the verification id; then
+  **`session <phone> --verification <id> --code 123456 --save-session storage/session-token`**
+  trades it for a session token and the customer ids the session covers. The
+  token is printed on purpose (a probe needs it) — it is a secret, so keep it
+  out of tickets, and `storage/session-token` is git-ignored.
+- **`--session-file <file>`** on `add` and `call` reads the token from that
+  file, so it never lands in the shell history. In Windows PowerShell, `php -r`
+  with inner double quotes is mangled by the CRT (`require src/bootstrap.php`),
+  which is exactly what this replaces.
+- **`add` no longer invents `expected_total`.** It takes the total from the
+  quote it just received (top-level `total`/`expected_total`/`grand_total`/
+  `amount`/`price`, else the sum of `subscriptions[]`, else the cycle price),
+  prints the quote's top-level field names, and explains a `not_your_account`
+  answer instead of just showing it.
+
 ## What changed in 1.8.0 (adding a subscription on the documented shape)
 
 The 1.6.0 add-a-subscription flow was built on a shape the API does not use
@@ -67,7 +90,9 @@ unless you add `--confirm`):
 
 ```bat
 php tools/test-api.php add 11219
-php tools/test-api.php add 11219 2 --customer 12345 --session <token> --line1 "1312 50th St"
+php tools/test-api.php session 7185550199 --save-session storage/session-token
+php tools/test-api.php session 7185550199 --verification <id> --code 123456 --save-session storage/session-token
+php tools/test-api.php add 11219 2 --customer 42 --session-file storage/session-token --line1 "1312 50th St"
 ```
 
 ## What changed in 1.7.0 (safe charge outcomes, cancel option, request hardening)
@@ -377,7 +402,9 @@ Test it safely from the CLI (dry run unless you add `--confirm`):
 
 ```bat
 php tools/test-api.php plans 11219                           # plans that can be added (from the zone)
-php tools/test-api.php add 11219 2 --customer 42 --session <token> --line1 "1312 50th St"  # zone + quote, create is a dry run
+php tools/test-api.php session 7185550199 --save-session storage/session-token            # send a code
+php tools/test-api.php session 7185550199 --verification <id> --code 123456 --save-session storage/session-token
+php tools/test-api.php add 11219 2 --customer 42 --session-file storage/session-token --line1 "1312 50th St"  # zone + quote, create is a dry run
 php tools/test-api.php renewal 42 9001 <session_token>
 php tools/test-api.php renew 42 9001 <session_token>
 php tools/test-api.php renew 42 9001 <session_token> --confirm
@@ -591,7 +618,8 @@ runs. Use **Logs** to read `storage/logs/*.log`. CLI tester:
 php tools/test-api.php lookup 7185550199
 php tools/test-api.php zone 11219
 php tools/test-api.php plans 11219
-php tools/test-api.php add 11219 2 --customer 42 --session <token> --line1 "1312 50th St"
+php tools/test-api.php session 7185550199 --save-session storage/session-token
+php tools/test-api.php add 11219 2 --customer 42 --session-file storage/session-token --line1 "1312 50th St"
 ```
 
 ## Tests
@@ -871,9 +899,10 @@ To settle it on dev, use the generic probe — it prints the resolved URL and
 refuses to send anything but a `GET` without `--confirm`:
 
 ```bash
-php tools/test-api.php call GET  customers/123 --session <token>
-php tools/test-api.php call POST customers '{"..."}' --session <token>                     # dry run
-php tools/test-api.php call POST customers '{"..."}' --session <token> --confirm
+php tools/test-api.php session 7185550199 --save-session storage/session-token
+php tools/test-api.php call GET  customers/123 --session-file storage/session-token
+php tools/test-api.php call POST customers '{"..."}' --session-file storage/session-token   # dry run
+php tools/test-api.php call POST customers '{"..."}' --session-file storage/session-token --confirm
 ```
 
 If that answers `card_required` (or the endpoint does not exist), a card-free

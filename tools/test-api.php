@@ -16,10 +16,17 @@
  *   php tools/test-api.php add 11219 [cycle_id] --customer 123 --session TOKEN \
  *        --line1 "1312 50th St" [--card-id 45] [--confirm]
  *       Guided probe of the add-a-subscription shape: zone, quote, create.
+ *       --session-file <file> reads the token written by `session`.
+ *   php tools/test-api.php session 7185550199
+ *   php tools/test-api.php session 7185550199 --verification <id> --code 123456 \
+ *        --save-session storage/session-token
+ *       Dev-only: send a code, then trade it for a customer session token
+ *       (printing it) and the customer ids it covers. Nothing is charged.
  *   php tools/test-api.php terms
  *   php tools/test-api.php call GET  customers/123/subscriptions --session <token>
- *   php tools/test-api.php call POST customers/123/subscriptions '{"plan_id":12}' \
+ *   php tools/test-api.php call POST customers/123/subscriptions '{"cycle_id":2}' \
  *        --session <token> [--confirm]
+ *       --session-file <file> reads a token written by `session --save-session`.
  *       Generic probe: asks the API what an endpoint does without any flow code
  *       depending on the answer. Any method other than GET is a dry run unless
  *       --confirm is given. Use it to settle open questions (does a new
@@ -87,6 +94,102 @@ switch ($cmd) {
         // The plans that can be added come from the zone, not a plan list.
         out($api->getZone((string)($argv[2] ?? '')), $app['logger']);
         break;
+    case 'session':
+        // Dev-only: get a customer session token, so the quote/create probes
+        // can run as a verified caller (the API answers 403 not_your_account
+        // without one). Two steps, exactly like a phone call:
+        //   php tools/test-api.php session 7185550199
+        //       -> sends a code and prints the verification id
+        //   php tools/test-api.php session 7185550199 \
+        //        --verification <id> --code 123456 [--save-session storage/session-token]
+        //       -> prints the session token and the customer ids it covers
+        // The token is printed on purpose: a probe needs it. It is a secret —
+        // keep it out of tickets and chat, and let it expire.
+        $phone = (string)($argv[2] ?? '');
+        $digits = preg_replace('/[^0-9]/', '', $phone) ?? '';
+        if (strlen($digits) < 7 || strlen($digits) > 15) {
+            echo "Usage: php tools/test-api.php session <phone>\n";
+            echo "       php tools/test-api.php session <phone> --verification <id> --code <code> [--save-session <file>]\n";
+            exit(1);
+        }
+        $opts = ['verification' => '', 'code' => '', 'save-session' => ''];
+        $args = array_slice($argv, 3);
+        $count = count($args);
+        for ($i = 0; $i < $count; $i++) {
+            $a = (string)$args[$i];
+            if (str_starts_with($a, '--')) {
+                $name = substr($a, 2);
+                if (array_key_exists($name, $opts)) {
+                    $opts[$name] = (string)($args[$i + 1] ?? '');
+                    $i++;
+                }
+            }
+        }
+        if ($opts['verification'] === '') {
+            $res = $api->sendVerification('phone', $phone);
+            out($res, $app['logger']);
+            $data = is_array($res['data']) ? $res['data'] : [];
+            $id = (string)($data['verification_id'] ?? '');
+            if ($res['ok'] && $id !== '') {
+                echo "\nVerification id: " . $id . "\n";
+                if (isset($data['channel'])) {
+                    echo 'Sent by: ' . (string)$data['channel'] . "\n";
+                }
+                // Dev only: some builds return the code so no SMS is needed.
+                foreach (['code', 'debug_code', 'test_code', 'dev_code'] as $field) {
+                    if (!empty($data[$field]) && is_scalar($data[$field])) {
+                        echo 'Code (dev): ' . (string)$data[$field] . "\n";
+                    }
+                }
+                echo "Next: php tools/test-api.php session " . $phone
+                    . " --verification " . $id . " --code <the code you received>\n";
+            }
+            break;
+        }
+        if (trim($opts['code']) === '') {
+            echo "Need --code with --verification.\n";
+            exit(1);
+        }
+        $res = $api->checkVerification($opts['verification'], $opts['code']);
+        out($res, $app['logger']);
+        $data = is_array($res['data']) ? $res['data'] : [];
+        $token = (string)($data['session_token'] ?? '');
+        if (!$res['ok'] || $token === '') {
+            echo "\nNo session token in the answer. Wrong or expired code?\n";
+            exit(1);
+        }
+        echo "\nSession token (secret, keep it out of tickets): " . $token . "\n";
+        $customers = is_array($data['customers'] ?? null) ? $data['customers'] : [];
+        if ($customers !== []) {
+            echo "Customer ids on this session:\n";
+            foreach ($customers as $customer) {
+                if (!is_array($customer)) {
+                    continue;
+                }
+                $name = trim((string)($customer['name'] ?? ''));
+                $masked = $name === '' ? '' : '  ' . mb_substr($name, 0, 1) . '***';
+                echo '  ' . (int)($customer['id'] ?? 0) . $masked . "\n";
+            }
+        } else {
+            echo "(no customers in the answer: is this number on an account?)\n";
+        }
+        if ($opts['save-session'] !== '') {
+            $file = $opts['save-session'];
+            $dir = dirname($file);
+            if ($dir !== '' && $dir !== '.' && !is_dir($dir)) {
+                @mkdir($dir, 0770, true);
+            }
+            if (@file_put_contents($file, $token) === false) {
+                echo "Could not write " . $file . "\n";
+            } else {
+                @chmod($file, 0600);
+                echo "Token saved to " . $file . " (used by --session-file)\n";
+            }
+        }
+        echo "\nNext: php tools/test-api.php add <zip> <cycle_id> --customer <id>"
+            . ($opts['save-session'] !== '' ? " --session-file " . $opts['save-session'] : " --session <token>")
+            . " --line1 \"1312 50th St\"\n";
+        break;
     case 'add':
         // Guided probe of the add-a-subscription shape (dev):
         //   php tools/test-api.php add 11219
@@ -98,7 +201,10 @@ switch ($cmd) {
         //       charges nothing); the create needs --confirm and a card id.
         $zip = (string)($argv[2] ?? '');
         $cycleId = (int)($argv[3] ?? 0);
-        $opts = ['customer' => 0, 'session' => '', 'line1' => '', 'line2' => '', 'city' => '', 'state' => '', 'card-id' => 0];
+        $opts = [
+            'customer' => 0, 'session' => '', 'session-file' => '', 'line1' => '', 'line2' => '',
+            'city' => '', 'state' => '', 'card-id' => 0,
+        ];
         $confirm = in_array('--confirm', $argv, true);
         $args = array_slice($argv, 3);
         $count = count($args);
@@ -113,6 +219,17 @@ switch ($cmd) {
                     $i++;
                 }
             }
+        }
+        // A token from `session ... --save-session` keeps it out of the shell
+        // history and out of the command line.
+        if ($opts['session-file'] !== '') {
+            $fromFile = trim((string)@file_get_contents($opts['session-file']));
+            if ($fromFile === '') {
+                echo 'Could not read a session token from ' . $opts['session-file'] . "\n";
+                echo "Create one with: php tools/test-api.php session <phone> --verification <id> --code <code> --save-session " . $opts['session-file'] . "\n";
+                exit(1);
+            }
+            $opts['session'] = $fromFile;
         }
         $zoneRes = $api->getZone($zip);
         if (!$zoneRes['ok']) {
@@ -169,7 +286,41 @@ switch ($cmd) {
         $sub = ['zip' => $zip, 'cycle_id' => $cycleId, 'delivery' => $delivery];
         $quoteBody = ['customer_id' => $opts['customer'], 'subscriptions' => [$sub]];
         echo "\nQuote request body:\n" . json_encode($app['logger']->redact($quoteBody), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
-        out($api->quote($quoteBody, $opts['session'] === '' ? null : $opts['session']), $app['logger']);
+        $quoteRes = $api->quote($quoteBody, $opts['session'] === '' ? null : $opts['session']);
+        out($quoteRes, $app['logger']);
+        $quoteData = is_array($quoteRes['data']) ? $quoteRes['data'] : [];
+        if ($quoteData !== []) {
+            echo 'Quote top-level fields: '
+                . implode(', ', array_slice(array_map('strval', array_keys($quoteData)), 0, 20)) . "\n";
+        }
+        if (!$quoteRes['ok'] && (string)($quoteRes['error']['code'] ?? '') === 'not_your_account') {
+            echo "The quote needs a verified caller: get a session token with\n"
+                . "  php tools/test-api.php session <phone>\n";
+        }
+        $quoteTotal = 0.0;
+        foreach (['expected_total', 'total', 'grand_total', 'amount', 'price'] as $field) {
+            if (isset($quoteData[$field]) && is_numeric($quoteData[$field])) {
+                $quoteTotal = (float)$quoteData[$field];
+                break;
+            }
+        }
+        if ($quoteTotal <= 0) {
+            // No top-level total: add the lines up, like the flow does.
+            foreach (is_array($quoteData['subscriptions'] ?? null) ? $quoteData['subscriptions'] : [] as $line) {
+                if (!is_array($line)) {
+                    continue;
+                }
+                foreach (['expected_total', 'total', 'price', 'amount'] as $field) {
+                    if (isset($line[$field]) && is_numeric($line[$field])) {
+                        $quoteTotal += (float)$line[$field];
+                        break;
+                    }
+                }
+            }
+        }
+        if ($quoteTotal <= 0) {
+            $quoteTotal = (float)($plans[0]['price'] ?? 0);
+        }
         $createBody = [
             'customer_id' => $opts['customer'],
             'subscriptions' => [array_merge($sub, [
@@ -177,9 +328,9 @@ switch ($cmd) {
                 'auto_renew' => $autoRenew,
             ])],
             'card' => ['card_id' => $opts['card-id']],
-            'expected_total' => (int)($plans[0]['price'] ?? 0),
+            'expected_total' => $quoteTotal == (int)$quoteTotal ? (int)$quoteTotal : round($quoteTotal, 2),
         ];
-        echo "\nCreate request body (expected_total is a placeholder: paste the quote total):\n"
+        echo "\nCreate request body (expected_total from the quote):\n"
             . json_encode($app['logger']->redact($createBody), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
         if (!$confirm) {
             echo "DRY RUN - the quote was sent, the create was not. Add --card-id <id> --confirm to create.\n";
@@ -226,6 +377,9 @@ switch ($cmd) {
             } elseif ($a === '--session') {
                 $token = (string)($args[$i + 1] ?? '');
                 $i++;
+            } elseif ($a === '--session-file') {
+                $token = trim((string)@file_get_contents((string)($args[$i + 1] ?? '')));
+                $i++;
             } elseif ($a !== '') {
                 $bodyRaw = $a;
             }
@@ -261,7 +415,7 @@ switch ($cmd) {
         out($api->request($method, $path, $body, $token === '' ? null : $token), $app['logger']);
         break;
     default:
-        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|customer|subscriptions|renewal|renew|plans|zone|add|terms|call> ...\n";
+        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|session|customer|subscriptions|renewal|renew|plans|zone|add|terms|call> ...\n";
         echo "  call <METHOD> <path> [json] [--session TOKEN] [--confirm]  probe any endpoint\n";
         exit(1);
 }

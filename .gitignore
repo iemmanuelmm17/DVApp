@@ -5,6 +5,7 @@ storage/state/*.json
 storage/state/*.lock
 storage/state/.last-cleanup
 storage/state/*.tmp
+storage/session-token
 *.log
 
 # Local config — copied from config/*.sample.php, edited on the server,
