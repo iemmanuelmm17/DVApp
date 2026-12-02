@@ -14,6 +14,51 @@ and `features.add_subscription_enabled`). Card entry stays off
 implemented, so those callers are transferred to the office — see **Signup and
 additional subscriptions** below.
 
+## What changed in 1.7.0 (safe charge outcomes, cancel option, request hardening)
+
+Five ways a call could go wrong, plus the cancellation option.
+
+- **An unknown charge is no longer reported as a failure.** When `POST .../renew`
+  (or the add-subscription call) timed out again on the retry, or answered `5xx`,
+  the caller heard "the renewal failed" and was put back on a screen where
+  pressing 1 charged again — with a new idempotency key. Both flows now treat a
+  timeout after the retry, and any `5xx` other than the ones they already
+  understand (`charged_not_saved`, `price_changed`, `request_in_progress`), as
+  *unknown*: the caller is told the charge could not be confirmed, told not to
+  try again, and transferred, and `ivr.log` records a `Renewal outcome unknown` /
+  `Add subscription outcome unknown` error with the `idempotency` value and the
+  subscription/plan id so the office can find the order.
+- **The `step` parameter is no longer trusted.** The saved call state alone
+  decides which step runs; a `step` in the URL that disagrees is logged and
+  ignored (`step parameter ignored`), and a request with no state starts at the
+  language menu. Before, anyone who could reach the responder could jump
+  straight to a step such as `renew_confirm`, and a replayed URL re-ran an old
+  screen. The call simulator seeds the state instead of posting a step.
+- **The renewal body carries only what the API defines.** `expected_amount` is
+  sent as a number (`399`, not `"399"`), and `currency` / `quote_id` are no
+  longer sent — an undefined field can fail a strict validator and take the
+  whole charge with it. The price protection is the re-read quote comparison,
+  which is unchanged. (Same for `expected_amount` on the add-subscription call;
+  its `currency` / `quote_id` default to `''`.)
+- **No screen re-prompts forever.** Silence or a rejected key now counts against
+  `flow.max_input_misses` (default 3) on *every* step — code entry, the language
+  menu, subscription select, the renewal prompts, the address confirmation —
+  not just the main menu. A partial verification code counts as progress, not a
+  miss. A second cap, `flow.max_prompts_per_call` (default 60), ends any call
+  that somehow keeps prompting, so a receiver left off the hook cannot run up
+  TTS charges.
+- **Requests need a call id, and JSON bodies are off.** `netsapiens.require_call_id`
+  (default `true`) refuses a request with neither `OrigCallID` nor `TermCallID`:
+  without one, every call from a number shared a single state file. The JSON body
+  that used to be accepted everywhere — it can set any parameter, including
+  `Digits` — is now behind `netsapiens.allow_json_body` (default `false`).
+- **Main menu 6: cancel a subscription.** The Dee Voch phone API has no cancel
+  call, so this does not pretend to cancel anything: the caller is told the
+  office records it (so it is done correctly) and is transferred. It never
+  touches the API except to close the session. Turn it off with
+  `features.cancel_subscription_enabled = false`, and change the wording in
+  `cancel_office` like any other prompt.
+
 ## What changed in 1.6.3 (the TTS voice now comes from the config)
 
 Changing `audio.tts_default_voice` (or a language row's `voice`) had no effect on
@@ -207,10 +252,11 @@ still hold old response bodies), and optionally set `state.encryption_key`.
 | Hear renewal price/dates for an ended subscription | `GET .../{sid}/renewal` |
 | **Renew now, charging the card on file** (with amount confirmation) | `POST .../{sid}/renew` (configurable, `Idempotency-Key`) |
 | **Buy an additional subscription** (main menu 5), charging the card on file | `GET /plans`, `POST /quote`, `POST /customers/{id}/subscriptions` (configurable, `Idempotency-Key`) |
+| **Cancel a subscription** (main menu 6) — explains it and transfers: the phone API has no cancel call | — (`<Forward>`) |
 | Talk to the office / hang up | `<Forward>` / `<Hangup>` |
 
-Still transfer to office: cancel/refund/pause, plan changes, paying by
-check/cash, entering a new card, new-customer signup, missed/damaged issues.
+Still transfer to office: refunds/pauses, plan changes, paying by check/cash,
+entering a new card, new-customer signup, missed/damaged issues.
 
 Subscription statuses are spoken exactly as the API names them — `active`,
 `upcoming`, `paused`, `inactive`, `canceled` — and what the IVR offers comes from
@@ -264,8 +310,8 @@ before going live:
     'recheck_quote' => true,             // re-read + compare right before charging
     'send_expected_amount' => true,      // send the amount the caller agreed to
     'amount_field' => 'expected_amount', // rename if the API uses other fields
-    'currency_field' => 'currency',
-    'quote_id_field' => 'quote_id',      // sent only when the quote has an id
+    // Only expected_amount (+ auto_renew) is sent: the documented body. The
+    // re-read comparison above is what catches a changed price.
     'check_card_status' => true,         // expired/missing card = no charge prompt
     'set_auto_renew' => false,           // also ask for auto renew on the charge
     'retry_on_unknown_outcome' => 1,     // timeout: one retry, same key
@@ -309,7 +355,7 @@ flowchart TD
     J -- Yes --> M["Hears: Thank you, you are verified."]
     M --> N{More than one<br/>person on this number?}
     N -- Yes --> O["Hears: This phone number has more than one account.<br/>Press 1 for name 1 · Press 2 for name 2"]
-    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices<br/>5 Add a subscription · 0 Office"]
+    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices<br/>5 Add a subscription · 6 Cancel (office) · 0 Office"]
     O --> P
 
     P -- "1" --> Q["Hears: You have 2 subscriptions on your account. Here they are.<br/>Subscription 1: 1 Year plan. It is active. It ends on January 1, 2027.<br/>Subscription 2: 6 Month plan. It is expired. It ends on March 3, 2026."]
@@ -592,14 +638,18 @@ Everything is configurable — no code edits needed for normal changes:
 - `flow.*` — transfer number, code length, `max_verification_attempts` (counted
   across resends), `max_codes_per_call`, `code_gather_timeout` /
   `code_digit_end_timeout` (how long the code screen waits for a slow typist),
-  max loops, verification channel, email fallback, close session on hangup,
+  `max_menu_loops`, `max_input_misses` (silent or rejected answers in a row
+  before the caller is transferred), `max_prompts_per_call` (hard cap on prompts
+  in one call), verification channel, email fallback, close session on hangup,
   subscription cache.
 - `subscription.*` — add-a-subscription: `plans_path`, `max_plans` (≤ 8),
   `create_path`/`create_method`, `plan_id_field`, `send_expected_amount` +
   field names, `start` (`''` = API decides, `'quote'` = the date the caller
   heard), retry timings.
 - `netsapiens.*` — `http_secret` (set it), `allowed_ips` (IPs/CIDR),
-  `trust_forwarded_for`, `secret_warning_interval`.
+  `trust_forwarded_for`, `secret_warning_interval`, `require_call_id` (refuse
+  requests with no `OrigCallID`/`TermCallID`; off only for local testing),
+  `allow_json_body` (read a JSON body — testing only, off by default).
 - `state.*` — folder, `ttl_seconds`, `encryption_key`, `sweep_per_request`.
 - `flow.subscription_cache_seconds` — reuse a subscription read for this long
   instead of calling the API again on every menu hop.
@@ -682,7 +732,9 @@ in a renewal. The flow is
 3. The quote is read back — plan, price, dates, warnings — with the card that
    will be charged, then confirmed: *press 1 to add it, 2 for another plan*.
 4. `POST /customers/{customer_id}/subscriptions` with the agreed amount
-   (`expected_amount`, `currency`, `quote_id`) and a fresh `Idempotency-Key`.
+   (`expected_amount`, as a number) and a fresh `Idempotency-Key`. `currency`
+   and `quote_id` are off by default (`''`): no published documentation defines
+   them for this call, and an undefined field can fail a strict validator.
 5. Every outcome is spoken: added (with the new dates), declined, no card,
    expired card, price changed (quote again), still processing, payment taken
    but not saved (the office finishes it), busy, not allowed.
@@ -734,6 +786,12 @@ layers, in order:
 3. **Ask Dee Voch to restrict the API key to your server IPs** — the docs offer
    it. Then even a leaked key cannot be used from anywhere else.
 
+Behind those, the responder refuses requests that carry neither `OrigCallID` nor
+`TermCallID` (`netsapiens.require_call_id`): the call state is keyed by them, so
+without one, two calls from the same number would share a state file. The JSON
+request body — convenient with `curl`, but it can set any parameter — is off
+unless `netsapiens.allow_json_body` is switched on for local testing.
+
 Behind those, the IVR itself is stingy: a code is sent at most
 `flow.max_codes_per_call` times per call, wrong codes are counted across
 resends (`flow.max_verification_attempts`), and the API's own limits (3 codes
@@ -755,7 +813,10 @@ response), `admin.log` (logins), `errors.log` (exceptions).
 What is **not** written:
 
 - Request bodies. Logged as field names only (`body_fields`), plus whether a
-  session token and an idempotency key were sent.
+  session token and an idempotency key were sent. (One exception: when a
+  charge's outcome is unknown, its `idempotency` value is logged — it is
+  generated by this app, not a credential, and it is the only handle the office
+  has to find the order in Dee Voch.)
 - Response bodies. Logged as a shape summary: type, size, up to 40 field names
   and only a few safe values (`id`, `customer_id`, `subscription_id`, `count`,
   `total`, `status`). Names, addresses, e-mails and card last-4 stay out.
@@ -821,6 +882,10 @@ dashboard button.
    (ask Dee Voch for test codes). All read-only flows work on dev. Confirm the
    exact `409`/`500` error bodies (`price_changed`, `request_in_progress`,
    `charged_not_saved`) against dev before going live — DVApp reads the fresh
-   quote from the error body when it is there and otherwise re-fetches it.
+   quote from the error body when it is there and otherwise re-fetches it. Any
+   `5xx` or timeout that survives the retry is treated as *unknown*, not as a
+   failure: the caller is transferred and `ivr.log` carries the charge's
+   `idempotency` value for the office to look up. Check that this value is what
+   the Dee Voch order list shows, or adjust what staff search on.
 5. **WAV vs TTS**: TTS is configured everywhere for now; switch any prompt
    to WAV by changing its `type` — no code change needed.

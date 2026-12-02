@@ -282,12 +282,28 @@ final class Flow
             $state['ani'] = (string)$params['NmsAni'];
         }
 
-        $step = (string)($params['step'] ?? $state['step'] ?? 'language');
         $digits = (string)($params['Digits'] ?? '');
         $speech = (string)($params['SpeechResult'] ?? '');
         $lang = (string)$state['language'];
-
         $logFile = (string)$this->config->get('logging.ivr_log', 'ivr.log');
+
+        // The saved state alone decides which step runs. The `step` parameter
+        // is only a label in the action URL we handed out: trusting it would
+        // let anyone who can reach the responder jump straight to a step such
+        // as renew_confirm (and a stale/duplicated URL could re-run an old
+        // screen). A call with no state starts at the language menu.
+        $step = (string)($state['step'] ?? '');
+        if ($step === '') {
+            $step = 'language';
+        }
+        $given = trim((string)($params['step'] ?? ''));
+        if ($given !== '' && $given !== $step) {
+            $this->logger->warning($logFile, 'step parameter ignored', [
+                'given_step' => substr($given, 0, 32),
+                'state_step' => $step,
+            ]);
+        }
+
         $this->logger->info($logFile, 'IVR step', [
             'step' => $step,
             'ani' => $state['ani'] ?? '',
@@ -325,6 +341,10 @@ final class Flow
             default => $this->stepLanguage($state, '', $key),
         };
 
+        // Silence or a rejected key must not loop forever (and must not keep
+        // buying TTS). Bounded here, once, for every step.
+        $xml = $this->guardInput($xml, $step, $lang, $key, $digits, $speech);
+
         // Any response that hangs up or forwards the caller ends this call:
         // close the Dee Voch session and drop the state file now, instead of
         // leaving a live token on disk until the TTL expires.
@@ -333,6 +353,69 @@ final class Flow
             $this->state->delete($key);
         }
 
+        return $xml;
+    }
+
+    /**
+     * Bound the "same question, over and over" loops. A screen that asks the
+     * same thing again after silence, or after saying the input was not
+     * understood / not found, counts as a miss; anything that moves the caller
+     * on (a partial code, a menu hop) resets the counter. A cap on prompts per
+     * call backstops any step this rule would miss, so a call left off the hook
+     * cannot keep paying for prompts.
+     */
+    private function guardInput(string $xml, string $step, string $lang, string $key, string $digits, string $speech): string
+    {
+        if (str_contains($xml, '<Forward') || str_contains($xml, '<Hangup')) {
+            return $xml; // terminal: handle() closes the call
+        }
+        if (preg_match('/action="[^"]*[?&]step=([A-Za-z_]+)/', $xml, $m) !== 1) {
+            return $xml; // no gather, nothing repeats
+        }
+        $stored = $this->state->load($key);
+        if ($stored === null) {
+            return $xml;
+        }
+        $silent = trim($digits) === '' && trim($speech) === '';
+        $rejected = false;
+        foreach (['invalid_input', 'subscription_not_found', 'address_zip_unknown', 'wrong_code'] as $promptKey) {
+            if (str_contains($xml, $this->say($promptKey, $lang))) {
+                $rejected = true;
+                break;
+            }
+        }
+        $nextStep = $m[1];
+        if ((string)($stored['step'] ?? '') !== $nextStep) {
+            // The saved step decides what runs next, so a step that gathers
+            // somewhere it did not save would strand the caller on the previous
+            // screen. The target we actually emitted wins, and the gap is
+            // logged: it means a step is missing its save().
+            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Gather step was not saved', [
+                'saved_step' => (string)($stored['step'] ?? ''),
+                'gather_step' => $nextStep,
+            ]);
+            $stored['step'] = $nextStep;
+        }
+        // Misses are counted per screen: moving to another step (even one that
+        // does not gather, such as lookup) starts the count again, and any
+        // answer that is not silence or a rejection resets it.
+        $carried = (string)($stored['miss_step'] ?? '') === $step ? (int)($stored['input_misses'] ?? 0) : 0;
+        $prompts = (int)($stored['prompt_count'] ?? 0) + 1;
+        $misses = ($silent || $rejected) ? $carried + 1 : 0;
+        $maxMisses = max(1, (int)$this->config->get('flow.max_input_misses', 3));
+        $maxPrompts = max(10, (int)$this->config->get('flow.max_prompts_per_call', 60));
+        if ($misses >= $maxMisses || $prompts >= $maxPrompts) {
+            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'No progress on this call, transferring', [
+                'step' => $step,
+                'misses' => $misses,
+                'prompts' => $prompts,
+            ]);
+            return $this->transfer($stored, $key);
+        }
+        $stored['input_misses'] = $misses;
+        $stored['miss_step'] = $step;
+        $stored['prompt_count'] = $prompts;
+        $this->state->save($key, $stored);
         return $xml;
     }
 
@@ -366,10 +449,16 @@ final class Flow
         }
         $lang = (string)$state['language'];
         $this->save($state, 'language', $key);
-        return $this->xml->response([
-            $this->say('welcome', $lang),
-            $this->gatherDtmf('language', '1', 'language_menu', $lang, ['options' => $this->languageMenuOptions()]),
-        ]);
+        $verbs = [];
+        if (trim($digits) !== '') {
+            // A key that is not on the language menu: say so instead of
+            // silently replaying the welcome message (which also hides the
+            // loop from the no-progress guard).
+            $verbs[] = $this->say('invalid_input', $lang);
+        }
+        $verbs[] = $this->say('welcome', $lang);
+        $verbs[] = $this->gatherDtmf('language', '1', 'language_menu', $lang, ['options' => $this->languageMenuOptions()]);
+        return $this->xml->response($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -772,6 +861,15 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             }
             return $this->showPlanMenu($state, $key);
         }
+        if ($digits === '6') {
+            // Cancellation is not exposed by the phone API: there is no cancel
+            // call to make, and a half-done cancellation is worse than none.
+            // Say what happens and hand the caller to the office.
+            if (!(bool)$this->config->get('features.cancel_subscription_enabled', true)) {
+                return $this->transfer($state, $key);
+            }
+            return $this->cancelHandoff($state, $key);
+        }
         if ($digits === '0') {
             return $this->transfer($state, $key);
         }
@@ -783,6 +881,25 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         return $this->xml->response([
             $this->say('invalid_input', $lang),
             $this->gatherDtmf('main_menu', '1', 'main_menu', $lang),
+        ]);
+    }
+
+    /**
+     * "Cancel a subscription" from the main menu. The Dee Voch phone API has
+     * no cancel endpoint, so nothing is changed here: the caller is told that
+     * the office records it, then transferred. (features.cancel_subscription_enabled
+     * turns even that off.)
+     * @param array<string,mixed> $state
+     */
+    private function cancelHandoff(array $state, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $this->save($state, 'goodbye', $key);
+        return $this->xml->response([
+            $this->say('cancel_office', $lang),
+            $this->xml->wait('1'),
+            $this->say('transfer_to_office', $lang),
+            $this->transferNumberVerb(),
         ]);
     }
 
@@ -806,7 +923,9 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         // Only what the list prompts read is kept on disk.
         $state['subscriptions'] = $this->slimSubscriptions($subs);
         if ($subs === []) {
-            $this->save($state, 'main_menu', $key);
+            // The gather below answers to `back`, so that is the saved step:
+            // the step in the state is what runs, not the URL.
+            $this->save($state, 'back', $key);
             return $this->xml->response([
                 $this->say('no_subscriptions', $lang),
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
@@ -1670,10 +1789,13 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         }
         if ((bool)$this->config->get('subscription.send_expected_amount', true)) {
             $amountField = (string)$this->config->get('subscription.amount_field', 'expected_amount');
-            $currencyField = (string)$this->config->get('subscription.currency_field', 'currency');
-            $quoteIdField = (string)$this->config->get('subscription.quote_id_field', 'quote_id');
-            if ($amountField !== '' && (string)($quote['price'] ?? '') !== '') {
-                $body[$amountField] = (string)$quote['price'];
+            // Off by default: neither field is documented for the create call,
+            // and an undefined field can fail a strict validator.
+            $currencyField = (string)$this->config->get('subscription.currency_field', '');
+            $quoteIdField = (string)$this->config->get('subscription.quote_id_field', '');
+            $amount = $this->amountValue($quote['price'] ?? '');
+            if ($amountField !== '' && $amount !== null) {
+                $body[$amountField] = $amount;
             }
             if ($currencyField !== '' && (string)($quote['currency'] ?? '') !== '') {
                 $body[$currencyField] = (string)$quote['currency'];
@@ -1809,7 +1931,12 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $this->logger->error(
                 (string)$this->config->get('logging.ivr_log', 'ivr.log'),
                 'Subscription charged but not saved',
-                ['customer_id' => $customerId, 'plan_id' => $planId, 'status' => $status]
+                [
+                    'customer_id' => $customerId,
+                    'plan_id' => $planId,
+                    'status' => $status,
+                    'idempotency' => $idempotencyKey,
+                ]
             );
             $state['add_quote'] = [];
             $state['add_key'] = '';
@@ -1835,6 +1962,11 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         // Still processing after the retry: not confirmed, so hand over.
         if ($code === 'request_in_progress') {
             $state['add_key'] = '';
+            $this->logger->warning(
+                (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                'Add subscription still in progress, handing over',
+                ['customer_id' => $customerId, 'plan_id' => $planId, 'idempotency' => $idempotencyKey]
+            );
             $this->save($state, 'goodbye', $key);
             return $this->xml->response([
                 $this->say('add_pending', $lang),
@@ -1846,6 +1978,36 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if ($this->isRateLimited($res)) {
             return $this->blockedResponse($state, $key, 'system_busy');
         }
+
+        // Unknown outcome: a timeout after the retry, or any other 5xx, may
+        // still have created (and charged) the subscription. The caller must
+        // not be offered "press 1" again — that is a second charge — so the
+        // call goes to the office with the key in the log.
+        if ($status === 0 || $status >= 500) {
+            $state['add_key'] = '';
+            $this->logger->error(
+                (string)$this->config->get('logging.ivr_log', 'ivr.log'),
+                'Add subscription outcome unknown',
+                [
+                    'customer_id' => $customerId,
+                    'plan_id' => $planId,
+                    'status' => $status,
+                    'error_code' => $code,
+                    'idempotency' => $idempotencyKey,
+                ]
+            );
+            $state['add_quote'] = [];
+            $state['add_plans'] = [];
+            $state['add_plan'] = 0;
+            $this->save($state, 'goodbye', $key);
+            return $this->xml->response([
+                $this->say('add_unconfirmed', $lang),
+                $this->xml->wait('1'),
+                $this->say('transfer_to_office', $lang),
+                $this->transferNumberVerb(),
+            ]);
+        }
+
         if ($code === 'session_required') {
             return $this->sessionExpired($state, $key);
         }
@@ -2429,22 +2591,18 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             return $this->blockedResponse($state, $key, 'renewal_card_expired');
         }
 
-        // 3. Tie the charge to the amount that was read out, and optionally ask
-        //    for auto renew in the same call. Field names are configurable in
-        //    case the API uses different ones.
+        // 3. Tie the charge to the amount that was read out. The documented
+        //    renew body is `expected_amount` as a number (399, not "399") plus
+        //    `auto_renew`; fields the API does not define are not sent at all,
+        //    because a strict validator would reject the whole charge over
+        //    them. The re-read comparison above is what protects the caller
+        //    from a price that moved.
         $expected = [];
         if ((bool)$this->config->get('renewal.send_expected_amount', true)) {
             $amountField = (string)$this->config->get('renewal.amount_field', 'expected_amount');
-            $currencyField = (string)$this->config->get('renewal.currency_field', 'currency');
-            $quoteIdField = (string)$this->config->get('renewal.quote_id_field', 'quote_id');
-            if ($amountField !== '' && (string)($quote['price'] ?? '') !== '') {
-                $expected[$amountField] = (string)$quote['price'];
-            }
-            if ($currencyField !== '' && (string)($quote['currency'] ?? '') !== '') {
-                $expected[$currencyField] = (string)$quote['currency'];
-            }
-            if ($quoteIdField !== '' && (string)($quote['quote_id'] ?? '') !== '') {
-                $expected[$quoteIdField] = (string)($quote['quote_id']);
+            $amount = $this->amountValue((string)($quote['price'] ?? ''));
+            if ($amountField !== '' && $amount !== null) {
+                $expected[$amountField] = $amount;
             }
         }
         if ((bool)$this->config->get('renewal.set_auto_renew', false)) {
@@ -2532,6 +2690,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 'customer_id' => $customerId,
                 'subscription_id' => $subId,
                 'status' => $status,
+                'idempotency' => $idempotencyKey,
             ]);
             $state['renewal_quote'] = [];
             $state['renewal_key'] = '';
@@ -2563,6 +2722,11 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         //    hand over instead of letting the caller try again.
         if ($code === 'request_in_progress') {
             $state['renewal_key'] = '';
+            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal still in progress, handing over', [
+                'customer_id' => $customerId,
+                'subscription_id' => $subId,
+                'idempotency' => $idempotencyKey,
+            ]);
             $this->save($state, 'goodbye', $key);
             return $this->xml->response([
                 $this->say('renew_pending', $lang),
@@ -2574,6 +2738,32 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             // Nothing was processed (the key limit is per request, not per
             // charge), so this is "busy", not "maybe charged".
             return $this->blockedResponse($state, $key, 'system_busy');
+        }
+
+        // 8. Unknown outcome. A timeout that survived the retry, or any other
+        //    5xx, may still have charged the card: the order could be sitting
+        //    in Dee Voch with no response to prove it. Sending the caller back
+        //    to a "press 1 to renew" screen would let them charge twice, so the
+        //    call goes to the office and the idempotency key is logged — staff
+        //    can look the charge up by it.
+        if ($status === 0 || $status >= 500) {
+            $state['renewal_key'] = '';
+            $this->logger->error((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Renewal outcome unknown', [
+                'customer_id' => $customerId,
+                'subscription_id' => $subId,
+                'status' => $status,
+                'error_code' => $code,
+                'idempotency' => $idempotencyKey,
+            ]);
+            $state['renewal_quote'] = [];
+            $state['subscription_id'] = 0;
+            $this->save($state, 'goodbye', $key);
+            return $this->xml->response([
+                $this->say('renew_unconfirmed', $lang),
+                $this->xml->wait('1'),
+                $this->say('transfer_to_office', $lang),
+                $this->transferNumberVerb(),
+            ]);
         }
 
         if ($code === 'session_required') {
@@ -2719,6 +2909,25 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     }
 
     /** Normalised amount for comparisons, e.g. "120.00" -> "120.00". */
+    /**
+     * A quoted price as the number the API expects: 399, not "399" (a strict
+     * validator rejects the string form). Cents stay a float. Null when there
+     * is nothing numeric to send.
+     */
+    private function amountValue(mixed $amount): int|float|null
+    {
+        if (is_int($amount) || is_float($amount)) {
+            $value = (float)$amount;
+        } else {
+            $clean = preg_replace('/[^0-9.]/', '', trim((string)$amount)) ?? '';
+            if ($clean === '' || !is_numeric($clean)) {
+                return null;
+            }
+            $value = (float)$clean;
+        }
+        return fmod($value, 1.0) === 0.0 ? (int)$value : round($value, 2);
+    }
+
     private function moneyKey(mixed $amount): string
     {
         if (is_int($amount) || is_float($amount)) {

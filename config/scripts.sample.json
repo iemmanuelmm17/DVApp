@@ -212,15 +212,15 @@
   "main_menu": {
     "en": {
       "type": "tts",
-      "text": "What would you like to do? To hear about your subscriptions, press 1. To change a delivery address, press 2. To change auto renew, press 3. To hear renewal prices, press 4. To add another subscription, press 5. To speak with our office, press 0."
+      "text": "What would you like to do? To hear about your subscriptions, press 1. To change a delivery address, press 2. To change auto renew, press 3. To hear renewal prices, press 4. To add another subscription, press 5. To cancel a subscription, press 6. To speak with our office, press 0."
     },
     "yi": {
       "type": "tts",
-      "text": "וואס ווילט איר טון? צו הערן וועגן אייערע אבאנעמענטן דריקט 1. צו טוישן א דעליווערי אדרעס דריקט 2. צו טוישן אויטא ריניו דריקט 3. צו הערן ריניו פרייזן דריקט 4. צו צולייגן נאך אן אבאנעמענט דריקט 5. צו רעדן מיט אונזער אפיס דריקט 0."
+      "text": "וואס ווילט איר טון? צו הערן וועגן אייערע אבאנעמענטן דריקט 1. צו טוישן א דעליווערי אדרעס דריקט 2. צו טוישן אויטא ריניו דריקט 3. צו הערן ריניו פרייזן דריקט 4. צו צולייגן נאך אן אבאנעמענט דריקט 5. צו אפזאגן אן אבאנעמענט דריקט 6. צו רעדן מיט אונזער אפיס דריקט 0."
     },
     "he": {
       "type": "tts",
-      "text": "מה תרצה לעשות? לשמוע על המנויים שלך לחץ 1. לשינוי כתובת משלוח לחץ 2. לשינוי חידוש אוטומטי לחץ 3. לשמוע מחירי חידוש לחץ 4. להוספת מנוי נוסף לחץ 5. לדבר עם המשרד שלנו לחץ 0."
+      "text": "מה תרצה לעשות? לשמוע על המנויים שלך לחץ 1. לשינוי כתובת משלוח לחץ 2. לשינוי חידוש אוטומטי לחץ 3. לשמוע מחירי חידוש לחץ 4. להוספת מנוי נוסף לחץ 5. לביטול מנוי לחץ 6. לדבר עם המשרד שלנו לחץ 0."
     }
   },
   "subscriptions_header": {
@@ -1285,6 +1285,48 @@
     "he": {
       "type": "tts",
       "text": "נא להקליד כעת את שאר הקוד."
+    }
+  },
+  "cancel_office": {
+    "en": {
+      "type": "tts",
+      "text": "Cancelling a subscription is handled by our office, so it is recorded correctly and no further issue is sent. I will transfer you now."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אפזאגן אן אבאנעמענט ווערט געטאן דורך אונזער אפיס, אז עס זאל ווערן ריכטיג פארשריבן. איך וועל אייך אריבערפירן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "ביטול מנוי מתבצע דרך המשרד שלנו, כדי שיירשם כראוי. אעביר אותך כעת."
+    }
+  },
+  "renew_unconfirmed": {
+    "en": {
+      "type": "tts",
+      "text": "I could not confirm whether the charge went through. Please do not try again - our office will check it and call you back."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב נישט געקענט באשטעטיקן צי דער חשבון איז דורכגעגאנגען. ביטע פרובירט נישטכאמאל - אונזער אפיס וועט עס איבערקוקן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא הצלחתי לוודא אם החיוב בוצע. נא לא לנסות שוב - המשרד שלנו יבדוק ויחזור אליך."
+    }
+  },
+  "add_unconfirmed": {
+    "en": {
+      "type": "tts",
+      "text": "I could not confirm whether the subscription was added. Please do not try again - our office will check it and call you back."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב נישט געקענט באשטעטיקן צי דער אבאנעמענט איז צוגעלייגט געווארן. ביטע פרובירט נישטכאמאל - אונזער אפיס וועט עס איבערקוקן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא הצלחתי לוודא אם המנוי נוסף. נא לא לנסות שוב - המשרד שלנו יבדוק ויחזור אליך."
     }
   }
 }

@@ -63,6 +63,11 @@ final class Logger
      * Secrets and personal data that must never reach a log file. Keys are
      * compared lower-cased with punctuation removed, so "X-Session-Token",
      * "session_token" and "sessionToken" are all caught.
+     *
+     * Flow logs a charge's idempotency key as `idempotency` rather than
+     * `idempotency_key` on purpose: the key is minted here (never supplied by a
+     * caller), it is not a credential, and it is the only handle staff have to
+     * find a charge in Dee Voch's order list when its outcome is unknown.
      */
     private const REDACT_KEYS = [
         // Credentials / secrets

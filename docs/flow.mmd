@@ -20,7 +20,7 @@ flowchart TD
     Resend --> EnterCode
     CodeOK -- OK --> Multi{More than<br/>one customer?}
     Multi -- Yes --> PickCustomer[Choose customer<br/>1..N]
-    Multi -- No --> MainMenu[Main menu<br/>1 Subscriptions · 2 Address · 3 Auto-renew<br/>4 Renewal · 5 Add a subscription · 0 Office]
+    Multi -- No --> MainMenu[Main menu<br/>1 Subscriptions · 2 Address · 3 Auto-renew<br/>4 Renewal · 5 Add a subscription<br/>6 Cancel (office) · 0 Office]
     PickCustomer --> MainMenu
 
     MainMenu -- "1" --> ListSubs["GET /customers/{id}/subscriptions"]

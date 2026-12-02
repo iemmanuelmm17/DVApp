@@ -83,6 +83,10 @@ return [
         // file. No card data is taken: if there is no usable card, the caller
         // is transferred to the office.
         'add_subscription_enabled' => true,
+        // Main menu 6: "cancel a subscription". The phone API has no cancel
+        // endpoint, so this only explains it and transfers to the office — it
+        // never changes anything by itself. Set false to drop the option.
+        'cancel_subscription_enabled' => true,
         'address_change_enabled' => true,
         'auto_renew_change_enabled' => true,
         'renewal_quote_enabled' => true,
@@ -204,12 +208,12 @@ return [
         // the charge is refused (caller re-confirms) if the price changed.
         'recheck_quote' => true,
         // Send the agreed amount with the charge, so the API can reject a
-        // mismatch instead of charging a different price. Field names are
-        // configurable in case the API uses different ones.
+        // mismatch instead of charging a different price. The documented renew
+        // body is `expected_amount` as a number plus `auto_renew`; nothing else
+        // is sent, because a strict validator would reject the whole charge
+        // over an undefined field.
         'send_expected_amount' => true,
         'amount_field' => 'expected_amount',
-        'currency_field' => 'currency',
-        'quote_id_field' => 'quote_id', // sent only when the quote has an id
         // Check the card (expired? missing?) before offering to charge:
         // GET /customers/{id} once per call, plus the quote's own card block.
         'check_card_status' => true,
@@ -251,8 +255,10 @@ return [
         // price change (409 price_changed) instead of charging it.
         'send_expected_amount' => true,
         'amount_field' => 'expected_amount',
-        'currency_field' => 'currency',
-        'quote_id_field' => 'quote_id', // sent only when the quote has an id
+        // The two below are not in any published documentation for the create
+        // call: leave them '' unless a dev-site test shows the API wants them.
+        'currency_field' => '',
+        'quote_id_field' => '',
         // '' = let the API choose the start date (next cycle). 'quote' = the
         // date the caller heard. Anything else is sent literally (YYYY-MM-DD).
         'start' => '',
@@ -282,6 +288,13 @@ return [
         'code_digit_end_timeout' => 6,
         'max_menu_loops' => 5, // then offer transfer
         'max_address_attempts' => 3,
+        // Bound every screen, not just the main menu: this many silent or
+        // rejected answers in a row (a partial code counts as progress, not a
+        // miss) and the caller is transferred.
+        'max_input_misses' => 3,
+        // Hard cap on prompts in one call, whatever the step. Catches a caller
+        // left off the hook before it costs a line of TTS.
+        'max_prompts_per_call' => 60,
         // Verification channel: 'phone' (SMS) or 'email'
         'verification_channel' => 'phone',
         // If true, offer email verification when SMS fails / landline.
@@ -358,5 +371,13 @@ return [
         'trust_forwarded_for' => false,
         // How often to repeat the "secret is empty" log line (seconds).
         'secret_warning_interval' => 3600,
+        // Refuse requests that carry neither OrigCallID nor TermCallID. Without
+        // one, two calls from the same number would share one state file. Turn
+        // this off only for local testing.
+        'require_call_id' => true,
+        // Accept a JSON request body (handy with curl while testing). It can
+        // set any parameter, so it is off by default and must stay off on a
+        // public server.
+        'allow_json_body' => false,
     ],
 ];

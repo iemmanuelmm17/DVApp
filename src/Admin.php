@@ -92,6 +92,14 @@ final class Admin
                 . 'budget and burn the shared API request limit. Set the same value as <HttpSecret=...> '
                 . 'in the NetSapiens Dial Translation.';
         }
+        if ((bool)$this->config->get('netsapiens.allow_json_body', false)) {
+            $warnings[] = 'The responder accepts a JSON body (netsapiens.allow_json_body). It can set any '
+                . 'parameter, including the keypad digits: turn it off outside local testing.';
+        }
+        if (!(bool)$this->config->get('netsapiens.require_call_id', true)) {
+            $warnings[] = 'Requests without a call id are accepted (netsapiens.require_call_id = false). '
+                . 'Two calls from one number then share one state file: turn it back on outside local testing.';
+        }
         if ((bool)$this->config->get('features.card_taking_enabled', false)) {
             $warnings[] = 'New card entry is ENABLED. This IVR is meant for renewals on the card '
                 . 'on file only; set features.card_taking_enabled to false unless that is intended.';
@@ -791,10 +799,18 @@ final class Admin
                     'NmsDnis' => '12125551212',
                     'OrigCallID' => 'sim-orig',
                     'TermCallID' => 'sim-term',
-                    'step' => $step,
                     'Digits' => $digits,
                     'SpeechResult' => $speech,
                 ];
+                // The saved state decides which step runs (Flow::handle), so
+                // the dropdown seeds it — the same way a real call gets there.
+                // `step` is not passed as a parameter: it is not trusted.
+                $simKey = StateStore::keyFromParams($params);
+                $seeded = $this->state->load($simKey) ?? [];
+                $seeded['step'] = $step;
+                $seeded['ani'] = $ani;
+                $seeded['language'] = (string)($seeded['language'] ?? $this->config->defaultLanguageKey());
+                $this->state->save($simKey, $seeded);
                 $xml = $this->flow->handle($params);
                 $result = '<div class="card"><h3>XML returned</h3><pre>' . $this->esc($xml) . '</pre></div>';
             }

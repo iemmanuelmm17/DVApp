@@ -22,9 +22,9 @@ $logFile = (string)$config->get('logging.ivr_log', 'ivr.log');
  * Reject a request before any work is done. Always answers with XML, because
  * the caller is a phone switch, not a browser.
  */
-$reject = static function (string $reason) use ($logger, $logFile): void {
+$reject = static function (string $reason, int $status = 403) use ($logger, $logFile): void {
     $logger->warning($logFile, 'Responder rejected', ['reason' => $reason]);
-    http_response_code(403);
+    http_response_code($status);
     header('Content-Type: application/xml; charset=UTF-8');
     header('Cache-Control: no-store');
     echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<Response><Hangup/></Response>' . "\n";
@@ -84,7 +84,11 @@ foreach (['NmsAni', 'NmsDnis', 'AccountUser', 'AccountDomain', 'AccountLastDial'
         $params[$name] = (string)$_GET[$name];
     }
 }
-if (str_contains((string)($_SERVER['CONTENT_TYPE'] ?? ''), 'application/json')) {
+// A JSON body is a testing convenience, and it can set any parameter at all
+// (including Digits). Off unless explicitly enabled, so a public responder
+// only ever reads the parameters NetSapiens sends.
+if ((bool)$config->get('netsapiens.allow_json_body', false)
+    && str_contains((string)($_SERVER['CONTENT_TYPE'] ?? ''), 'application/json')) {
     $raw = (string)@file_get_contents('php://input');
     $decoded = json_decode($raw, true);
     if (is_array($decoded)) {
@@ -94,6 +98,16 @@ if (str_contains((string)($_SERVER['CONTENT_TYPE'] ?? ''), 'application/json')) 
             }
         }
     }
+}
+
+// NetSapiens always sends OrigCallID and TermCallID; the call state is keyed by
+// them. Without either one, every call from a number would share one state
+// file (and a request with no number at all would share a single "anonymous"
+// state). Refuse those instead of guessing.
+$hasCallId = trim((string)($params['OrigCallID'] ?? '')) !== ''
+    || trim((string)($params['TermCallID'] ?? '')) !== '';
+if (!$hasCallId && (bool)$config->get('netsapiens.require_call_id', true)) {
+    $reject('no call id', 400);
 }
 
 $api = new DeeVochApi($config, $logger);
