@@ -288,7 +288,78 @@ check('a refused quote returns to the address', nextStep($sim->state()['step'] ?
 check('a refused quote makes no create call', $sim->api->callsTo('customers/12345/subscriptions') === []);
 
 // ===========================================================================
-// 8. Switching the feature off still hands the caller over
+// 8. What the create response says it did
+// ===========================================================================
+// complete:false is not "added": the card may have been charged while the
+// subscription did not finish, so the office finishes it and no second charge
+// is ever offered.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+toConfirm($sim);
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok([
+    'complete' => false,
+    'subscriptions' => [],
+    'total_charged' => 399,
+]));
+$offset = ivr_log_size();
+$xml = $sim->dtmf('1');
+check('an incomplete create transfers', hasForward($xml), $xml);
+check('an incomplete create is never called added', !str_contains(said($xml), 'has been added'), said($xml));
+check('an incomplete create says the office finishes it', stripos(said($xml), 'office') !== false, said($xml));
+check('an incomplete create is never re-confirmed', nextStep($xml) === '', nextStep($xml));
+eq('an incomplete create uses up the key', '', (string)($sim->state()['add_key'] ?? ''));
+check('an incomplete create is logged as an error', str_contains(ivr_log_since($offset), 'Add subscription did not complete'), ivr_log_since($offset));
+
+// A complete create logs the subscription, the order and the amount charged.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+toConfirm($sim);
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok([
+    'complete' => true,
+    'subscriptions' => [[
+        'id' => 252765,
+        'status' => 'upcoming',
+        'start' => '2026-12-07',
+        'end' => '2027-06-06',
+        'orders' => [['id' => 20584, 'amount' => 399]],
+    ]],
+    'total_charged' => 399,
+]));
+$offset = ivr_log_size();
+$xml = $sim->dtmf('1');
+check('a complete create is announced', str_contains(said($xml), 'has been added'), said($xml));
+$log = ivr_log_since($offset);
+check('the new subscription id is logged', str_contains($log, '"subscription_id":252765'), $log);
+check('the order id is logged', str_contains($log, '"order_id":20584'), $log);
+check('the charged total is logged', str_contains($log, '"charged":"399.00"'), $log);
+check('matching totals raise no warning', !str_contains($log, 'charged a different total'), $log);
+
+// A charged total that differs from the quote is still a success for the
+// caller, but it must be visible in the log.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+toConfirm($sim);
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok([
+    'complete' => true,
+    'subscriptions' => [['id' => 252766, 'start' => '2026-12-07', 'end' => '2027-06-06']],
+    'total_charged' => 415,
+]));
+$offset = ivr_log_size();
+$xml = $sim->dtmf('1');
+check('a different charged total is still announced', str_contains(said($xml), 'has been added'), said($xml));
+check('a different charged total is logged', str_contains(ivr_log_since($offset), 'charged a different total'), ivr_log_since($offset));
+
+// ===========================================================================
+// 9. Switching the feature off still hands the caller over
 // ===========================================================================
 $sim = new Sim(['features' => ['add_subscription_enabled' => false]]);
 $xml = $sim->dtmf('5');

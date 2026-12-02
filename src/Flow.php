@@ -2215,8 +2215,30 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $code = (string)($res['error']['code'] ?? '');
         $warnings = implode(' ', $res['warnings']);
 
+        // A 2xx is not automatically an "added". The create response carries
+        // `complete`, and when it is false the card may already have been
+        // charged while the subscription did not finish: that is the same
+        // situation as charged_not_saved, so the caller is told the office will
+        // finish it and is never offered a second charge.
+        $created = is_array($res['data']) ? $res['data'] : [];
+        if ($res['ok'] && array_key_exists('complete', $created) && $created['complete'] === false) {
+            $state['add_key'] = '';
+            $state['add_quote'] = [];
+            $state['add_plans'] = [];
+            $state['add_cycle'] = [];
+            $this->logger->error($logFile, 'Add subscription did not complete', [
+                'customer_id' => $customerId,
+                'cycle_id' => $cycleId,
+                'status' => $status,
+                'total_charged' => (string)($created['total_charged'] ?? ''),
+                'created' => count($this->listOfArrays($created['subscriptions'] ?? [])),
+                'idempotency' => $idempotencyKey,
+            ]);
+            return $this->blockedResponse($state, $key, 'add_charged_not_saved');
+        }
+
         if ($res['ok']) {
-            $done = $this->addResult(is_array($res['data']) ? $res['data'] : [], $quote, $cycle);
+            $done = $this->addResult($created, $quote, $cycle);
             $state['add_quote'] = [];
             $state['add_key'] = '';
             $state['add_card'] = [];
@@ -2230,10 +2252,32 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $state['subscriptions'] = [];
             $state['subscription_id'] = 0;
             $this->save($state, 'back', $key);
+            // What the create says it did: the subscription, the order and the
+            // amount actually charged. A total that differs from the quote is
+            // logged (never hidden) so the office can see it on the order.
+            $createdSubs = $this->listOfArrays($created['subscriptions'] ?? []);
+            $orders = $this->listOfArrays($createdSubs[0]['orders'] ?? []);
+            $orderId = (int)($orders[0]['id'] ?? 0);
+            $charged = $created['total_charged'] ?? null;
+            $chargedKey = is_numeric($charged) ? $this->moneyKey((string)$charged) : '';
+            $quoted = (string)($quote['amount'] ?? '');
+            if ($chargedKey !== '' && $quoted !== '' && $chargedKey !== $quoted) {
+                $this->logger->warning($logFile, 'Add subscription charged a different total', [
+                    'customer_id' => $customerId,
+                    'cycle_id' => $cycleId,
+                    'quoted' => $quoted,
+                    'charged' => $chargedKey,
+                    'order_id' => $orderId,
+                    'idempotency' => $idempotencyKey,
+                ]);
+            }
             $this->logger->info($logFile, 'Subscription added', [
                 'customer_id' => $customerId,
                 'cycle_id' => $cycleId,
-                'amount' => (string)($quote['amount'] ?? ''),
+                'subscription_id' => (int)($createdSubs[0]['id'] ?? 0),
+                'order_id' => $orderId,
+                'amount' => $quoted,
+                'charged' => $chargedKey,
                 'currency' => (string)($quote['currency'] ?? ''),
             ]);
             $vars = $this->addQuoteVars($done, []);

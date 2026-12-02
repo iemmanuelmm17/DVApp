@@ -17,6 +17,31 @@ the quote/create response fields are confirmed on dev
 implemented, so those callers are transferred to the office — see **Signup and
 additional subscriptions** below.
 
+## What changed in 1.8.3 (the create response: complete, total_charged, order id)
+
+A dev create returned `201` with a real subscription (`id`, `status: upcoming`,
+`start`/`end`, `orders[]`) and `total_charged`. That closed the last unknown, and
+exposed two things a 2xx alone does not tell you:
+
+- **`complete: false` is not "added".** The card can be charged while the
+  subscription does not finish materialising. That answer now behaves exactly
+  like `charged_not_saved`: the caller is told the office will finish it, is
+  never offered a second charge, and `ivr.log` records
+  `Add subscription did not complete` with `total_charged`,
+  `created` (how many subscriptions came back) and the `idempotency` key.
+- **`total_charged` is checked against the quote.** A different amount is not
+  hidden from the caller (the charge already happened) but it is logged as
+  `Add subscription charged a different total` with `quoted`, `charged`,
+  `order_id` and `idempotency`, so the office can find the order.
+- **The success log is a receipt**: `subscription_id`, `order_id`, `quoted`
+  amount, `charged` amount, `cycle_id` and `currency`. Before, only the quoted
+  amount was recorded, with nothing to reconcile it against.
+
+With the zone, quote and create shapes all confirmed on dev, the flow is
+complete; `features.add_subscription_enabled` can be turned on after one live
+call (it still ships `false` in the sample so a fresh install does not sell a
+subscription before anyone has checked its own account).
+
 ## What changed in 1.8.2 (the create probe: card id, quoted start, promo notes)
 
 The dev create probe came back `422 card_invalid — "That card does not belong to
@@ -666,8 +691,9 @@ php tests/regression.php
 
 - `tests/add-flow.php` — the add-a-subscription flow end to end: ZIP → zone
   plans → address by voice → `POST /quote` → confirm → create, plus the price
-  guard, declines, unknown outcomes, missing/expired cards and the feature
-  switch. 104 checks.
+  guard, declines, unknown outcomes, missing/expired cards, a create that
+  answers `complete: false`, a `total_charged` that differs from the quote, and
+  the feature switch. 117 checks.
 - `tests/regression.php` — address change, renewal, cancel handoff, the
   `subscription.*` config switches (including `start`), promo notes, a card-free
   quote, and that a call keeps its state across screens. 43 checks.
@@ -908,17 +934,20 @@ screen names its last four, so the caller hears what will be charged.
 
 Turn it off with `features.add_subscription_enabled = false`.
 
-**Status.** Confirmed on dev: the zone payload (`plans[]`, `cycle_id`, integer
-prices, `start_weeks`, currency) and the quote response — `total` (the number the
-caller hears), `currency`, `card_required`, and per line `start`, `end`, `price`,
-`price_before_discount`, `discount`, `promo_note`. The create body was accepted
-through validation and refused only on the card id (the probe sent the last four
-instead of the id; `cards[].id` is what the flow sends). Still unconfirmed: the
-create's **success** response — the flow reads the new dates from
-`subscriptions[].start`/`end` and falls back to the quoted dates — and whether
-the API enforces `expected_total` (the flow does not rely on it: it re-quotes and
-compares right before charging). Keep `features.add_subscription_enabled` off
-until one create has been observed on a real account.
+**Status — confirmed end to end on dev.** The zone payload (`plans[]`,
+`cycle_id`, integer prices, `start_weeks`, currency), the quote (`total`,
+`currency`, `card_required`, per line `start`/`end`/`price`/`discount`/
+`promo_note`), and a real create: `201` with `complete: true`,
+`subscriptions[]` (`id`, `status: upcoming`, `start`/`end`, `orders[]`) and
+`total_charged: 209`. So the request bodies the flow builds are the ones the API
+wants, and the dates the caller hears come back from the API.
+
+Two things still worth knowing: whether the API *enforces* `expected_total`
+(unproven — but irrelevant, because the flow re-quotes and compares immediately
+before charging), and how a `complete: false` looks in practice (handled as
+"charged, office finishes it" — see 1.8.3). Keep
+`features.add_subscription_enabled` `false` in the tracked sample and switch it
+on per install after one live call.
 
 ### A brand-new customer signing up without a card — **not implemented**
 

@@ -114,9 +114,11 @@ final class Sim
             'deevoch_api' => ['base_url' => 'http://stub.invalid/v1', 'retry_readonly' => 0],
             'state' => ['dir' => sys_get_temp_dir() . '/dvapp-test-state'],
             'logging' => [
-                'ivr_log' => sys_get_temp_dir() . '/dvapp-test-logs/ivr.log',
-                'error_log' => sys_get_temp_dir() . '/dvapp-test-logs/error.log',
-                'admin_log' => sys_get_temp_dir() . '/dvapp-test-logs/admin.log',
+                // Logger writes basename($file) inside logging.dir.
+                'dir' => sys_get_temp_dir() . '/dvapp-test-logs',
+                'ivr_log' => 'ivr.log',
+                'error_log' => 'error.log',
+                'admin_log' => 'admin.log',
             ],
             'flow' => ['transfer_number' => '15550001111'],
             'features' => ['add_subscription_enabled' => true],
@@ -215,6 +217,19 @@ function toConfirm(Sim $sim, string $plan = '2'): string
     $sim->speech('1312 50th street');
     $sim->speech('skip');
     return '';
+}
+
+/** Byte size of the ivr log, so a test can read only what it caused. */
+function ivr_log_size(): int
+{
+    return strlen((string)@file_get_contents(sys_get_temp_dir() . '/dvapp-test-logs/ivr.log'));
+}
+
+/** The ivr log written since $offset bytes. */
+function ivr_log_since(int $offset): string
+{
+    $all = (string)@file_get_contents(sys_get_temp_dir() . '/dvapp-test-logs/ivr.log');
+    return substr($all, $offset);
 }
 
 /** Print the totals; exits non-zero when anything failed. */
