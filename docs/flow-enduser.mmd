@@ -1,9 +1,9 @@
 flowchart TD
-    A([Caller rings]) --> B["Hears: Thank you for calling Dee Voch.<br/>Press 1 for English · 2 for Yiddish · 3 for Hebrew"]
-    B --> C{Do we know<br/>this number?}
+    A(["Caller rings"]) --> B["Hears: Thank you for calling Dee Voch.<br/>Press 1 for English · 2 for Yiddish · 3 for Hebrew"]
+    B --> C{"Do we know<br/>this number?"}
     C -- No --> D["Hears: We do not have an account for this phone number.<br/>I will transfer you to our office."]
     C -- Yes --> E["Hears: Thank you. I found your account. Let us verify you first."]
-    E --> F{Email on file?}
+    E --> F{"Email on file?"}
     F -- Yes --> G["Hears: To verify you, we will send a 6 digit code.<br/>For a text message, press 1. For email, press 2."]
     F -- No --> H["Hears: We sent a code by text message. Please read it to me."]
     G --> H
@@ -13,13 +13,13 @@ flowchart TD
     I --> I2{"Did all<br/>6 digits arrive?"}
     I2 -. "only some (typed slowly)" .-> I3["Hears: I have 3 of 6 digits.<br/>Please enter the rest of the code now.<br/>(keeps what arrived and waits)"]
     I3 --> I
-    I2 -- Yes --> J{Code<br/>correct?}
+    I2 -- Yes --> J{"Code<br/>correct?"}
     J -- Wrong --> K["Hears: That code is not correct. You have tries left.<br/>Please enter the code again."]
     K --> I
     J -- Expired --> L["Hears: The code has expired. We will send a new code."]
     L --> H
     J -- Yes --> M["Hears: Thank you, you are verified."]
-    M --> N{More than one<br/>person on this number?}
+    M --> N{"More than one<br/>person on this number?"}
     N -- Yes --> O["Hears: This phone number has more than one account.<br/>Press 1 for name 1 · Press 2 for name 2"]
     N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices<br/>5 Add a subscription · 6 Cancel (office) · 0 Office"]
     O --> P
@@ -27,7 +27,7 @@ flowchart TD
     P -- "1" --> Q["Hears: You have 2 subscriptions on your account. Here they are.<br/>Subscription 1: 1 Year plan. It is active. It ends on January 1, 2027.<br/>Subscription 2: 6 Month plan. It is expired. It ends on March 3, 2026."]
     Q --> Q2["Hears: Press the number of the subscription you would like,<br/>or press 0 to speak with our office."]
     Q2 --> R["Hears: Subscription 1 Year plan. Status active.<br/>From ... to ... Delivery address: ...<br/>Auto renew is on. Card on file ends in 4242."]
-    R --> R2{Ended and<br/>not auto-renewing?}
+    R --> R2{"Ended and<br/>not auto-renewing?"}
     R2 -- Yes --> R3["Hears: This subscription has ended and will not renew by itself.<br/>Would you like to renew it right away?<br/>Press 1 to renew now, or press 2 to hear your other options."]
     R3 -- "1" --> R4["Hears: The renewal price is $120.00 USD,<br/>covering January 1 to December 31.<br/>To renew now and charge the card on file ending in 4242, press 1.<br/>Press 2 to go back without renewing. Press 0 for our office."]
     R4 -- "1" --> R5["Hears: Your subscription has been renewed.<br/>1 Year plan is now active from January 1 to December 31."]
@@ -69,17 +69,28 @@ flowchart TD
     S -- "0" --> AB
     X -- "0" --> AB
     Q2 -- "0" --> AB
-    AB --> AC([Call ends<br/>Thank you for calling Dee Voch. Goodbye.])
+    AB --> AC(["Call ends<br/>Thank you for calling Dee Voch. Goodbye."])
 
     P -- "5" --> A0["Hears: To add another subscription, please enter the 5 digit zip code<br/>for the delivery address. Press 0 for our office."]
     A0 -- "11219" --> A1["Hears: Zip code 11219 is Brooklyn, NY. These are the plans we deliver there.<br/>1. Monthly, 209.00 USD. 2. Six Month, 399.00 USD. 3. Yearly, 749.00 USD."]
     A0 -. "90210" .-> A0b["Hears: ZIP 90210 is outside our delivery area.<br/>→ Office (no plan is read)"]
     A1 --> A2["Hears: Press the number of the plan you would like.<br/>Press 9 to go back to the main menu, or 0 to speak with our office."]
-    A2 -- "1, 2 or 3" --> A2b["Hears: Please say the street address for this delivery.<br/>→ then: the suite, floor or apartment, or say skip."]
-    A2b --> A3["Hears: You are adding Six Month for 399.00 USD.<br/>It starts on December 7, 2026.<br/>It will be delivered to 1312 50th St, Brooklyn, NY 11219.<br/>To add this subscription and charge the card on file ending in 4242, press 1.<br/>To choose a different plan, press 2. For our office, press 0."]
-    A3 -- "1" --> A4["Hears: Your Monthly subscription has been added.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>Press 1 for the main menu, 0 for our office."]
+    A2 -- "1, 2 or 3" --> A2s{"More than one start week<br/>and ask_start is on?"}
+    A2s -. "yes" .-> A2t["Hears: When would you like it to start?<br/>Starting the week of December 7, 2026, press 1.<br/>Starting the week of December 14, 2026, press 2.<br/>Press 9 to choose a different plan, or 0 for our office."]
+    A2t -- "1 or 2" --> A2b
+    A2t -- "9" --> A1
+    A2s -- "no" --> A2b["Hears: Please say the street address for this delivery.<br/>→ then: the suite, floor or apartment, or say skip."]
+    A2b --> A2c{"More than one card<br/>on the account?"}
+    A2c -. "yes" .-> A2d["Hears: You have more than one card on this account.<br/>Card ending in 4242, press 1. Card ending in 1111, press 2.<br/>Press 9 to choose a different plan, or 0 for our office."]
+    A2d -- "1 or 2" --> A3
+    A2d -- "9" --> A1
+    A2c -- "no" --> A3["Hears: You are adding Six Month for 399.00 USD.<br/>It starts on December 7, 2026.<br/>It will be delivered to 1312 50th St, Brooklyn, NY 11219.<br/>To add this subscription and charge the card on file ending in 4242, press 1.<br/>To choose a different plan, press 2. For our office, press 0."]
+    A3 -. "the plan renews itself" .-> A3r["Hears: This plan renews automatically, and the card on file<br/>will be charged again when each term ends.<br/>Then the same 1 / 2 / 0 question."]
+    A3 -- "1" --> A4["Hears: Your order number is 20584.<br/>Your Monthly subscription has been added.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>Press 1 for the main menu, 0 for our office."]
     A3 -- "2" --> A1
     A3 -. "price went up since the quote" .-> A5["Hears: The price for this subscription has just changed,<br/>so nothing has been charged. The new total is 49.00 USD.<br/>Then the new price is read and confirmed again."]
     A5 --> A3
     A3 -. "card declined" .-> A6["Hears: The card on file could not be charged,<br/>so the subscription was not added. → Office"]
     A3 -. "no card / expired card" .-> A7["Hears: There is no card on this account ... → Office"]
+    A3 -. "charged but not saved /<br/>create incomplete" .-> A8["Hears: The payment went through, but the subscription could not<br/>be finished, so the office will finish it. Nothing is charged twice.<br/>→ Office"]
+    A3 -. "session expired" .-> A9["Hears: Your session has expired. We need to verify you again.<br/>→ verification code, then the main menu (nothing was charged)"]

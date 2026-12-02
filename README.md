@@ -17,6 +17,52 @@ the quote/create response fields are confirmed on dev
 implemented, so those callers are transferred to the office — see **Signup and
 additional subscriptions** below.
 
+## What changed in 1.8.4 (which card, which week, and saying it out loud)
+
+Four gaps that only showed up once the payloads were in hand — the flow charged a
+card the caller never chose, never mentioned that a plan renews itself, blamed
+the address when the *session* was the problem, and left the zone's start weeks
+and savings unused.
+
+- **More than one card is now a question, not a guess.** `GET customers/{id}`
+  returns `cards[]` with no `default` flag, so with two cards the old "first
+  unexpired" rule silently picked one. The confirm screen now reads the cards out
+  by last four — *"Card ending in 4242, press 1. Card ending in 1111, press 2."*
+  — and the charge uses the one keyed. `subscription.card_id` still pins a card
+  (and skips the question), the API's own default flag wins when it sends one,
+  and `subscription.ask_card = false` restores the old behaviour. The customer
+  record is read once per call and only ids, last four and expiry are kept in
+  call state.
+- **An auto-renewing plan is said before the charge.** When `auto_renew` is on
+  for the chosen cycle (`auto_renew_required`, or forced by config), the confirm
+  screen adds *"This plan renews automatically, and the card on file will be
+  charged again when each term ends."* (`add_renews_note`).
+- **A refused session re-verifies.** `POST /quote` and the create are the first
+  calls that need the caller's session; a `403 not_your_account`, `401`,
+  `session_required` or `invalid_session` now sends the caller back through
+  verification (`session_expired`), instead of the old
+  "could not price this address" → re-dictate the street, which lost the odd
+  caller whose token had simply aged out.
+- **The zone's start weeks and savings are used.** `subscription.ask_start`
+  offers `start_weeks[]` as a menu (*"Starting the week of December 7, 2026,
+  press 1"*, capped by `max_start_weeks`), and the chosen date is both what the
+  confirm screen says and the `start` the create sends. Plans read out their term
+  (`add_plan_item_weeks`) and, when the zone states one, the saving
+  (`add_plan_item_saved`).
+- **The receipt names the order.** The success screen can say *"Your order number
+  is 20584."* (`add_success_order`, `{order}`), which is what the office needs
+  when the caller rings back about the charge.
+
+`docs/flow.mmd` and `docs/flow-enduser.mmd` are updated for all of it, including
+the `complete: false` and unconfirmed-outcome branches the 1.8.3 code already
+had.
+
+While updating them: **`docs/flow.mmd` did not parse in Mermaid 11 at all** —
+unquoted labels containing `(` (e.g. `6 Cancel (office)`) are a parse error, so
+Admin → *Call flow* → technical view was showing a Mermaid error instead of the
+chart. Every node label in both files is now quoted, and both charts parse with
+`mermaid@11` (checked with `mermaid.parse`).
+
 ## What changed in 1.8.3 (the create response: complete, total_charged, order id)
 
 A dev create returned `201` with a real subscription (`id`, `status: upcoming`,
@@ -136,7 +182,8 @@ and keeps the same guarantees around the charge.
   contain digits.
 - `subscription.*` keeps every path and field name configurable
   (`zones_path`, `quote_path`, `create_path`, `card_field`, `card_id_field`,
-  `expected_total_field`, `start`, `auto_renew`, `max_plans`, `card_id`), so a
+  `expected_total_field`, `start`, `auto_renew`, `max_plans`, `card_id`,
+  `ask_card`, `ask_start`, `max_start_weeks`), so a
   different wrapper is a config change, not a code change.
   `features.add_subscription_enabled` stays the switch; nothing here has been
   run against dev yet, so leave it `false` until the probe below is done.
@@ -690,10 +737,13 @@ php tests/regression.php
 ```
 
 - `tests/add-flow.php` — the add-a-subscription flow end to end: ZIP → zone
-  plans → address by voice → `POST /quote` → confirm → create, plus the price
-  guard, declines, unknown outcomes, missing/expired cards, a create that
-  answers `complete: false`, a `total_charged` that differs from the quote, and
-  the feature switch. 117 checks.
+  plans → (start week) → address by voice → `POST /quote` → (card picker) →
+  confirm → create, plus the price guard, declines, unknown outcomes,
+  missing/expired cards, two cards on file (picked, pinned, `ask_card` off, a
+  key that is not on the menu), an auto-renewing cycle's disclosure, a quote
+  refused with `not_your_account`, the `ask_start` menu and the `start` it
+  sends, a create that answers `complete: false`, a `total_charged` that differs
+  from the quote, and the feature switch. 157 checks.
 - `tests/regression.php` — address change, renewal, cancel handoff, the
   `subscription.*` config switches (including `start`), promo notes, a card-free
   quote, and that a call keeps its state across screens. 43 checks.
@@ -809,7 +859,10 @@ Everything is configurable — no code edits needed for normal changes:
   `max_plans` (≤ 8), `quote_path` + `quote_body` + `send_customer_id`,
   `create_path`/`create_method` + `body`, `card_field`/`card_id_field` (where a
   saved card id goes), `card_id` (pin one card; 0 = default, else first
-  unexpired), `expected_total_field`, `recheck_quote` (re-quote and compare right
+  unexpired), `ask_card` (with 2+ usable cards and no pin, read them out and let
+  the caller choose; `false` = never ask), `ask_start` + `max_start_weeks`
+  (offer the zone's `start_weeks[]` as a menu), `expected_total_field`,
+  `recheck_quote` (re-quote and compare right
   before charging), `start` (`'quote'` (default) = the date the caller heard,
   falling back to the zone's next start week; `'zone'` = always the zone's next
   start week; `''` = API decides; or a literal date),
@@ -853,8 +906,17 @@ prompt list.
 Placeholders replaced at runtime: `{name} {phone} {email} {count} {options}
 {number} {plan} {status} {start} {end} {end_note} {address} {auto_renew} {card}
 {price} {currency} {purpose} {warnings} {attempts_left} {message} {zip} {city}
-{state}`. Missing translations
-fall back to English. **Please have a native speaker review the Yiddish and
+{state} {weeks} {issues} {percent_saved} {label} {date} {order}`. Missing
+translations fall back to English.
+
+Prompts added in 1.8.4: `add_plan_item_weeks` and `add_plan_item_saved` (a plan
+line that states the term / the saving), `add_start_header`, `add_start_item`,
+`add_start_item_named`, `add_start_prompt`, `add_start_chosen` (the start-week
+menu), `add_card_header`, `add_card_item`, `add_card_item_plain`,
+`add_card_menu` (which card), `add_renews_note` (the auto-renew disclosure) and
+`add_success_order` (the order number on the receipt). Each falls back: if a
+line is missing, the plainer prompt is used and nothing is read out as a key
+name. **Please have a native speaker review the Yiddish and
 Hebrew prompts** — they are drafts.
 
 ### Edit scripts + upload audio in the web UI
@@ -900,8 +962,13 @@ in a renewal, and the delivery address is captured by voice. The flow is
    other failure says so and transfers.
 2. **The plans in that zone** (`add_plan`). `data.plans[]`, up to
    `subscription.max_plans` (max 8, because 9 is the main menu), each read out
-   with its price. The caller picks one by number; what is sent is its
-   `cycle_id`. `9` goes back to the main menu.
+   with its price, and its term and saving when the zone sends them. The caller
+   picks one by number; what is sent is its `cycle_id`. `9` goes back to the
+   main menu.
+   With `subscription.ask_start` on and more than one `start_weeks[]`, the
+   caller then picks the week to start (`add_start`, capped by
+   `max_start_weeks`): that date is what the confirm screen says and what the
+   create sends as `start`.
 3. **The delivery address** (`addr_line1`, `addr_line2`, and `addr_city`/
    `addr_state` only when the zone did not supply them). Street is required, the
    suite is optional ("skip"). The ZIP is the one that was already served.
@@ -911,8 +978,12 @@ in a renewal, and the delivery address is captured by voice. The flow is
    *"You are adding Six Month for 399.00 USD … It will be delivered to 1312 50th
    St, Brooklyn, NY 11219. To add this subscription and charge the card on file
    ending in 4242, press 1."* `2` returns to the plan list, `0` transfers.
+   A cycle that renews itself adds one line before the question
+   (`add_renews_note`). A `401`/`403`/`not_your_account` answer here is treated
+   as an expired session, not a bad address.
 5. **`POST /customers/{id}/subscriptions`** with the same `subscriptions[]`
-   plus `start` (the zone's `first_start_week` by default) and `auto_renew`
+   plus `start` (the week the caller picked, else the date the quote gave, else
+   the zone's `first_start_week`) and `auto_renew`
    (on when `plans[].auto_renew_required` says so), `card: {card_id}` from the
    customer's saved cards, `expected_total` as a JSON number, and a fresh
    `Idempotency-Key`.
@@ -928,9 +999,11 @@ The card is a **saved card id**: the IVR never asks for, sends or stores a card
 number, expiry or CVC. If the account has no usable card, the caller hears why
 and is transferred *before* the confirm prompt.
 
-Which card is charged: `subscription.card_id` when pinned, otherwise the
-default card on the account, otherwise the first unexpired one — and the confirm
-screen names its last four, so the caller hears what will be charged.
+Which card is charged: `subscription.card_id` when pinned, otherwise the card
+the caller picks when the account has more than one (`subscription.ask_card`,
+the menu names every card by its last four), otherwise the card the API flags as
+default, otherwise the first unexpired one. Whatever is chosen is named on the
+confirm screen, so the caller hears what will be charged before keying 1.
 
 Turn it off with `features.add_subscription_enabled = false`.
 

@@ -1,44 +1,44 @@
 flowchart TD
-    Start([Caller arrives<br/>NmsAni = caller ID]) --> Lang[Language menu<br/>1 English · 2 Yiddish · 3 Hebrew]
+    Start(["Caller arrives<br/>NmsAni = caller ID"]) --> Lang["Language menu<br/>1 English · 2 Yiddish · 3 Hebrew"]
     Lang --> Lookup["POST /callers/lookup"]
-    Lookup --> IsCustomer{is_customer?}
-    IsCustomer -- No --> NotFound[Not found<br/>Transfer to office]
-    IsCustomer -- Yes --> HasEmail{Email on file?}
-    HasEmail -- Yes --> Channel[Choose channel<br/>1 Text · 2 Email]
+    Lookup --> IsCustomer{"is_customer?"}
+    IsCustomer -- No --> NotFound["Not found<br/>Transfer to office"]
+    IsCustomer -- Yes --> HasEmail{"Email on file?"}
+    HasEmail -- Yes --> Channel["Choose channel<br/>1 Text · 2 Email"]
     HasEmail -- No --> SendSMS["POST /verifications<br/>type=phone"]
     Channel --> SendCode["POST /verifications<br/>type=phone or email<br/>(one retry on timeout/5xx)"]
-    SendSMS --> SendOK{Sent?}
-    SendSMS -. "no: not a throttle / 429" .-> SendRetry[Say it could not be sent<br/>1 try again · 0 Office]
+    SendSMS --> SendOK{"Sent?"}
+    SendSMS -. "no: not a throttle / 429" .-> SendRetry["Say it could not be sent<br/>1 try again · 0 Office"]
     SendRetry -- "1" --> SendCode
-    SendOK -- Yes --> EnterCode[Enter 6-digit code<br/>DTMF · patience 6s<br/>partial entries are completed, not rejected]
+    SendOK -- Yes --> EnterCode["Enter 6-digit code<br/>DTMF · patience 6s<br/>partial entries are completed, not rejected"]
     SendCode --> SendOK
     EnterCode --> Check["POST /verifications/{id}/check"]
-    Check --> CodeOK{Code OK?}
-    CodeOK -- Wrong --> Wrong[Wrong code<br/>attempts_left → re-enter]
+    Check --> CodeOK{"Code OK?"}
+    CodeOK -- Wrong --> Wrong["Wrong code<br/>attempts_left → re-enter"]
     Wrong --> EnterCode
-    CodeOK -- Expired --> Resend[Code expired<br/>send new code]
+    CodeOK -- Expired --> Resend["Code expired<br/>send new code"]
     Resend --> EnterCode
-    CodeOK -- OK --> Multi{More than<br/>one customer?}
-    Multi -- Yes --> PickCustomer[Choose customer<br/>1..N]
-    Multi -- No --> MainMenu[Main menu<br/>1 Subscriptions · 2 Address · 3 Auto-renew<br/>4 Renewal · 5 Add a subscription<br/>6 Cancel (office) · 0 Office]
+    CodeOK -- OK --> Multi{"More than<br/>one customer?"}
+    Multi -- Yes --> PickCustomer["Choose customer<br/>1..N"]
+    Multi -- No --> MainMenu["Main menu<br/>1 Subscriptions · 2 Address · 3 Auto-renew<br/>4 Renewal · 5 Add a subscription<br/>6 Cancel (office) · 0 Office"]
     PickCustomer --> MainMenu
 
     MainMenu -- "1" --> ListSubs["GET /customers/{id}/subscriptions"]
-    ListSubs --> SubCount[Say count<br/>+ read each subscription<br/>number, plan, status, end]
-    SubCount --> PickSub[Choose subscription<br/>1..N · 0 Office]
+    ListSubs --> SubCount["Say count<br/>+ read each subscription<br/>number, plan, status, end"]
+    SubCount --> PickSub["Choose subscription<br/>1..N · 0 Office"]
     PickSub --> Detail["GET .../subscriptions/{sid}<br/>read plan, dates, address, card"]
     Detail --> NeedsRenew{"can.renew_now?"}
-    NeedsRenew -- Yes --> RenewNow[Hear detail<br/>1 Renew now · 2 Other options]
+    NeedsRenew -- Yes --> RenewNow["Hear detail<br/>1 Renew now · 2 Other options"]
     RenewNow -- "1" --> RenewFlow["GET .../renewal<br/>read price + dates"]
     RenewNow -- "2" --> SubMenu
-    NeedsRenew -- No --> SubMenu[Sub menu<br/>1 What it includes · 2 Address<br/>3 Auto-renew · 4 Renewal price<br/>5 Main menu · 0 Office]
+    NeedsRenew -- No --> SubMenu["Sub menu<br/>1 What it includes · 2 Address<br/>3 Auto-renew · 4 Renewal price<br/>5 Main menu · 0 Office"]
 
-    SubMenu -- "1" --> Purpose[Hear what the<br/>subscription includes]
+    SubMenu -- "1" --> Purpose["Hear what the<br/>subscription includes"]
     Purpose --> SubMenu
 
     MainMenu -- "2" --> AddrList["GET subscriptions<br/>(pick one)"]
     SubMenu -- "2" --> AddrList
-    AddrList --> AddrZIP[ZIP code<br/>5 digits, keypad]
+    AddrList --> AddrZIP["ZIP code<br/>5 digits, keypad"]
     AddrZIP --> ZipLookup{"GET /zones/{zip}<br/>(authoritative)"}
     ZipLookup -- "city + state found" --> AddrStreet["Street address<br/>speech"]
     ZipLookup -- "not found / error" --> AddrStreet
@@ -52,16 +52,16 @@ flowchart TD
     AddrCity --> AddrConfirm
     AddrState --> AddrConfirm
     AddrConfirm -- "1" --> AddrPatch["PATCH .../subscriptions/{sid}<br/>delivery"]
-    AddrPatch --> AddrDone[Address updated<br/>+ warnings → Back]
+    AddrPatch --> AddrDone["Address updated<br/>+ warnings → Back"]
     AddrConfirm -- "2" --> AddrZIP
     AddrConfirm -- "3" --> Back
 
     MainMenu -- "3" --> AutoList["GET subscriptions<br/>(pick one)"]
     SubMenu -- "3" --> AutoList
     AutoList --> AutoShow["GET .../subscriptions/{sid}<br/>read current auto-renew"]
-    AutoShow --> AutoMenu[1 Turn on · 2 Turn off<br/>3 Main menu · 0 Office]
+    AutoShow --> AutoMenu["1 Turn on · 2 Turn off<br/>3 Main menu · 0 Office"]
     AutoMenu -- "1 or 2" --> AutoPatch["PATCH .../subscriptions/{sid}<br/>auto_renew"]
-    AutoPatch --> AutoDone[Auto-renew updated<br/>+ warnings → Back]
+    AutoPatch --> AutoDone["Auto-renew updated<br/>+ warnings → Back"]
     AutoMenu -- "3" --> Back
 
     MainMenu -- "4" --> RenList["GET subscriptions<br/>(pick one)"]
@@ -69,46 +69,58 @@ flowchart TD
     RenList --> RenQuote["GET .../subscriptions/{sid}/renewal<br/>read price + dates + warnings"]
     RenewFlow --> RenQuote
     RenQuote --> RenCard{"card expired<br/>or missing?"}
-    RenCard -- "yes" --> RenNoCard[Say why<br/>Transfer to office]
-    RenCard -- "no" --> RenConfirm[Read quote + warnings<br/>1 Charge card on file · 2 Back · 0 Office<br/>fresh UUID key]
+    RenCard -- "yes" --> RenNoCard["Say why<br/>Transfer to office"]
+    RenCard -- "no" --> RenConfirm["Read quote + warnings<br/>1 Charge card on file · 2 Back · 0 Office<br/>fresh UUID key"]
     RenConfirm -- "1" --> RenRecheck["GET .../renewal<br/>quote still the same?"]
     RenRecheck -- "changed" --> RenConfirm
     RenRecheck -- "same" --> RenCharge["POST .../{sid}/renew<br/>+ expected_amount · same key on retry"]
-    RenCharge -- OK --> RenDone[Renewed<br/>new start/end → Back]
+    RenCharge -- OK --> RenDone["Renewed<br/>new start/end → Back"]
     RenCharge -- "409 price_changed" --> RenConfirm
     RenCharge -- "409 request_in_progress" --> RenCharge
     RenCharge -- "timeout (unknown)" --> RenCharge
-    RenCharge -- "charged_not_saved" --> RenNotSaved[Payment taken<br/>Office finishes → Transfer]
-    RenCharge -- "declined / no card" --> RenDeclined[Say why<br/>Transfer to office]
+    RenCharge -- "charged_not_saved" --> RenNotSaved["Payment taken<br/>Office finishes → Transfer"]
+    RenCharge -- "declined / no card" --> RenDeclined["Say why<br/>Transfer to office"]
     RenConfirm -- "2" --> Back
 
     MainMenu -- "5" --> AddZip["Ask delivery ZIP (keypad)<br/>GET /zones/{zip}"]
-    AddZip -- "404 zip_not_served" --> AddNoZone[Say the ZIP is not served<br/>→ Office (no plan is read)]
-    AddZip -- "no plans / error" --> AddNone[Say so<br/>→ Office]
-    AddZip -- "plans[]" --> AddPlans[Read plans 1..8<br/>cycle_id + name + price]
-    AddPlans -- "1..8 (cycle_id)" --> AddAddr["Street (speech)<br/>Suite (speech, or skip)<br/>city/state from the zone"]
+    AddZip -- "404 zip_not_served" --> AddNoZone["Say the ZIP is not served<br/>→ Office (no plan is read)"]
+    AddZip -- "no plans / error" --> AddNone["Say so<br/>→ Office"]
+    AddZip -- "plans[]" --> AddPlans["Read plans 1..8<br/>cycle_id + name + price<br/>+ term and saving when sent"]
+    AddPlans -- "1..8 (cycle_id)" --> AddStartQ{"ask_start and the zone<br/>offers more than one<br/>start week?"}
+    AddStartQ -- "no" --> AddAddr
+    AddStartQ -- "yes" --> AddStart["Read the start weeks<br/>1..8 · 9 Plans · 0 Office"]
+    AddStart -- "1..8" --> AddAddr
+    AddStart -- "9" --> AddPlans
+    AddStart -- "0" --> Transfer
     AddPlans -- "9" --> MainMenu
     AddPlans -- "0" --> Transfer
-    AddAddr --> AddQuote["POST /quote<br/>customer_id + subscriptions[{zip,<br/>cycle_id, delivery}]"]
-    AddQuote -- "card expired / missing" --> AddNoCard[Say why<br/>→ Office]
-    AddQuote -- "quoted" --> AddConfirm[Read total, dates, address, card<br/>1 Add + charge card on file · 2 Another plan · 0 Office<br/>fresh UUID key]
+    AddAddr["Street (speech)<br/>Suite (speech, or skip)<br/>city/state from the zone"] --> AddQuote["POST /quote<br/>customer_id + subscriptions[{zip,<br/>cycle_id, delivery}]"]
+    AddQuote -- "401 / 403 / session_required<br/>not_your_account" --> SessionAgain["Drop the session<br/>Re-verify, then back to the menu"]
+    AddQuote -- "card expired / missing" --> AddNoCard["Say why<br/>→ Office"]
+    AddQuote -- "quoted" --> AddCardQ{"2+ usable cards<br/>and no pinned card_id?"}
+    AddCardQ -- "yes (ask_card)" --> AddCard["Read the cards out<br/>by last four<br/>1..N · 9 Plans · 0 Office"]
+    AddCard -- "1..N" --> AddConfirm
+    AddCard -- "9" --> AddPlans
+    AddCard -- "0" --> Transfer
+    AddCardQ -- "no" --> AddConfirm["Read total, dates, address, card<br/>+ the auto-renew line when<br/>auto_renew is on<br/>1 Add + charge card on file · 2 Another plan · 0 Office<br/>fresh UUID key"]
     AddConfirm -- "2" --> AddPlans
     AddConfirm -- "1" --> AddRecheck["POST /quote again<br/>compare totals"]
     AddRecheck -- "total moved" --> AddConfirm
     AddRecheck -- "same total" --> AddCreate["POST /customers/{id}/subscriptions<br/>subscriptions[{zip, cycle_id, delivery,<br/>start, auto_renew}] + card{card_id}<br/>+ expected_total (number)<br/>same key on retry"]
-    AddCreate -- OK --> AddDone[Added<br/>plan + dates → Back]
-    AddCreate -- "price_changed" --> AddQuote
+    AddCreate -- "OK, complete:true" --> AddDone["Added + order number<br/>plan + dates → Back"]
+    AddCreate -- "OK, complete:false" --> AddNotSaved
+    AddCreate -- "price_changed /<br/>expected_total mismatch" --> AddQuote
     AddCreate -- "409 request_in_progress" --> AddCreate
     AddCreate -- "timeout (unknown)" --> AddCreate
-    AddCreate -- "charged_not_saved" --> AddNotSaved[Payment taken<br/>Office finishes → Transfer]
-    AddCreate -- "declined / no card" --> AddDeclined[Say why<br/>→ Office]
-    AddCreate -- "429" --> Busy[Busy<br/>→ Office]
+    AddCreate -- "charged_not_saved" --> AddNotSaved["Payment taken<br/>Office finishes → Transfer"]
+    AddCreate -- "declined / no card /<br/>other 4xx" --> AddDeclined["Say why<br/>→ Office"]
+    AddCreate -- "429" --> Busy["Busy<br/>→ Office"]
 
     SubMenu -- "5" --> MainMenu
-    AddrDone --> Back[Back menu<br/>1 Main menu · 0 Office]
+    AddrDone --> Back["Back menu<br/>1 Main menu · 0 Office"]
     AutoDone --> Back
     Back -- "1" --> MainMenu
-    Back -- "0" --> Transfer[Transfer to office<br/>Forward]
+    Back -- "0" --> Transfer["Transfer to office<br/>Forward"]
     MainMenu -- "0" --> Transfer
-    Transfer --> End([End call<br/>DELETE /session])
+    Transfer --> End(["End call<br/>DELETE /session"])
     NotFound --> End

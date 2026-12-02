@@ -267,6 +267,15 @@ return [
         // Pin one saved card by id; 0 = the default card, else the first
         // unexpired one on the account.
         'card_id' => 0,
+        // With more than one usable card and no pin, read the cards out and let
+        // the caller pick (by last four) instead of charging one arbitrarily.
+        // false = always use card_id / the default / the first unexpired card.
+        'ask_card' => true,
+        // Offer the zone's start weeks. Off by default: the first week is what
+        // the API starts on anyway, so only callers who want to choose should be
+        // asked. max_start_weeks caps the list (0 = every week the zone sends).
+        'ask_start' => false,
+        'max_start_weeks' => 0,
         // Send the total the caller agreed to as a JSON number, so the API can
         // refuse a different total instead of charging it.
         'expected_total_field' => 'expected_total',

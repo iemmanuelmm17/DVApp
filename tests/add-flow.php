@@ -359,7 +359,174 @@ check('a different charged total is still announced', str_contains(said($xml), '
 check('a different charged total is logged', str_contains(ivr_log_since($offset), 'charged a different total'), ivr_log_since($offset));
 
 // ===========================================================================
-// 9. Switching the feature off still hands the caller over
+// 10. Two cards on file: the caller picks, nothing is charged by guesswork
+// ===========================================================================
+$twoCards = ['cards' => [
+    ['id' => 77, 'last_four' => '4242', 'expired' => false, 'default' => true],
+    ['id' => 88, 'last_four' => '1111', 'expired' => false],
+]];
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345', StubApi::ok($twoCards));
+toConfirm($sim);
+$xml = $sim->speech('skip');
+eq('two cards ask which one before confirming', 'add_card', nextStep($xml));
+$words = said($xml);
+check('the first card is read by its last four', str_contains($words, '4242'), $words);
+check('the second card is read by its last four', str_contains($words, '1111'), $words);
+check('the picker does not confirm a charge yet', !str_contains($words, 'To add this subscription'), $words);
+check('no confirmation key is minted before a card is chosen', (string)($sim->state()['add_key'] ?? '') === '', (string)($sim->state()['add_key'] ?? ''));
+check('the picker makes no create call', $sim->api->callsTo('subscriptions') === []);
+
+$xml = $sim->dtmf('2');
+eq('a card choice leads to the confirm screen', 'add_confirm', nextStep($xml));
+$words = said($xml);
+check('the chosen card is the one named', str_contains($words, '1111'), $words);
+eq('the chosen card is held in call state', 88, (int)($sim->state()['add_card']['id'] ?? 0));
+check('choosing a card mints a confirmation key', (string)($sim->state()['add_key'] ?? '') !== '');
+
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(['complete' => true, 'subscriptions' => [['id' => 556]]]));
+$sim->dtmf('1');
+$create = (array)$sim->api->lastCall('customers/12345/subscriptions');
+eq('the create charges the card the caller picked', 88, (int)($create['body']['card']['card_id'] ?? 0));
+$fetches = array_values(array_filter(
+    $sim->api->calls,
+    static fn(array $c): bool => (string)($c['path'] ?? '') === 'customers/12345'
+));
+eq('the customer record is read once, not once per screen', 1, count($fetches));
+
+// A card number that is not on the menu is refused, not mapped to the nearest.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345', StubApi::ok($twoCards));
+toConfirm($sim);
+$sim->speech('skip');
+$xml = $sim->dtmf('7');
+eq('a card number that is not on the menu stays on the picker', 'add_card', nextStep($xml));
+check('an unknown card key is refused', str_contains(strtolower(said($xml)), 'did not understand'), said($xml));
+check('an unknown card key makes no create call', $sim->api->callsTo('subscriptions') === []);
+
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345', StubApi::ok($twoCards));
+toConfirm($sim);
+$xml = $sim->dtmf('9');
+eq('9 on the card picker goes back to the plans', 'add_plan', nextStep($xml));
+
+// Operators who do not want the question switch it off: the default card wins.
+$sim = new Sim(['subscription' => ['ask_card' => false]]);
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345', StubApi::ok($twoCards));
+toConfirm($sim);
+$xml = $sim->speech('skip');
+eq('ask_card off goes straight to the confirm screen', 'add_confirm', nextStep($xml));
+eq('ask_card off uses the default card', 77, (int)($sim->state()['add_card']['id'] ?? 0));
+
+// A pinned card beats both the default and the question.
+$sim = new Sim(['subscription' => ['card_id' => 88]]);
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345', StubApi::ok($twoCards));
+toConfirm($sim);
+$xml = $sim->speech('skip');
+eq('a pinned card is used without asking', 'add_confirm', nextStep($xml));
+eq('the pinned card is the one charged', 88, (int)($sim->state()['add_card']['id'] ?? 0));
+
+// ===========================================================================
+// 11. A refused session re-verifies instead of blaming the address
+// ===========================================================================
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::fail(403, 'not_your_account', 'not your account'));
+$sim->api->queue('lookup', StubApi::ok(['is_customer' => true, 'has_email_on_file' => true]));
+$sim->dtmf('5');
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('1312 50th street');
+$xml = $sim->speech('skip');
+check('not_your_account does not return to the address', nextStep($xml) !== 'addr_line1', nextStep($xml));
+check('the caller is told the session ended', str_contains(strtolower(said($xml)), 'session'), said($xml));
+eq('the session token is dropped', '', (string)($sim->state()['session_token'] ?? ''));
+check('no card from the old session is kept', !isset($sim->state()['cards_cache']));
+check('a refused quote makes no create call', $sim->api->callsTo('subscriptions') === []);
+
+// ===========================================================================
+// 12. An auto-renewing cycle is said out loud before the charge
+// ===========================================================================
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 34, 'currency' => 'USD']));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+$sim->dtmf('5');
+$sim->dtmf('11219');
+$sim->dtmf('4');
+$sim->speech('1312 50th street');
+$xml = $sim->speech('skip');
+eq('the auto-renew cycle reaches the confirm screen', 'add_confirm', nextStep($xml));
+$words = said($xml);
+check('the caller is told the plan renews automatically', str_contains($words, 'renews automatically'), $words);
+check('the caller is told the card will be charged again', str_contains($words, 'charged again'), $words);
+
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+toConfirm($sim);
+$xml = $sim->speech('skip');
+check('a non-renewing plan says nothing about renewing', !str_contains(said($xml), 'renews automatically'), said($xml));
+
+// ===========================================================================
+// 13. The zone's start weeks, when they are asked for
+// ===========================================================================
+$sim = new Sim(['subscription' => ['ask_start' => true]]);
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+toConfirm($sim, '1');
+$state = $sim->state();
+eq('the start weeks are kept from the zone', 2, count($state['add_start_weeks'] ?? []));
+
+$sim = new Sim(['subscription' => ['ask_start' => true]]);
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->dtmf('5');
+$sim->dtmf('11219');
+$xml = $sim->dtmf('2');
+eq('ask_start asks for the start week after the plan', 'add_start', nextStep($xml));
+$words = said($xml);
+check('the first start week is read as a date', str_contains($words, 'December 7, 2026'), $words);
+check('the second start week is read as a date', str_contains($words, 'December 14, 2026'), $words);
+
+$xml = $sim->dtmf('2');
+eq('a start week leads to the address', 'addr_line1', nextStep($xml));
+eq('the chosen start week is held', '2026-12-14', (string)($sim->state()['add_start'] ?? ''));
+check('the chosen week is read back', str_contains(said($xml), 'December 14, 2026'), said($xml));
+
+$sim->speech('1312 50th street');
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD', 'start' => '2026-12-07']));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+$xml = $sim->speech('skip');
+eq('the chosen start week reaches the confirm screen', 'add_confirm', nextStep($xml));
+check('the confirm screen reads the chosen week, not the quote\'s', str_contains(said($xml), 'December 14, 2026'), said($xml));
+
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(['complete' => true, 'subscriptions' => [['id' => 557]]]));
+$sim->dtmf('1');
+$create = (array)$sim->api->lastCall('customers/12345/subscriptions');
+eq('the create sends the chosen start date', '2026-12-14', (string)($create['body']['subscriptions'][0]['start'] ?? ''));
+
+// ask_start off (the default) never adds a step.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->dtmf('5');
+$sim->dtmf('11219');
+$xml = $sim->dtmf('2');
+eq('ask_start off goes straight to the address', 'addr_line1', nextStep($xml));
+
+// ===========================================================================
+// 14. Switching the feature off still hands the caller over
 // ===========================================================================
 $sim = new Sim(['features' => ['add_subscription_enabled' => false]]);
 $xml = $sim->dtmf('5');

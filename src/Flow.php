@@ -66,10 +66,12 @@ final class Flow
             'renewal' => '19. Renewal price',
             'add_zip' => '20. Add a subscription: delivery ZIP',
             'add_plan' => '21. Add a subscription: choose a plan',
-            'add_confirm' => '22. Add a subscription: confirm the charge',
-            'back' => '23. Back menu',
-            'transfer' => '24. Transfer to office',
-            'goodbye' => '25. Hang up / goodbye',
+            'add_start' => '22. Add a subscription: choose the start week (ask_start)',
+            'add_card' => '23. Add a subscription: choose the card (2+ cards)',
+            'add_confirm' => '24. Add a subscription: confirm the charge',
+            'back' => '25. Back menu',
+            'transfer' => '26. Transfer to office',
+            'goodbye' => '27. Hang up / goodbye',
         ];
     }
 
@@ -336,6 +338,8 @@ final class Flow
             'renewal' => $this->stepRenewal($state, $key),
             'add_zip' => $this->stepAddZip($state, $digits, $key),
             'add_plan' => $this->stepAddPlan($state, $digits, $key),
+            'add_card' => $this->stepAddCard($state, $digits, $key),
+            'add_start' => $this->stepAddStart($state, $digits, $key),
             'add_confirm' => $this->stepAddConfirm($state, $digits, $key),
             'back' => $this->stepBack($state, $digits, $key),
             'transfer' => $this->transfer($state, $key),
@@ -727,6 +731,9 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             }
             if (count($state['customers']) === 1) {
                 $state['customer_id'] = (int)($state['customers'][0]['id'] ?? 0);
+                // A different account than any earlier attempt in this call:
+                // the card list held for it must not be reused.
+                unset($state['cards_cache']);
                 $state['customer_name'] = (string)($state['customers'][0]['name'] ?? '');
             }
             return $this->goMainMenu($state, $key);
@@ -806,6 +813,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         $index = (int)$digits - 1;
         if (isset($customers[$index])) {
             $state['customer_id'] = (int)($customers[$index]['id'] ?? 0);
+            unset($state['cards_cache']);
             $state['customer_name'] = (string)($customers[$index]['name'] ?? '');
             return $this->goMainMenu($state, $key);
         }
@@ -1047,6 +1055,10 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         $lang = (string)$state['language'];
         $state['session_token'] = '';
         $state['customer_id'] = 0;
+        // Re-verification may land on a different account: no card from the old
+        // session may be charged after it.
+        unset($state['cards_cache']);
+        $state['add_card'] = [];
         $this->save($state, 'lookup', $key);
         // Single <Response>: say the message, then re-run lookup inline.
         $ani = (string)($state['ani'] ?? '');
@@ -1546,6 +1558,8 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         ];
         $state['address_mode'] = 'add';
         $state['add_plans'] = $plans;
+        $state['add_start_weeks'] = $this->addStartWeeks($zone);
+        $state['add_start'] = '';
         $state['add_quote'] = [];
         $state['add_key'] = '';
         $verbs = [];
@@ -1554,7 +1568,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         }
         $verbs[] = $this->say('add_plans_header', $lang);
         foreach ($plans as $index => $plan) {
-            $verbs[] = $this->say('add_plan_item', $lang, $this->planVars($plan, $index + 1));
+            $verbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
         }
         $verbs[] = $this->gatherDtmf('add_plan', '1', 'add_plan_prompt', $lang);
         $this->save($state, 'add_plan', $key);
@@ -1597,6 +1611,9 @@ private function stepSubAction(array $state, string $digits, string $key): strin
                 'currency' => $currency !== '' ? $currency : strtoupper((string)($row['currency'] ?? '')),
                 'weeks' => (int)($row['weeks'] ?? 0),
                 'issues' => (int)($row['publications'] ?? 0),
+                // The zone only states a saving on some cycles; 0 means "not
+                // stated", never "no saving".
+                'percent_saved' => is_numeric($row['percent_saved'] ?? null) ? (int)$row['percent_saved'] : 0,
                 'auto_renew_required' => !empty($row['auto_renew_required']),
                 'zip' => $zip,
             ];
@@ -1617,7 +1634,26 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             'currency' => (string)($plan['currency'] ?? ''),
             'weeks' => (string)(int)($plan['weeks'] ?? 0),
             'issues' => (string)(int)($plan['issues'] ?? 0),
+            'percent_saved' => (string)(int)($plan['percent_saved'] ?? 0),
         ];
+    }
+
+    /**
+     * How to read one cycle out. The zone states the term (and, on some cycles,
+     * the saving); a script that has the richer line is used, otherwise the
+     * plain line is said. A missing key falls back instead of being read out as
+     * its own name.
+     * @param array<string,mixed> $plan
+     */
+    private function planItemVerb(array $plan, int $number, string $lang): string
+    {
+        if ((int)($plan['percent_saved'] ?? 0) > 0 && $this->scriptEntry('add_plan_item_saved', $lang) !== null) {
+            return 'add_plan_item_saved';
+        }
+        if ((int)($plan['weeks'] ?? 0) > 0 && $this->scriptEntry('add_plan_item_weeks', $lang) !== null) {
+            return 'add_plan_item_weeks';
+        }
+        return 'add_plan_item';
     }
 
     /**
@@ -1651,15 +1687,127 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $state['add_cycle'] = $plans[$index];
         $state['add_quote'] = [];
         $state['add_key'] = '';
+        $state['add_card'] = [];
+        if ($this->shouldAskStart($state)) {
+            return $this->showAddStart($state, $key);
+        }
+        return $this->xml->response($this->beginAddAddress($state, $key));
+    }
+
+    /**
+     * The start weeks the zone publishes, as {date, label}. Only rows with a
+     * real date are kept: a week the API cannot start on is not a choice.
+     * @param array<string,mixed> $zone
+     * @return list<array{date:string,label:string}>
+     */
+    private function addStartWeeks(array $zone): array
+    {
+        $out = [];
+        foreach ($this->listOfArrays($zone['start_weeks'] ?? []) as $row) {
+            $date = trim((string)($row['date'] ?? ''));
+            if ($date === '' || strtotime($date) === false) {
+                continue;
+            }
+            // Labels often carry the date again ("... - 2026-12-07"); the date
+            // is spoken from `date`, so only the name is kept.
+            $label = trim((string)($row['label'] ?? ''));
+            $label = trim((string)preg_replace('/[\s\-–—,:]*\d{4}-\d{2}-\d{2}\s*$/u', '', $label));
+            $out[] = ['date' => $date, 'label' => $label];
+        }
+        return $out;
+    }
+
+    /**
+     * Is there a real choice of start week? Off by default: the first week is
+     * what the API starts on anyway, and a caller who does not care should not
+     * be made to answer one more question.
+     * @param array<string,mixed> $state
+     */
+    private function shouldAskStart(array $state): bool
+    {
+        if (!(bool)$this->config->get('subscription.ask_start', false)) {
+            return false;
+        }
+        $weeks = is_array($state['add_start_weeks'] ?? null) ? $state['add_start_weeks'] : [];
+        return count($weeks) > 1;
+    }
+
+    /**
+     * "Which week should it start?" — one entry per start week the zone offers.
+     * @param array<string,mixed> $state
+     */
+    private function showAddStart(array $state, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $weeks = is_array($state['add_start_weeks'] ?? null) ? $state['add_start_weeks'] : [];
+        $cap = max(0, (int)$this->config->get('subscription.max_start_weeks', 0));
+        if ($cap > 0) {
+            // 8 weeks is all the keypad has room for beside 9 and 0.
+            $weeks = array_slice($weeks, 0, min(8, $cap));
+        }
+        $verbs = [$this->say('add_start_header', $lang)];
+        foreach (array_values($weeks) as $index => $week) {
+            $vars = ['number' => (string)($index + 1), 'date' => $this->fmtDate($week['date'])];
+            $verbs[] = $this->say($week['label'] !== '' ? 'add_start_item_named' : 'add_start_item', $lang, $vars);
+        }
+        $verbs[] = $this->gatherDtmf('add_start', '1', 'add_start_prompt', $lang);
+        $this->save($state, 'add_start', $key);
+        return $this->xml->response($verbs);
+    }
+
+    /**
+     * The chosen start week, then the delivery address.
+     * @param array<string,mixed> $state
+     */
+    private function stepAddStart(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $weeks = is_array($state['add_start_weeks'] ?? null) ? $state['add_start_weeks'] : [];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($digits === '9') {
+            return $this->showAddPlans($state, $key);
+        }
+        if ($digits === '') {
+            return $this->showAddStart($state, $key);
+        }
+        $index = (int)$digits - 1;
+        if (!isset($weeks[$index])) {
+            $this->save($state, 'add_start', $key);
+            return $this->xml->response([
+                $this->say('invalid_input', $lang),
+                $this->gatherDtmf('add_start', '1', 'add_start_prompt', $lang),
+            ]);
+        }
+        $state['add_start'] = (string)$weeks[$index]['date'];
+        $verbs = [$this->say('add_start_chosen', $lang, ['date' => $this->fmtDate($state['add_start'])])];
+        foreach ($this->beginAddAddress($state, $key) as $verb) {
+            $verbs[] = $verb;
+        }
+        $this->save($state, 'addr_line1', $key);
+        return $this->xml->response($verbs);
+    }
+
+    /**
+     * The verbs that ask for the delivery address, and the state that goes with
+     * them. Shared by the plan step and the start-week step so both always leave
+     * the call on the same prompt.
+     * @param array<string,mixed> $state
+     * @return list<string>
+     */
+    private function beginAddAddress(array $state, string $key): array
+    {
+        $lang = (string)$state['language'];
         $state['address_mode'] = 'add';
         $draft = is_array($state['address_draft'] ?? null) ? $state['address_draft'] : [];
         $draft['zip'] = (string)($state['add_zip'] ?? ($draft['zip'] ?? ''));
         $state['address_draft'] = $draft;
         $this->save($state, 'addr_line1', $key);
-        return $this->xml->response([
+        return [
             $this->say('add_address_start', $lang),
             $this->gatherSpeech('addr_line1', 'address_line1_prompt', $lang),
-        ]);
+        ];
     }
 
     /**
@@ -1676,7 +1824,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         }
         $verbs = [$this->say('add_plans_header', $lang)];
         foreach ($plans as $index => $plan) {
-            $verbs[] = $this->say('add_plan_item', $lang, $this->planVars($plan, $index + 1));
+            $verbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
         }
         $verbs[] = $this->gatherDtmf('add_plan', '1', 'add_plan_prompt', $lang);
         $this->save($state, 'add_plan', $key);
@@ -1702,7 +1850,12 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $res = $this->api->quote($this->addQuoteBody($cycle, $state), $token);
         if (!$res['ok']) {
             $code = (string)($res['error']['code'] ?? '');
-            if ($code === 'session_required') {
+            // The quote is the first call that needs the caller's session, so
+            // this is where an expired (or refused) session shows up. Re-verify
+            // rather than blaming the address.
+            if (in_array($code, ['session_required', 'not_your_account', 'invalid_session', 'session_expired'], true)
+                || (int)$res['status'] === 401
+                || (int)$res['status'] === 403) {
                 return $this->sessionExpired($state, $key);
             }
             if ($this->isRateLimited($res)) {
@@ -1798,9 +1951,15 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $zone = is_array($state['add_zone'] ?? null) ? $state['add_zone'] : [];
         $quote = is_array($state['add_quote'] ?? null) ? $state['add_quote'] : [];
         if ($mode === 'quote') {
-            // The date the caller actually heard. A quote that carries no start
-            // falls back to the zone's next start week rather than sending
-            // nothing.
+            // The week the caller picked wins over everything: it is the date
+            // they heard on the confirm screen.
+            $chosen = (string)($state['add_start'] ?? '');
+            if ($chosen !== '') {
+                return $chosen;
+            }
+            // Otherwise the date the caller actually heard. A quote that carries
+            // no start falls back to the zone's next start week rather than
+            // sending nothing.
             $start = (string)($quote['start'] ?? '');
             return $start !== '' ? $start : (string)($zone['start'] ?? '');
         }
@@ -1905,11 +2064,11 @@ private function stepSubAction(array $state, string $digits, string $key): strin
     private function showAddQuote(array $state, string $key, array $quote, string $prefix = ''): string
     {
         $lang = (string)$state['language'];
-        $cardInfo = $this->savedCard($state, $key);
+        $cardInfo = $this->usableCards($state);
         if ($cardInfo['reason'] === 'session') {
             return $this->sessionExpired($state, $key);
         }
-        if ($cardInfo['card'] === null) {
+        if ($cardInfo['cards'] === []) {
             if (($quote['card_required'] ?? true) === false) {
                 // The API would sell this cycle without a card, but there is no
                 // prompt (and no tested body) for a card-free create, so the
@@ -1926,9 +2085,32 @@ private function stepSubAction(array $state, string $digits, string $key): strin
                 $cardInfo['reason'] === 'expired' ? 'add_card_expired' : 'add_no_card'
             );
         }
-        $card = $cardInfo['card'];
+        $usable = $cardInfo['cards'];
+        $card = is_array($state['add_card'] ?? null) ? $state['add_card'] : [];
+        $ids = [];
+        foreach ($usable as $row) {
+            $ids[] = (int)$row['id'];
+        }
+        if ($card === [] || !in_array((int)($card['id'] ?? 0), $ids, true)) {
+            // Two cards and no pin: ask instead of guessing which one to charge.
+            if ($this->shouldAskWhichCard($usable)) {
+                return $this->showAddCardMenu($state, $key, $quote, $prefix, $usable);
+            }
+            $picked = $this->pickCard($usable);
+            if ($picked === null) {
+                return $this->blockedResponse($state, $key, 'add_no_card');
+            }
+            $card = $picked;
+        }
         $quote['card'] = (string)($card['last_four'] ?? '');
         $state['add_card'] = $card;
+        // A start week the caller picked replaces the quote's start, and its end
+        // date no longer describes the subscription, so it is not read out.
+        $chosenStart = (string)($state['add_start'] ?? '');
+        if ($chosenStart !== '') {
+            $quote['start'] = $chosenStart;
+            $quote['end'] = '';
+        }
         $state['add_quote'] = $quote;
         // A new confirmation screen is a new charge decision, so it gets a new
         // key. Retries inside addSubscription() reuse it.
@@ -1943,6 +2125,13 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $address = $this->fmtAddress($draft);
         if ($address !== '') {
             $verbs[] = $this->say('add_delivery', $lang, ['address' => $address]);
+        }
+        // A cycle that renews itself must be said out loud: the create sends
+        // auto_renew on for those plans, so the caller has to hear it before
+        // pressing 1.
+        $cycle = is_array($state['add_cycle'] ?? null) ? $state['add_cycle'] : [];
+        if ($cycle !== [] && $this->addAutoRenew($cycle)) {
+            $verbs[] = $this->say('add_renews_note', $lang);
         }
         $prompt = $quote['card'] === '' ? 'add_confirm_prompt_generic' : 'add_confirm_prompt';
         $verbs[] = $this->gatherDtmf('add_confirm', '1', $prompt, $lang, ['card' => (string)$quote['card']]);
@@ -1987,28 +2176,28 @@ private function stepSubAction(array $state, string $digits, string $key): strin
     }
 
     /**
-     * The saved card to charge. The API takes `card: {card_id}` — a card that
-     * is already on the account, never a number typed on the phone.
-     * `subscription.card_id` pins one deliberately; otherwise the default card
-     * wins, then the first unexpired one.
+     * The cards that can be charged: saved ids from the customer record, never
+     * numbers. Fetched once per call (GET customers/{id}) and cached as ids,
+     * last four and expiry only.
      * @param array<string,mixed> $state
-     * @return array{card:?array<string,mixed>,reason:string}
+     * @return array{cards:list<array<string,mixed>>,reason:string} reason: ok|none|expired|session
      */
-    private function savedCard(array &$state, string $key): array
+    private function usableCards(array &$state): array
     {
         $cards = is_array($state['cards_cache'] ?? null) ? $state['cards_cache'] : null;
         if ($cards === null) {
             $customerId = (int)($state['customer_id'] ?? 0);
             $token = (string)($state['session_token'] ?? '');
             if ($customerId <= 0 || $token === '') {
-                return ['card' => null, 'reason' => 'none'];
+                return ['cards' => [], 'reason' => 'none'];
             }
             $res = $this->api->getCustomer($customerId, $token);
             if (!$res['ok']) {
-                if ((string)($res['error']['code'] ?? '') === 'session_required') {
-                    return ['card' => null, 'reason' => 'session'];
+                $code = (string)($res['error']['code'] ?? '');
+                if (in_array($code, ['session_required', 'not_your_account'], true) || (int)$res['status'] === 401 || (int)$res['status'] === 403) {
+                    return ['cards' => [], 'reason' => 'session'];
                 }
-                return ['card' => null, 'reason' => 'none'];
+                return ['cards' => [], 'reason' => 'none'];
             }
             $data = is_array($res['data']) ? $res['data'] : [];
             $cards = [];
@@ -2028,36 +2217,134 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             // customer payload they came in.
             $state['cards_cache'] = $cards;
         }
+        $usable = [];
+        foreach ($cards as $card) {
+            if (empty($card['expired'])) {
+                $usable[] = $card;
+            }
+        }
+        if ($usable !== []) {
+            return ['cards' => $usable, 'reason' => 'ok'];
+        }
+        return ['cards' => [], 'reason' => $cards === [] ? 'none' : 'expired'];
+    }
+
+    /**
+     * Which card to use without asking: `subscription.card_id` when pinned, the
+     * card flagged default, otherwise the first unexpired one.
+     * @param list<array<string,mixed>> $usable
+     * @return array<string,mixed>|null
+     */
+    private function pickCard(array $usable): ?array
+    {
         $pinned = (int)$this->config->get('subscription.card_id', 0);
-        $pick = null;
         if ($pinned > 0) {
-            foreach ($cards as $card) {
+            foreach ($usable as $card) {
                 if ((int)$card['id'] === $pinned) {
-                    $pick = $card;
-                    break;
+                    return $card;
                 }
             }
         }
-        if ($pick === null) {
-            foreach ($cards as $card) {
-                if (!empty($card['default']) && empty($card['expired'])) {
-                    $pick = $card;
-                    break;
-                }
+        foreach ($usable as $card) {
+            if (!empty($card['default'])) {
+                return $card;
             }
         }
-        if ($pick === null) {
-            foreach ($cards as $card) {
-                if (empty($card['expired'])) {
-                    $pick = $card;
-                    break;
-                }
+        return $usable[0] ?? null;
+    }
+
+    /**
+     * Two named cards and no pin: the caller picks. A card with no last four
+     * cannot be read out, so it does not count towards "there is a choice".
+     * @param list<array<string,mixed>> $usable
+     */
+    private function shouldAskWhichCard(array $usable): bool
+    {
+        if ((int)$this->config->get('subscription.card_id', 0) > 0) {
+            return false;
+        }
+        if (!(bool)$this->config->get('subscription.ask_card', true)) {
+            return false;
+        }
+        $named = 0;
+        foreach ($usable as $card) {
+            if (trim((string)($card['last_four'] ?? '')) !== '') {
+                $named++;
             }
         }
-        if ($pick !== null) {
-            return ['card' => $pick, 'reason' => 'ok'];
+        return $named > 1;
+    }
+
+    /**
+     * "Which card?" — one entry per stored card, named by its last four. The
+     * quote is kept in call state so the confirm screen can follow without
+     * pricing it again.
+     * @param array<string,mixed> $state
+     * @param array<string,mixed> $quote
+     * @param list<array<string,mixed>> $usable
+     */
+    private function showAddCardMenu(array $state, string $key, array $quote, string $prefix, array $usable): string
+    {
+        $lang = (string)$state['language'];
+        $state['add_quote'] = $quote;
+        $state['add_card_prefix'] = $prefix;
+        $state['add_card_options'] = [];
+        $verbs = [$this->say('add_card_header', $lang)];
+        foreach (array_values($usable) as $index => $card) {
+            $lastFour = trim((string)($card['last_four'] ?? ''));
+            $state['add_card_options'][] = ['id' => (int)$card['id'], 'last_four' => $lastFour];
+            $key2 = $lastFour === '' ? 'add_card_item_plain' : 'add_card_item';
+            $verbs[] = $this->say($key2, $lang, [
+                'number' => (string)($index + 1),
+                'card' => $lastFour,
+            ]);
         }
-        return ['card' => null, 'reason' => $cards === [] ? 'none' : 'expired'];
+        $verbs[] = $this->gatherDtmf('add_card', '1', 'add_card_menu', $lang);
+        $this->save($state, 'add_card', $key);
+        return $this->xml->response($verbs);
+    }
+
+    /**
+     * The caller's card choice, then the confirm screen.
+     * @param array<string,mixed> $state
+     */
+    private function stepAddCard(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $options = is_array($state['add_card_options'] ?? null) ? $state['add_card_options'] : [];
+        $quote = is_array($state['add_quote'] ?? null) ? $state['add_quote'] : [];
+        $prefix = (string)($state['add_card_prefix'] ?? '');
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($digits === '9') {
+            return $this->showAddPlans($state, $key);
+        }
+        if ($options === []) {
+            // Nothing to choose from any more: price it again from scratch.
+            return $this->showAddZip($state, $key);
+        }
+        if ($digits === '') {
+            $usable = [];
+            foreach ($options as $option) {
+                $usable[] = ['id' => (int)$option['id'], 'last_four' => (string)$option['last_four']];
+            }
+            return $this->showAddCardMenu($state, $key, $quote, $prefix, $usable);
+        }
+        $index = (int)$digits - 1;
+        if (!isset($options[$index])) {
+            $this->save($state, 'add_card', $key);
+            return $this->xml->response([
+                $this->say('invalid_input', $lang),
+                $this->gatherDtmf('add_card', '1', 'add_card_menu', $lang),
+            ]);
+        }
+        $state['add_card'] = [
+            'id' => (int)$options[$index]['id'],
+            'last_four' => (string)$options[$index]['last_four'],
+        ];
+        $state['add_card_prefix'] = '';
+        return $this->showAddQuote($state, $key, $quote, $prefix);
     }
 
     /**
@@ -2106,6 +2393,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $state['add_quote'] = [];
             $state['add_key'] = '';
             $state['add_cycle'] = [];
+            $state['add_card'] = [];
             return $this->showAddPlans($state, $key);
         }
         if ($digits !== '1') {
@@ -2282,10 +2570,16 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             ]);
             $vars = $this->addQuoteVars($done, []);
             $vars['warnings'] = $warnings;
-            return $this->xml->response([
-                $this->say($this->addDatesScript('add_success', $done), $lang, $vars),
-                $this->gatherDtmf('back', '1', 'back_menu', $lang),
-            ]);
+            // The order the charge landed on, so the receipt can name it and a
+            // caller who rings back can be found by it.
+            $vars['order'] = $orderId > 0 ? (string)$orderId : '';
+            $verbs = [];
+            if ($orderId > 0 && $this->scriptEntry('add_success_order', $lang) !== null) {
+                $verbs[] = $this->say('add_success_order', $lang, $vars);
+            }
+            $verbs[] = $this->say($this->addDatesScript('add_success', $done), $lang, $vars);
+            $verbs[] = $this->gatherDtmf('back', '1', 'back_menu', $lang);
+            return $this->xml->response($verbs);
         }
 
         // A definite answer ends this attempt and uses the key up.
@@ -2363,7 +2657,9 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             ]);
         }
 
-        if ($code === 'session_required') {
+        if (in_array($code, ['session_required', 'not_your_account', 'invalid_session', 'session_expired'], true)
+            || $status === 401
+            || $status === 403) {
             return $this->sessionExpired($state, $key);
         }
         if ($code === 'card_required') {

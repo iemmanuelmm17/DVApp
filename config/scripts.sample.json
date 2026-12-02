@@ -1426,5 +1426,187 @@
       "type": "tts",
       "text": "לא הצלחתי לתמחר את הכתובת הזו. {message} ננסה את הכתובת שוב."
     }
+  },
+  "add_card_header": {
+    "en": {
+      "type": "tts",
+      "text": "You have more than one card on this account."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איר האט מער ווי איין קארט אויף דעם אקאונט."
+    },
+    "he": {
+      "type": "tts",
+      "text": "יש לך יותר מכרטיס אחד בחשבון הזה."
+    }
+  },
+  "add_card_item": {
+    "en": {
+      "type": "tts",
+      "text": "Card ending in {card}, press {number}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "קארט וואס ענדיגט זיך מיט {card}, דריקט {number}."
+    },
+    "he": {
+      "type": "tts",
+      "text": "כרטיס המסתיים ב-{card}, לחץ {number}."
+    }
+  },
+  "add_card_item_plain": {
+    "en": {
+      "type": "tts",
+      "text": "Another card on file, press {number}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "נאך א קארט אויף רעקארד, דריקט {number}."
+    },
+    "he": {
+      "type": "tts",
+      "text": "כרטיס נוסף הרשום במערכת, לחץ {number}."
+    }
+  },
+  "add_card_menu": {
+    "en": {
+      "type": "tts",
+      "text": "Press the number of the card you would like to charge. Press 9 to choose a different plan, or 0 to speak with our office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דריקט די נומער פון דער קארט וואס איר ווילט באלאסטירן. דריקט 9 צו קלויבן אן אנדער פלאן, אדער 0 צו רעדן מיט אונזער אפיס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לחץ את המספר של הכרטיס שברצונך לחייב. לחץ 9 לבחירת תוכנית אחרת, או 0 לדבר עם המשרד שלנו."
+    }
+  },
+  "add_renews_note": {
+    "en": {
+      "type": "tts",
+      "text": "This plan renews automatically, and the card on file will be charged again when each term ends."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דער פלאן רינוט זיך אויטאָמאַטיש, און די קארט אויף רעקארד וועט ווערן באלאסטירטכאמאל ווען יעדער תקופה ענדיגט זיך."
+    },
+    "he": {
+      "type": "tts",
+      "text": "התוכנית מתחדשת אוטומטית, והכרטיס הרשום יחויב שוב עם סיום כל תקופה."
+    }
+  },
+  "add_plan_item_weeks": {
+    "en": {
+      "type": "tts",
+      "text": "{number}. {plan}, {price} {currency} for {weeks} weeks."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "{number}. {plan}, {price} {currency} פאר {weeks} וואכן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "{number}. {plan}, {price} {currency} ל-{weeks} שבועות."
+    }
+  },
+  "add_plan_item_saved": {
+    "en": {
+      "type": "tts",
+      "text": "{number}. {plan}, {price} {currency} for {weeks} weeks, a saving of {percent_saved} percent."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "{number}. {plan}, {price} {currency} פאר {weeks} וואכן, א שפארונג פון {percent_saved} פראצענט."
+    },
+    "he": {
+      "type": "tts",
+      "text": "{number}. {plan}, {price} {currency} ל-{weeks} שבועות, חיסכון של {percent_saved} אחוז."
+    }
+  },
+  "add_start_header": {
+    "en": {
+      "type": "tts",
+      "text": "When would you like it to start?"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ווען זאל עס אנהייבן?"
+    },
+    "he": {
+      "type": "tts",
+      "text": "מתי שתרצה שזה יתחיל?"
+    }
+  },
+  "add_start_item": {
+    "en": {
+      "type": "tts",
+      "text": "Starting the week of {date}, press {number}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אנהייבן די וואך פון {date}, דריקט {number}."
+    },
+    "he": {
+      "type": "tts",
+      "text": "התחלה בשבוע של {date}, לחץ {number}."
+    }
+  },
+  "add_start_item_named": {
+    "en": {
+      "type": "tts",
+      "text": "{label}, starting the week of {date}. Press {number}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "{label}, אנהייבן די וואך פון {date}. דריקט {number}."
+    },
+    "he": {
+      "type": "tts",
+      "text": "{label}, התחלה בשבוע של {date}. לחץ {number}."
+    }
+  },
+  "add_start_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press the number of the week you would like to start. Press 9 to choose a different plan, or 0 to speak with our office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דריקט די נומער פון דער וואך וואס איר ווילט אנהייבן. דריקט 9 צו קלויבן אן אנדער פלאן, אדער 0 צו רעדן מיט אונזער אפיס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לחץ את המספר של השבוע שברצונך להתחיל. לחץ 9 לבחירת תוכנית אחרת, או 0 לדבר עם המשרד שלנו."
+    }
+  },
+  "add_start_chosen": {
+    "en": {
+      "type": "tts",
+      "text": "Starting the week of {date}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "עס הייבט אן די וואך פון {date}."
+    },
+    "he": {
+      "type": "tts",
+      "text": "מתחיל בשבוע של {date}."
+    }
+  },
+  "add_success_order": {
+    "en": {
+      "type": "tts",
+      "text": "Your order number is {order}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אייער ארדער נומער איז {order}."
+    },
+    "he": {
+      "type": "tts",
+      "text": "מספר ההזמנה שלך הוא {order}."
+    }
   }
 }
