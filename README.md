@@ -6,13 +6,69 @@ online account, via a NetSapiens Web Responder. It talks to the
 NetSapiens XML verbs (`Response` / `Say` / `Play` / `Gather` / `Forward` /
 `Hangup`).
 
-**Scope: existing customers only. No new card entry — but renewals and extra
-subscriptions do work.** The IVR never asks for a card number; it can only
-charge the card that is already on the account (`features.renewal_charge_enabled`
-and `features.add_subscription_enabled`). Card entry stays off
+**Scope: existing customers only. No new card entry — but renewals do work.**
+The IVR never asks for a card number; it can only charge the card that is
+already on the account (`features.renewal_charge_enabled`). Adding a second
+subscription is built on the documented shape (zone → quote → create with a
+delivery address and a saved card id) but is **off by default** in 1.8.0 until
+the quote/create response fields are confirmed on dev
+(`features.add_subscription_enabled`). Card entry stays off
 (`features.card_taking_enabled = false`) and new-customer signup is not
 implemented, so those callers are transferred to the office — see **Signup and
 additional subscriptions** below.
+
+## What changed in 1.8.0 (adding a subscription on the documented shape)
+
+The 1.6.0 add-a-subscription flow was built on a shape the API does not use
+(`GET /plans`, `plan_id`, no delivery, no card). A dev `GET /zones/11219`
+settled the first half; this release replaces the flow with the documented one
+and keeps the same guarantees around the charge.
+
+- **The delivery ZIP comes first.** `GET /zones/{zip}` decides everything:
+  whether the address is served at all, which plans exist, the city/state the
+  address needs, the currency, and the start weeks. A `404 zip_not_served` is
+  final — the caller hears that ZIP is outside the area and is transferred, and
+  no plan list is ever read to them. Nothing is guessed from a partial address.
+- **Plans come from the zone, not a plan list.** `data.plans[]` carries
+  `cycle_id`, `name`, `price`, `weeks`, `publications` and
+  `auto_renew_required`; up to `subscription.max_plans` (≤ 8) are read out and
+  the caller picks with `cycle_id`. `GET /plans` is gone.
+- **The address is captured by voice** — street (required), suite/floor
+  (optional, "skip"), and the city/state the zone supplied are reused rather
+  than asked again — and the same steps serve the change-address flow.
+- **`POST /quote` prices that address.** Body: `customer_id` plus
+  `subscriptions[]` with `zip`, `cycle_id` and `delivery{address_line_1,
+  address_line_2?, city, state, zip}`. The confirm screen reads the total, the
+  dates, the address and the card, then takes one key.
+- **`POST /customers/{id}/subscriptions` sends the documented body**: the same
+  `subscriptions[]` with `start` (the zone's next start week by default) and
+  `auto_renew` (on when the cycle requires it), `card: {card_id}` — a saved card
+  id from the customer record, never a number — and `expected_total` as a JSON
+  number. `Idempotency-Key` is minted at the confirmation screen and reused only
+  for the retry of that same attempt.
+- **The IVR, not the API, protects the price.** The total is re-quoted
+  immediately before the charge and compared (`subscription.recheck_quote`); a
+  moved total is spoken and re-confirmed with a new key instead of being
+  charged. `expected_total` is sent as well, but the comparison is what decides.
+- **The address capture bug behind it is fixed.** The input guard read a step
+  name out of the gather URL with `[A-Za-z_]+`, so `addr_line1` was saved as
+  `addr_line` — a step that does not exist. The next request therefore fell
+  through to the language menu and restarted the call. Step names may now
+  contain digits.
+- `subscription.*` keeps every path and field name configurable
+  (`zones_path`, `quote_path`, `create_path`, `card_field`, `card_id_field`,
+  `expected_total_field`, `start`, `auto_renew`, `max_plans`, `card_id`), so a
+  different wrapper is a config change, not a code change.
+  `features.add_subscription_enabled` stays the switch; nothing here has been
+  run against dev yet, so leave it `false` until the probe below is done.
+
+To confirm the shape on dev (a quote charges nothing; the create is a dry run
+unless you add `--confirm`):
+
+```bat
+php tools/test-api.php add 11219
+php tools/test-api.php add 11219 2 --customer 12345 --session <token> --line1 "1312 50th St"
+```
 
 ## What changed in 1.7.0 (safe charge outcomes, cancel option, request hardening)
 
@@ -38,8 +94,8 @@ Five ways a call could go wrong, plus the cancellation option.
   sent as a number (`399`, not `"399"`), and `currency` / `quote_id` are no
   longer sent — an undefined field can fail a strict validator and take the
   whole charge with it. The price protection is the re-read quote comparison,
-  which is unchanged. (Same for `expected_amount` on the add-subscription call;
-  its `currency` / `quote_id` default to `''`.)
+  which is unchanged. (The add-a-subscription call now sends the documented
+  `expected_total` instead — see 1.8.0.)
 - **No screen re-prompts forever.** Silence or a rejected key now counts against
   `flow.max_input_misses` (default 3) on *every* step — code entry, the language
   menu, subscription select, the renewal prompts, the address confirmation —
@@ -146,10 +202,8 @@ Main menu **5** now lets a verified caller buy *one more* subscription and
 charge the card already on file — the same care as the renewal charge, and still
 no card data anywhere near this server.
 
-- **Plans are read, not hard-coded.** `GET /plans` (`subscription.plans_path`),
-  up to eight of them (`subscription.max_plans`), each read out with its price.
-  If the API will not list them, the caller is told and transferred — the IVR
-  never invents a plan.
+- **Plans are read, not hard-coded.** (1.8.0 replaced this: plans come from the
+  delivery zone, `GET /zones/{zip}`, not a `GET /plans` list — see above.)
 - **The price is quoted first** (`POST /quote` with the plan and the customer),
   read back with its dates and warnings, and only then confirmed: *"You are
   adding Monthly for 45.00 USD… press 1"*. A digit 2 goes back to the list.
@@ -322,8 +376,8 @@ before going live:
 Test it safely from the CLI (dry run unless you add `--confirm`):
 
 ```bat
-php tools/test-api.php plans <session_token>                 # plans that can be added
-php tools/test-api.php call POST customers/42/subscriptions '{"plan_id":12}' --session <token>  # probe, dry run
+php tools/test-api.php plans 11219                           # plans that can be added (from the zone)
+php tools/test-api.php add 11219 2 --customer 42 --session <token> --line1 "1312 50th St"  # zone + quote, create is a dry run
 php tools/test-api.php renewal 42 9001 <session_token>
 php tools/test-api.php renew 42 9001 <session_token>
 php tools/test-api.php renew 42 9001 <session_token> --confirm
@@ -536,7 +590,30 @@ runs. Use **Logs** to read `storage/logs/*.log`. CLI tester:
 ```bat
 php tools/test-api.php lookup 7185550199
 php tools/test-api.php zone 11219
+php tools/test-api.php plans 11219
+php tools/test-api.php add 11219 2 --customer 42 --session <token> --line1 "1312 50th St"
 ```
+
+## Tests
+
+No Composer, no web server and no API key: the suites drive the call flow
+against a scripted API client, so every request body and header is asserted
+without touching the network.
+
+```bat
+php tests/add-flow.php
+php tests/regression.php
+```
+
+- `tests/add-flow.php` — the add-a-subscription flow end to end: ZIP → zone
+  plans → address by voice → `POST /quote` → confirm → create, plus the price
+  guard, declines, unknown outcomes, missing/expired cards and the feature
+  switch. 104 checks.
+- `tests/regression.php` — address change, renewal, cancel handoff, the
+  `subscription.*` config switches, and that a call keeps its state across
+  screens. 38 checks.
+
+Both print `PASSED — n checks, 0 failed` and exit non-zero otherwise.
 
 ## NetSapiens setup (v44.4)
 
@@ -642,10 +719,16 @@ Everything is configurable — no code edits needed for normal changes:
   before the caller is transferred), `max_prompts_per_call` (hard cap on prompts
   in one call), verification channel, email fallback, close session on hangup,
   subscription cache.
-- `subscription.*` — add-a-subscription: `plans_path`, `max_plans` (≤ 8),
-  `create_path`/`create_method`, `plan_id_field`, `send_expected_amount` +
-  field names, `start` (`''` = API decides, `'quote'` = the date the caller
-  heard), retry timings.
+- `subscription.*` — add-a-subscription, on the documented shape:
+  `zones_path` (`zones/{zip}` — plans, city/state, currency, start weeks),
+  `max_plans` (≤ 8), `quote_path` + `quote_body` + `send_customer_id`,
+  `create_path`/`create_method` + `body`, `card_field`/`card_id_field` (where a
+  saved card id goes), `card_id` (pin one card; 0 = default, else first
+  unexpired), `expected_total_field`, `recheck_quote` (re-quote and compare right
+  before charging), `start` (`'zone'` = the zone's next start week, `'quote'` =
+  the date the caller heard, `''` = API decides, or a literal date),
+  `auto_renew` (`true`/`false` forces it, `null` = on when the cycle requires
+  it), retry timings.
 - `netsapiens.*` — `http_secret` (set it), `allowed_ips` (IPs/CIDR),
   `trust_forwarded_for`, `secret_warning_interval`, `require_call_id` (refuse
   requests with no `OrigCallID`/`TermCallID`; off only for local testing),
@@ -720,30 +803,61 @@ Admin → **Scripts** page (login required):
 
 Two different questions, two different answers.
 
-### An existing customer buying one more subscription — **works (main menu 5)**
+### An existing customer buying one more subscription — **built, not yet run on dev (main menu 5)**
 
 No new card is involved: the card already on the account is charged, exactly as
-in a renewal. The flow is
+in a renewal, and the delivery address is captured by voice. The flow is
 
-1. `GET /plans` (`subscription.plans_path`) → up to `subscription.max_plans`
-   plans (max 8, because 9 is the main menu), each read out with its price.
-2. The caller presses a number → `POST /quote` with `plan_id` and the customer,
-   so the price is priced against *their* account.
-3. The quote is read back — plan, price, dates, warnings — with the card that
-   will be charged, then confirmed: *press 1 to add it, 2 for another plan*.
-4. `POST /customers/{customer_id}/subscriptions` with the agreed amount
-   (`expected_amount`, as a number) and a fresh `Idempotency-Key`. `currency`
-   and `quote_id` are off by default (`''`): no published documentation defines
-   them for this call, and an undefined field can fail a strict validator.
-5. Every outcome is spoken: added (with the new dates), declined, no card,
+1. **The delivery ZIP** (`add_zip`). `GET /zones/{zip}`
+   (`subscription.zones_path`). `404 zip_not_served` is final: the caller hears
+   that ZIP is outside the area, is transferred, and never sees a plan list. Any
+   other failure says so and transfers.
+2. **The plans in that zone** (`add_plan`). `data.plans[]`, up to
+   `subscription.max_plans` (max 8, because 9 is the main menu), each read out
+   with its price. The caller picks one by number; what is sent is its
+   `cycle_id`. `9` goes back to the main menu.
+3. **The delivery address** (`addr_line1`, `addr_line2`, and `addr_city`/
+   `addr_state` only when the zone did not supply them). Street is required, the
+   suite is optional ("skip"). The ZIP is the one that was already served.
+4. **`POST /quote`** (`subscription.quote_path`) immediately after the address:
+   `customer_id` plus `subscriptions[]` with `zip`, `cycle_id` and `delivery`.
+   The confirm screen then reads the total, the dates, the address and the card:
+   *"You are adding Six Month for 399.00 USD … It will be delivered to 1312 50th
+   St, Brooklyn, NY 11219. To add this subscription and charge the card on file
+   ending in 4242, press 1."* `2` returns to the plan list, `0` transfers.
+5. **`POST /customers/{id}/subscriptions`** with the same `subscriptions[]`
+   plus `start` (the zone's `first_start_week` by default) and `auto_renew`
+   (on when `plans[].auto_renew_required` says so), `card: {card_id}` from the
+   customer's saved cards, `expected_total` as a JSON number, and a fresh
+   `Idempotency-Key`.
+6. **The price guard.** The quote is re-read and compared right before the
+   charge. If the total moved, nothing is created: the new total is spoken and
+   confirmed again with a new key. `expected_total` alone is not relied on.
+7. Every outcome is stated: added (with the new dates), declined, no card,
    expired card, price changed (quote again), still processing, payment taken
-   but not saved (the office finishes it), busy, not allowed.
+   but not saved (the office finishes it), busy, not allowed — and an unknown
+   outcome is handed to the office with the key in the log, never re-offered.
 
-If the caller has no usable card, they hear why and are transferred *before* the
-confirm prompt — the IVR never takes a card number, so there is no point offering
-a charge that cannot work.
+The card is a **saved card id**: the IVR never asks for, sends or stores a card
+number, expiry or CVC. If the account has no usable card, the caller hears why
+and is transferred *before* the confirm prompt.
+
+Which card is charged: `subscription.card_id` when pinned, otherwise the
+default card on the account, otherwise the first unexpired one — and the confirm
+screen names its last four, so the caller hears what will be charged.
 
 Turn it off with `features.add_subscription_enabled = false`.
+
+**Status.** The documented shape has one half confirmed on dev (the zone
+payload: `plans[]`, `cycle_id`, integer prices, `start_weeks`, currency). The
+quote and create bodies above follow the documentation but their exact **response**
+fields are not yet confirmed: the total is read from `total`/`expected_total`/
+`grand_total`/`amount`/`price`, or summed from `subscriptions[]`; the start comes
+from the zone (or the quote, per `subscription.start`); the new dates are read
+from `subscriptions[]` when present. Because dev always answers
+`card_declined`, a successful create cannot be observed there — confirm the
+*request* shape with `php tools/test-api.php add …`, and keep the feature off
+until that has been done on a real account.
 
 ### A brand-new customer signing up without a card — **not implemented**
 

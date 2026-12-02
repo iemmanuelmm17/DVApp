@@ -71,9 +71,12 @@ flowchart TD
     Q2 -- "0" --> AB
     AB --> AC([Call ends<br/>Thank you for calling Dee Voch. Goodbye.])
 
-    P -- "5" --> A1["Hears: You can add another subscription to this account.<br/>Here is what we can add today.<br/>1. Weekly, 12.00 USD. 2. Monthly, 45.00 USD. 3. Yearly, 480.00 USD."]
+    P -- "5" --> A0["Hears: To add another subscription, please enter the 5 digit zip code<br/>for the delivery address. Press 0 for our office."]
+    A0 -- "11219" --> A1["Hears: Zip code 11219 is Brooklyn, NY. These are the plans we deliver there.<br/>1. Monthly, 209.00 USD. 2. Six Month, 399.00 USD. 3. Yearly, 749.00 USD."]
+    A0 -. "90210" .-> A0b["Hears: ZIP 90210 is outside our delivery area.<br/>→ Office (no plan is read)"]
     A1 --> A2["Hears: Press the number of the plan you would like.<br/>Press 9 to go back to the main menu, or 0 to speak with our office."]
-    A2 -- "1, 2 or 3" --> A3["Hears: You are adding Monthly for 45.00 USD.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>To add this subscription and charge the card on file ending in 4242, press 1.<br/>To choose a different plan, press 2. For our office, press 0."]
+    A2 -- "1, 2 or 3" --> A2b["Hears: Please say the street address for this delivery.<br/>→ then: the suite, floor or apartment, or say skip."]
+    A2b --> A3["Hears: You are adding Six Month for 399.00 USD.<br/>It starts on December 7, 2026.<br/>It will be delivered to 1312 50th St, Brooklyn, NY 11219.<br/>To add this subscription and charge the card on file ending in 4242, press 1.<br/>To choose a different plan, press 2. For our office, press 0."]
     A3 -- "1" --> A4["Hears: Your Monthly subscription has been added.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>Press 1 for the main menu, 0 for our office."]
     A3 -- "2" --> A1
     A3 -. "price went up since the quote" .-> A5["Hears: The price for this subscription has just changed,<br/>so nothing has been charged. The new total is 49.00 USD.<br/>Then the new price is read and confirmed again."]

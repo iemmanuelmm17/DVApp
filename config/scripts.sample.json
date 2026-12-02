@@ -1328,5 +1328,103 @@
       "type": "tts",
       "text": "לא הצלחתי לוודא אם המנוי נוסף. נא לא לנסות שוב - המשרד שלנו יבדוק ויחזור אליך."
     }
+  },
+  "add_zip_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "To add another subscription, please enter the 5 digit zip code for the delivery address. Press 0 to speak with our office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "צו צולייגן נאך א אבאנעמענט, ביטע אריין דעם 5 שטעליגן זיפ קאוד פונעם אדרעס. דריקט 0 צו רעדן מיט אונזער אפיס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "כדי להוסיף מינוי נוסף, נא להזין את קוד המיקוד בן 5 הספרות של כתובת המשלוח. לחץ 0 לדבר עם המשרד שלנו."
+    }
+  },
+  "add_zip_not_served": {
+    "en": {
+      "type": "tts",
+      "text": "I am sorry, zip code {zip} is outside our delivery area, so I cannot add a subscription there. Our office can help."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ליידער איז דער זיפ קאוד {zip} אויסער אונזער געגנט, און איך קען דארט נישט צולייגן קיין אבאנעמענט. אונזער אפיס קען העלפן."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לצערי מיקוד {zip} נמצא מחוץ לאזור החלוקה שלנו, ולכן איני יכול להוסיף שם מינוי. המשרד שלנו יכול לעזור."
+    }
+  },
+  "add_zip_failed": {
+    "en": {
+      "type": "tts",
+      "text": "I could not look up that zip code right now. Our office can help you add a subscription."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב יעצט נישט געקענט קאנטראלירן דעם זיפ קאוד. אונזער אפיס קען אייך העלפן צולייגן אן אבאנעמענט."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא הצלחתי לבדוק את המיקוד כעת. המשרד שלנו יכול לעזור להוסיף מינוי."
+    }
+  },
+  "add_plans_header": {
+    "en": {
+      "type": "tts",
+      "text": "These are the plans we deliver there."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דאס זענען די פלענער וואס מיר שיקן אהין."
+    },
+    "he": {
+      "type": "tts",
+      "text": "אלה התוכניות שאנחנו מספקים לשם."
+    }
+  },
+  "add_address_start": {
+    "en": {
+      "type": "tts",
+      "text": "Please say the street address for this delivery."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ביטע זאגט דעם גאס אדרעס פון דער דעליווערי."
+    },
+    "he": {
+      "type": "tts",
+      "text": "נא לומר את כתובת הרחוב למשלוח זה."
+    }
+  },
+  "add_delivery": {
+    "en": {
+      "type": "tts",
+      "text": "It will be delivered to {address}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "עס וועט געשיקט ווערן צו {address}."
+    },
+    "he": {
+      "type": "tts",
+      "text": "המשלוח יגיע לכתובת {address}."
+    }
+  },
+  "add_quote_failed": {
+    "en": {
+      "type": "tts",
+      "text": "I could not price this address. {message} Let us try the address again."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב נישט געקענט אויסענען די פרייז פאר דעם אדרעס. {message} לאמיר פרובירן דעם אדרעסכאמאל."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא הצלחתי לתמחר את הכתובת הזו. {message} ננסה את הכתובת שוב."
+    }
   }
 }

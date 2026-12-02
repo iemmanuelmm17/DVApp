@@ -7,7 +7,12 @@
 
 declare(strict_types=1);
 
-final class DeeVochApi
+/**
+ * Not final: the call-flow tests script the transport by subclassing
+ * request(), so every request body and header can be asserted without a
+ * network. Production code always uses this class as-is.
+ */
+class DeeVochApi
 {
     private Config $config;
     private Logger $logger;
@@ -370,14 +375,10 @@ final class DeeVochApi
     // ever sent from here.
 
     /**
-     * Plans that can be added to an account.
-     * Path is configurable (subscription.plans_path).
+     * The plans that can be added to an account come from the delivery zone
+     * (subscription.zones_path): `GET zones/{zip}` returns `plans[]` with the
+     * `cycle_id` the create call needs. There is no standalone plan list.
      */
-    public function getPlans(?string $sessionToken = null): array
-    {
-        $path = trim((string)$this->config->get('subscription.plans_path', 'plans'), '/');
-        return $this->request('GET', $path === '' ? 'plans' : $path, null, $sessionToken);
-    }
 
     /**
      * Create one more subscription for a customer that already exists.
@@ -403,9 +404,15 @@ final class DeeVochApi
 
     // -- Signup helpers (read-only; charges stay disabled) -------------
 
+    /**
+     * Zone for a delivery ZIP: plans, city/state, currency and the start weeks.
+     * Path is configurable (subscription.zones_path, `{zip}` is replaced).
+     */
     public function getZone(string $zip): array
     {
-        return $this->request('GET', 'zones/' . rawurlencode($zip));
+        $template = (string)$this->config->get('subscription.zones_path', 'zones/{zip}');
+        $path = str_replace('{zip}', rawurlencode($zip), trim($template, '/'));
+        return $this->request('GET', $path === '' ? 'zones/' . rawurlencode($zip) : $path);
     }
 
     public function getTerms(): array
@@ -413,8 +420,14 @@ final class DeeVochApi
         return $this->request('GET', 'terms');
     }
 
+    /**
+     * Price a subscription before it is created. Path is configurable
+     * (subscription.quote_path).
+     */
     public function quote(array $body, ?string $sessionToken = null): array
     {
-        return $this->request('POST', 'quote', $body, $sessionToken);
+        $template = (string)$this->config->get('subscription.quote_path', 'quote');
+        $path = trim($template, '/');
+        return $this->request('POST', $path === '' ? 'quote' : $path, $body, $sessionToken);
     }
 }

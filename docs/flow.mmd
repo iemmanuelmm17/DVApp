@@ -82,17 +82,22 @@ flowchart TD
     RenCharge -- "declined / no card" --> RenDeclined[Say why<br/>Transfer to office]
     RenConfirm -- "2" --> Back
 
-    MainMenu -- "5" --> AddPlans["GET /plans<br/>(read-only)"]
-    AddPlans -- "no plans / error" --> AddNone[Say so<br/>→ Office]
-    AddPlans -- "1..8" --> AddQuote["POST /quote<br/>plan_id + customer_id"]
+    MainMenu -- "5" --> AddZip["Ask delivery ZIP (keypad)<br/>GET /zones/{zip}"]
+    AddZip -- "404 zip_not_served" --> AddNoZone[Say the ZIP is not served<br/>→ Office (no plan is read)]
+    AddZip -- "no plans / error" --> AddNone[Say so<br/>→ Office]
+    AddZip -- "plans[]" --> AddPlans[Read plans 1..8<br/>cycle_id + name + price]
+    AddPlans -- "1..8 (cycle_id)" --> AddAddr["Street (speech)<br/>Suite (speech, or skip)<br/>city/state from the zone"]
     AddPlans -- "9" --> MainMenu
     AddPlans -- "0" --> Transfer
+    AddAddr --> AddQuote["POST /quote<br/>customer_id + subscriptions[{zip,<br/>cycle_id, delivery}]"]
     AddQuote -- "card expired / missing" --> AddNoCard[Say why<br/>→ Office]
-    AddQuote -- "quoted" --> AddConfirm[Read plan, price, dates, warnings<br/>1 Add + charge card on file · 2 Another plan · 0 Office<br/>fresh UUID key]
+    AddQuote -- "quoted" --> AddConfirm[Read total, dates, address, card<br/>1 Add + charge card on file · 2 Another plan · 0 Office<br/>fresh UUID key]
     AddConfirm -- "2" --> AddPlans
-    AddConfirm -- "1" --> AddCreate["POST /customers/{id}/subscriptions<br/>plan_id + expected_amount<br/>same key on retry"]
+    AddConfirm -- "1" --> AddRecheck["POST /quote again<br/>compare totals"]
+    AddRecheck -- "total moved" --> AddConfirm
+    AddRecheck -- "same total" --> AddCreate["POST /customers/{id}/subscriptions<br/>subscriptions[{zip, cycle_id, delivery,<br/>start, auto_renew}] + card{card_id}<br/>+ expected_total (number)<br/>same key on retry"]
     AddCreate -- OK --> AddDone[Added<br/>plan + dates → Back]
-    AddCreate -- "409 price_changed" --> AddQuote
+    AddCreate -- "price_changed" --> AddQuote
     AddCreate -- "409 request_in_progress" --> AddCreate
     AddCreate -- "timeout (unknown)" --> AddCreate
     AddCreate -- "charged_not_saved" --> AddNotSaved[Payment taken<br/>Office finishes → Transfer]

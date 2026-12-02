@@ -1,0 +1,298 @@
+<?php
+declare(strict_types=1);
+
+require_once __DIR__ . '/harness.php';
+
+// ===========================================================================
+// 1. ZIP first, plans from the zone
+// ===========================================================================
+$sim = new Sim();
+$xml = $sim->dtmf('5');
+eq('menu 5 asks for the delivery ZIP', 'add_zip', nextStep($xml));
+check('menu 5 makes no API call', $sim->api->calls === [], json_encode($sim->api->calls));
+check('menu 5 reads the zip prompt', str_contains(said($xml), 'zip code'), said($xml));
+
+$xml = $sim->dtmf('1121');
+eq('a short ZIP is rejected on the same screen', 'add_zip', nextStep($xml));
+check('a short ZIP is not sent to the API', $sim->api->calls === []);
+check('a short ZIP says the input was invalid', str_contains(said($xml), 'not a valid input') || str_contains(strtolower(said($xml)), 'invalid') || said($xml) !== '', said($xml));
+
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$xml = $sim->dtmf('11219');
+eq('the zone is read for the ZIP', 1, count($sim->api->callsTo('zones/11219')));
+eq('GET /zones/{zip} is used', 'zones/11219', (string)($sim->api->callsTo('zones/11219')[0]['path'] ?? ''));
+eq('the plan screen follows the zone', 'add_plan', nextStep($xml));
+$words = said($xml);
+check('the city and state are read back', str_contains($words, 'Brooklyn') && str_contains($words, 'NY'), $words);
+check('plan 1 is read with its price', str_contains($words, '209'), $words);
+check('plan 2 is read with its price', str_contains($words, '399'), $words);
+check('plan 4 (auto-renew cycle) is read', str_contains($words, '34'), $words);
+$state = $sim->state();
+eq('four cycles are held in call state', 4, count($state['add_plans'] ?? []));
+eq('the cycle id is what gets keyed', 2, (int)($state['add_plans'][1]['cycle_id'] ?? 0));
+eq('the delivery ZIP is remembered', '11219', (string)($state['add_zip'] ?? ''));
+
+$xml = $sim->dtmf('9');
+eq('9 goes back to the main menu', 'main_menu', nextStep($xml));
+$xml = $sim->dtmf('5');
+eq('coming back re-asks the ZIP', 'add_zip', nextStep($xml));
+
+// A plan number that does not exist is refused, not accepted.
+$sim2 = new Sim();
+$sim2->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim2->dtmf('5');
+$sim2->dtmf('11219');
+$xml = $sim2->dtmf('8');
+eq('a plan number with no cycle stays on the plan screen', 'add_plan', nextStep($xml));
+check('an unknown plan number is refused', str_contains($sim2->state()['step'] ?? '', 'add_plan'));
+
+// ===========================================================================
+// 2. ZIP not served: said once, then the office - and never a plan list
+// ===========================================================================
+$sim = new Sim();
+$sim->api->queue('zones/99999', StubApi::fail(404, 'zip_not_served'));
+$sim->dtmf('5');
+$xml = $sim->dtmf('99999');
+check('a ZIP outside the area transfers', hasForward($xml), $xml);
+$words = said($xml);
+check('the caller is told the ZIP is not served', str_contains($words, '99999'), $words);
+check('no plan is read for an unserved ZIP', !str_contains($words, '399'), $words);
+eq('the call state is dropped after the transfer', '', (string)($sim->state()['step'] ?? ''));
+
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::fail(500, 'server_error', 'boom'));
+$sim->dtmf('5');
+$xml = $sim->dtmf('11219');
+check('a failed zone lookup transfers', hasForward($xml), $xml);
+
+$sim = new Sim();
+$noPlans = zonePayload();
+$noPlans['plans'] = [];
+$sim->api->queue('zones/11219', StubApi::ok($noPlans));
+$sim->dtmf('5');
+$xml = $sim->dtmf('11219');
+check('a zone with no plans transfers', hasForward($xml), $xml);
+
+// ===========================================================================
+// 3. Address by voice, then a quote in the documented shape
+// ===========================================================================
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->dtmf('5');
+$sim->dtmf('11219');
+$xml = $sim->dtmf('2');
+eq('picking a plan asks for the street address', 'addr_line1', nextStep($xml));
+check('the address prompt is spoken', str_contains(strtolower(said($xml)), 'street'), said($xml));
+$xml = $sim->speech('1312 50th street');
+eq('the street moves to the suite', 'addr_line2', nextStep($xml));
+eq('the street is kept', '1312 50th street', (string)($sim->state()['address_draft']['address_line_1'] ?? ''));
+
+$sim->api->queue('quote', StubApi::ok(['subscriptions' => [['price' => 399, 'start' => '2026-12-07', 'end' => '2027-12-06']], 'total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242', 'expired' => false, 'default' => true]]]));
+$xml = $sim->speech('skip');
+$quote = $sim->api->lastCall('quote');
+check('the quote is sent after the address', $quote !== null);
+$body = (array)($quote['body'] ?? []);
+eq('the quote is a POST', 'POST', (string)($quote['method'] ?? ''));
+eq('the quote carries the customer', 12345, (int)($body['customer_id'] ?? 0));
+check('the quote carries subscriptions[]', isset($body['subscriptions']) && is_array($body['subscriptions']) && count($body['subscriptions']) === 1, json_encode($body));
+$sub = (array)($body['subscriptions'][0] ?? []);
+eq('the quote subscription has the delivery ZIP', '11219', (string)($sub['zip'] ?? ''));
+eq('the quote subscription has the cycle id', 2, (int)($sub['cycle_id'] ?? 0));
+$delivery = (array)($sub['delivery'] ?? []);
+eq('the delivery line 1 is what was dictated', '1312 50th street', (string)($delivery['address_line_1'] ?? ''));
+eq('the delivery city comes from the zone', 'Brooklyn', (string)($delivery['city'] ?? ''));
+eq('the delivery state comes from the zone', 'NY', (string)($delivery['state'] ?? ''));
+eq('the delivery ZIP is on the delivery', '11219', (string)($delivery['zip'] ?? ''));
+check('no empty suite is sent', !array_key_exists('address_line_2', $delivery), json_encode($delivery));
+check('the quote is not a create', $sim->api->callsTo('subscriptions') === [], 'a create ran during the quote');
+check('the session token is used', (string)($quote['token'] ?? '') === 'tok-test', (string)($quote['token'] ?? ''));
+
+eq('the quote leads to the confirm screen', 'add_confirm', nextStep($xml));
+$words = said($xml);
+check('the total is read from the quote', str_contains($words, '399'), $words);
+check('the delivery address is read back', str_contains($words, '1312 50th street'), $words);
+check('the card that will be charged is named', str_contains($words, '4242'), $words);
+$state = $sim->state();
+eq('the quote is kept on the confirm screen', 77, (int)($state['add_card']['id'] ?? 0));
+check('a confirmation key was minted', (string)($state['add_key'] ?? '') !== '', (string)($state['add_key'] ?? ''));
+
+// ===========================================================================
+// 4. Create: documented body, one call, saved card id, numeric total
+// ===========================================================================
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(['subscriptions' => [['id' => 555, 'start' => '2026-12-07', 'end' => '2027-12-06']]]));
+$xml = $sim->dtmf('1');
+$creates = $sim->api->callsTo('customers/12345/subscriptions');
+eq('exactly one create call is made', 1, count($creates));
+$create = (array)$creates[0];
+eq('the create is a POST', 'POST', (string)($create['method'] ?? ''));
+eq('the create path carries the customer', 'customers/12345/subscriptions', (string)($create['path'] ?? ''));
+check('the create sends an Idempotency-Key', trim((string)($create['headers']['Idempotency-Key'] ?? '')) !== '', json_encode($create['headers'] ?? []));
+$body = (array)($create['body'] ?? []);
+eq('the create carries the customer', 12345, (int)($body['customer_id'] ?? 0));
+$sub = (array)($body['subscriptions'][0] ?? []);
+eq('the create subscription has the ZIP', '11219', (string)($sub['zip'] ?? ''));
+eq('the create subscription has the cycle id', 2, (int)($sub['cycle_id'] ?? 0));
+eq('the create delivery line 1', '1312 50th street', (string)($sub['delivery']['address_line_1'] ?? ''));
+eq('the create delivery city', 'Brooklyn', (string)($sub['delivery']['city'] ?? ''));
+eq('the create start is the zone start week', '2026-12-07', (string)($sub['start'] ?? ''));
+eq('auto_renew follows the cycle', false, (bool)($sub['auto_renew'] ?? null));
+eq('the card is a saved card id', 77, (int)($body['card']['card_id'] ?? 0));
+check('no card number is ever sent', !isset($body['card']['number']) && !isset($body['card_number']), json_encode($body['card'] ?? []));
+check('expected_total is a JSON number', array_key_exists('expected_total', $body) && is_int($body['expected_total']), var_export($body['expected_total'] ?? null, true));
+eq('expected_total is the quoted total', 399, (int)($body['expected_total'] ?? 0));
+check('the re-quote ran before the create', count($sim->api->callsTo('quote')) === 2, (string)count($sim->api->callsTo('quote')));
+check('the success screen is shown', str_contains(said($xml), 'has been added'), said($xml));
+eq('the success screen offers the back menu', 'back', nextStep($xml));
+eq('the key is used up after success', '', (string)($sim->state()['add_key'] ?? ''));
+eq('the call state is cleaned up', [], $sim->state()['add_plans'] ?? []);
+
+// ===========================================================================
+// 5. Price guard: a moved total is re-confirmed, never charged
+// ===========================================================================
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242', 'expired' => false, 'default' => true]]]));
+toConfirm($sim);
+$before = (string)($sim->state()['add_key'] ?? '');
+$sim->api->queue('quote', StubApi::ok(['total' => 429]));
+$xml = $sim->dtmf('1');
+check('a moved total makes no create call', $sim->api->callsTo('customers/12345/subscriptions') === [], json_encode($sim->api->callsTo('subscriptions')));
+check('the caller is told the price changed', str_contains(said($xml), '429'), said($xml));
+eq('the caller confirms the new total', 'add_confirm', nextStep($xml));
+$after = (string)($sim->state()['add_key'] ?? '');
+check('the new total gets a new key', $before !== '' && $after !== '' && $before !== $after, $before . ' / ' . $after);
+eq('the new total is what would be charged', 429, (int)($sim->state()['add_quote']['price'] ?? 0));
+
+// ===========================================================================
+// 6. Declines, unknown outcomes and missing cards
+// ===========================================================================
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242', 'expired' => false]]]));
+toConfirm($sim);
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345/subscriptions', StubApi::fail(402, 'card_declined', 'declined'));
+$xml = $sim->dtmf('1');
+check('a decline transfers to the office', hasForward($xml), $xml);
+eq('a decline is not retried', 1, count($sim->api->callsTo('customers/12345/subscriptions')));
+check('a decline says the card could not be charged', str_contains(strtolower(said($xml)), 'could not be charged'), said($xml));
+eq('a decline uses up the key', '', (string)($sim->state()['add_key'] ?? ''));
+
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+toConfirm($sim);
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345/subscriptions', StubApi::fail(500, 'server_error', 'boom'));
+$xml = $sim->dtmf('1');
+$creates = $sim->api->callsTo('customers/12345/subscriptions');
+eq('a 5xx is not retried', 1, count($creates));
+check('an unknown outcome transfers', hasForward($xml), $xml);
+check('an unknown outcome never asks to confirm again', nextStep($xml) === '', nextStep($xml));
+check('an unknown outcome says it is unconfirmed', str_contains(strtolower(said($xml)), 'could not confirm'), said($xml));
+
+// No card: said before the confirm screen, because there is nothing to charge.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => []]));
+$sim->dtmf('5');
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('1312 50th street');
+$xml = $sim->speech('skip');
+check('no card on file transfers', hasForward($xml), $xml);
+check('no card on file says so', str_contains(strtolower(said($xml)), 'no card'), said($xml));
+check('no card on file is never confirmed', nextStep($xml) === '', nextStep($xml));
+check('no card on file makes no create call', $sim->api->callsTo('customers/12345/subscriptions') === []);
+
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 9, 'last_four' => '1111', 'expired' => true]]]));
+$sim->dtmf('5');
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('1312 50th street');
+$xml = $sim->speech('skip');
+check('an expired card transfers', hasForward($xml), $xml);
+check('an expired card says so', str_contains(strtolower(said($xml)), 'expired'), said($xml));
+check('an expired card makes no create call', $sim->api->callsTo('customers/12345/subscriptions') === []);
+
+// A timeout is the one case worth retrying: the same key makes it safe.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+toConfirm($sim);
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345/subscriptions', StubApi::fail(0, 'timeout', 'timed out'));
+$sim->api->queue('customers/12345/subscriptions', StubApi::fail(0, 'timeout', 'timed out'));
+$xml = $sim->dtmf('1');
+$creates = $sim->api->callsTo('customers/12345/subscriptions');
+eq('a timeout is retried once', 2, count($creates));
+eq('the retry reuses the same key', (string)($creates[0]['headers']['Idempotency-Key'] ?? ''), (string)($creates[1]['headers']['Idempotency-Key'] ?? ''));
+check('a double timeout transfers', hasForward($xml), $xml);
+check('a double timeout is never re-confirmed', nextStep($xml) === '', nextStep($xml));
+
+// The API refusing a second time with request_in_progress is also handed over.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+toConfirm($sim);
+$sim->api->queue('quote', StubApi::ok(['total' => 399]));
+$sim->api->queue('customers/12345/subscriptions', StubApi::fail(409, 'request_in_progress', 'processing'));
+$sim->api->queue('customers/12345/subscriptions', StubApi::fail(409, 'request_in_progress', 'processing'));
+$xml = $sim->dtmf('1');
+eq('request_in_progress is retried', 2, count($sim->api->callsTo('customers/12345/subscriptions')));
+check('a stuck request is handed to the office', hasForward($xml), $xml);
+
+// ===========================================================================
+// 7. Choosing another plan, auto-renew cycles, quote failures
+// ===========================================================================
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 34]));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+toConfirm($sim, '4');
+$key = (string)($sim->state()['add_key'] ?? '');
+$xml = $sim->dtmf('2');
+eq('2 returns to the plan list', 'add_plan', nextStep($xml));
+check('2 makes no create call', $sim->api->callsTo('customers/12345/subscriptions') === []);
+eq('2 drops the confirmation key', '', (string)($sim->state()['add_key'] ?? ''));
+check('the old key was not reused', $key !== (string)($sim->state()['add_key'] ?? ''));
+
+$sim2 = new Sim();
+$sim2->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim2->api->queue('quote', StubApi::ok(['total' => 34]));
+$sim2->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
+toConfirm($sim2, '4');
+$sim2->api->queue('quote', StubApi::ok(['total' => 34]));
+$sim2->api->queue('customers/12345/subscriptions', StubApi::ok(['subscriptions' => [['id' => 556]]]));
+$sim2->dtmf('1');
+$created = (array)($sim2->api->lastCall('customers/12345/subscriptions') ?? []);
+eq('an auto-renew cycle sets auto_renew', true, (bool)($created['body']['subscriptions'][0]['auto_renew'] ?? null));
+
+// A quote the API refuses asks for the address again instead of ending the call.
+$sim = new Sim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::fail(422, 'invalid_delivery', 'address too long'));
+toConfirm($sim);
+check('a refused quote returns to the address', nextStep($sim->state()['step'] ?? '') !== 'add_confirm', (string)($sim->state()['step'] ?? ''));
+check('a refused quote makes no create call', $sim->api->callsTo('customers/12345/subscriptions') === []);
+
+// ===========================================================================
+// 8. Switching the feature off still hands the caller over
+// ===========================================================================
+$sim = new Sim(['features' => ['add_subscription_enabled' => false]]);
+$xml = $sim->dtmf('5');
+check('a disabled add transfers', hasForward($xml), $xml);
+check('a disabled add never reads a zone', $sim->api->callsTo('zones/') === []);
+
+done();

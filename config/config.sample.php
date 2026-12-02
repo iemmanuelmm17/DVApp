@@ -82,7 +82,13 @@ return [
         // Buy an ADDITIONAL subscription (main menu 5) and charge the card on
         // file. No card data is taken: if there is no usable card, the caller
         // is transferred to the office.
-        'add_subscription_enabled' => true,
+        // OFF by default in 1.8.0: the flow was rebuilt on the documented
+        // shape (zone -> quote -> create with delivery + saved card) but the
+        // quote/create response fields have not been confirmed on dev yet, so
+        // main menu 5 transfers to the office until this is switched on.
+        // Confirm with: php tools/test-api.php add 11219 <cycle> --customer <id>
+        //               --session <token> --line1 "<street>"
+        'add_subscription_enabled' => false,
         // Main menu 6: "cancel a subscription". The phone API has no cancel
         // endpoint, so this only explains it and transfers to the office — it
         // never changes anything by itself. Set false to drop the option.
@@ -229,42 +235,58 @@ return [
 
     // ------------------------------------------------------------------
     // Adding a subscription to an existing customer (main menu 5).
-    // Same rule as a renewal: only the card on file is ever charged.
-    // Endpoint and field names are configurable because the exact shape can
-    // differ between API versions — probe them on dev first with
-    //   php tools/test-api.php call GET plans --session <token>
-    //   php tools/test-api.php call POST customers/{id}/subscriptions '{"plan_id":1}' --session <token>
+    // Documented shape (dev-verified):
+    //   GET  zones/{zip}                   -> zone + plans[] (cycle_id, price)
+    //   POST quote                         -> {subscriptions:[…]}
+    //   POST customers/{id}/subscriptions  -> {subscriptions:[…], card, expected_total}
+    // The card is a saved card id from the customer record — a card number is
+    // never taken, sent or stored. Paths stay configurable; probe any change on
+    // dev first with `php tools/test-api.php <zone|call>`.
     // ------------------------------------------------------------------
     'subscription' => [
-        // GET the plans that can be added (read-only).
-        'plans_path' => 'plans',
+        // Delivery ZIP -> zone (city, state, currency, plans, start weeks). The
+        // zone is the only source of plans: there is no standalone plan list.
+        'zones_path' => 'zones/{zip}',
         // At most 8: 9 is the main menu on the plan screen.
         'max_plans' => 5,
-        // Extra JSON sent to POST /quote (leave empty if none).
+        // Price it first (POST quote) — one call before every confirmation.
+        'quote_path' => 'quote',
+        // Extra JSON sent with the quote (leave empty if none).
         'quote_body' => [],
-        'plan_id_field' => 'plan_id',
-        'send_customer_id' => true, // quote prices against this account
+        // Quote prices against this account (the card decides nothing, the
+        // account decides eligibility).
+        'send_customer_id' => true,
         // Create the subscription.
         'create_method' => 'POST',
         'create_path' => 'customers/{customer_id}/subscriptions',
         // Extra JSON sent with the create call (leave empty if none).
         'body' => [],
+        // Where the saved card id goes: { "card": { "card_id": 123 } }.
+        'card_field' => 'card',
+        'card_id_field' => 'card_id',
+        // Pin one saved card by id; 0 = the default card, else the first
+        // unexpired one on the account.
+        'card_id' => 0,
+        // Send the total the caller agreed to as a JSON number, so the API can
+        // refuse a different total instead of charging it.
+        'expected_total_field' => 'expected_total',
+        // Re-quote immediately before the charge and compare totals. The API may
+        // ignore expected_total, so this comparison is what protects the caller.
+        'recheck_quote' => true,
+        // 'zone' = the zone's next start week (plans publish them), 'quote' = the
+        // date the caller heard, '' = let the API choose. Anything else is sent
+        // literally (YYYY-MM-DD).
+        'start' => 'zone',
+        // true/false forces auto renew; null = on when the cycle requires it
+        // (plans[].auto_renew_required), off otherwise.
+        'auto_renew' => null,
         // Idempotency-Key prefix; a fresh UUID is added per confirmation.
         'idempotency_key_prefix' => 'ivr-add',
-        // Send the price the caller agreed to, so the API can refuse a silent
-        // price change (409 price_changed) instead of charging it.
-        'send_expected_amount' => true,
-        'amount_field' => 'expected_amount',
-        // The two below are not in any published documentation for the create
-        // call: leave them '' unless a dev-site test shows the API wants them.
-        'currency_field' => '',
-        'quote_id_field' => '',
-        // '' = let the API choose the start date (next cycle). 'quote' = the
-        // date the caller heard. Anything else is sent literally (YYYY-MM-DD).
-        'start' => '',
-        'start_field' => 'start',
+        // A timeout has an unknown outcome, so retry ONCE with the same
+        // Idempotency-Key rather than telling the caller it failed.
         'retry_on_unknown_outcome' => 1,
         'timeout_retry_wait_seconds' => 1,
+        // 409 request_in_progress: wait, then retry with the same key.
         'in_progress_wait_seconds' => 2,
     ],
 
