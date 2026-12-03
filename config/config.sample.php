@@ -85,7 +85,10 @@ return [
         // testing) and a confirmed cards.path/shape on dev. See the `cards`
         // block below.
         'card_taking_enabled' => false,
-        'new_customer_signup_enabled' => false, // not implemented; office handles signup
+        // Main menu 7: create an account and its first subscription, charging a
+        // keyed card. Needs this or signup.enabled, plus card entry and encrypted
+        // state. OFF until POST /signups is confirmed on dev (see signup.*).
+        'new_customer_signup_enabled' => false,
         'renewal_charge_enabled' => true, // charge the card already on file
         // Buy an ADDITIONAL subscription (main menu 5) and charge the card on
         // file. No card data is taken: if there is no usable card, the caller
@@ -548,7 +551,9 @@ return [
         // Terms: say them, then require a clear yes.
         'require_terms_agreement' => true,
         'terms_path' => 'terms',
-        // A gift: recipient name and note on the subscription.
+        // Gift fields are reserved: the IVR does not collect a recipient name
+        // or a gift note yet (a custom-text gift is the office's job), so these
+        // are not sent. Fill them in when the gift screens are built.
         'gift_field' => 'is_gift',
         'gift_name_field' => 'gift_name',
         'gift_note_field' => 'gift_note',

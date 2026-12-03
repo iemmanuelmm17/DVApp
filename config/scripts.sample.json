@@ -1970,15 +1970,15 @@
   "main_menu_6": {
     "en": {
       "type": "tts",
-      "text": "To order another subscription, or a gift, press 6."
+      "text": "To order another subscription, press 6."
     },
     "yi": {
       "type": "tts",
-      "text": "צו באשטעלן נאך אן אבאנעמענט, אדער א מתנה, דרוקט 6."
+      "text": "צו באשטעלן נאך אן אבאנעמענט, דרוקט 6."
     },
     "he": {
       "type": "tts",
-      "text": "להזמנת מנוי נוסף או מתנה, לחץ 6."
+      "text": "להזמנת מנוי נוסף, לחץ 6."
     }
   },
   "main_menu_7": {

@@ -1426,8 +1426,10 @@ The call, in the order the office described it:
    uses, so a ZIP outside the area is refused before the caller dictates an
    address.
 2. **Plans**, read with their prices (never more than three in one breath on the
-   prompt line; the keypad takes 1-8). Free gifts are mentioned when the zone
-   names them; a **custom-text gift** is the office's job.
+   prompt line; the keypad takes 1-8). A **gift** ordered for someone else (a
+   custom-text message, a recipient name) is the office's job for now: the IVR
+   collects one delivery address and does not pretend otherwise — the `gift_*`
+   config keys are reserved for when those screens exist.
 3. **Start week**, when the zone offers more than one and `subscription.ask_start`
    is on — the zone's labels name the Parshas, so the caller hears which week is
    which.
