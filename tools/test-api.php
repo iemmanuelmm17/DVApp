@@ -731,6 +731,52 @@ switch ($cmd) {
         echo 'Card entry:       ' . ($cards
             ? ($encrypted ? 'usable' : 'switched on, but call state is not encrypted, so it is refused')
             : 'off (features.card_taking_enabled)') . "\n";
+        // A prompt that is an empty TTS text and has no WAV is silence, and a
+        // silent screen is indistinguishable from a broken gather to a caller:
+        // they press nothing, twice, and the call is transferred.
+        // A prompt that is an empty TTS text and has no WAV is silence, and a
+        // silent screen is indistinguishable from a broken gather to a caller:
+        // they press nothing, twice, and the call is transferred. A missing
+        // translation is NOT a problem (the English voice reads it), so each
+        // key only has to say something in at least one language.
+        $critical = [
+            'welcome', 'language_menu', 'language_prompt', 'greeting',
+            'not_customer', 'not_customer_prompt', 'main_menu_intro',
+            'back_menu', 'invalid_input', 'transfer_to_office',
+        ];
+        $promptProblems = [];
+        foreach ($critical as $key) {
+            if (!isset($scripts[$key]) || !is_array($scripts[$key])) {
+                $promptProblems[] = $key . ' is missing (the key name would be spoken)';
+                continue;
+            }
+            $audible = false;
+            foreach ($scripts[$key] as $entry) {
+                if (!is_array($entry)) {
+                    continue;
+                }
+                $type = (string)($entry['type'] ?? 'tts');
+                $file = (string)($entry['file'] ?? '');
+                $text = trim((string)($entry['text'] ?? ''));
+                if (($type === 'wav' && $file !== '') || $text !== '') {
+                    $audible = true;
+                    break;
+                }
+            }
+            if (!$audible) {
+                $promptProblems[] = $key . ' has no text and no audio: it is SILENCE';
+            }
+        }
+        echo 'Prompts:          ' . ($promptProblems === []
+            ? 'the opening prompts all have something to say'
+            : count($promptProblems) . ' problem(s) in the opening prompts') . "\n";
+        foreach ($promptProblems as $problem) {
+            echo '                  - ' . $problem . "\n";
+        }
+        $menuInput = (string)$cfg->get('gather.menu_input', 'dtmf');
+        echo 'Menu input:       ' . $menuInput . ($menuInput === 'dtmf'
+            ? ' (keypad only)'
+            : ' (keypad + speech: needs Voice Services, and a call that hears nothing falls back to the keypad)') . "\n";
         echo "\nAn unknown number now hears:\n";
         if ($signup) {
             echo '  1. ' . $line($scripts, 'not_customer', $lang) . "\n";
@@ -756,6 +802,15 @@ switch ($cmd) {
         }
         echo "\nIf the Admin page footer shows a build older than 1.9.0, this flow is not on the phone\n";
         echo "line yet: deploy the 1.9.0 files first.\n";
+        if ($promptProblems !== []) {
+            echo "\nA prompt with no text and no audio is silence. A caller who hears nothing presses\n";
+            echo "nothing, and the call is transferred at that screen — fix the prompt on Admin ->\n";
+            echo "Scripts (or upload its WAV) before blaming the flow.\n";
+        }
+        if ($menuInput !== 'dtmf') {
+            echo "\nIf callers press 1 and the log shows digits_len 0 twice on the language menu, this\n";
+            echo "line is not delivering DTMF through a speech gather: set gather.menu_input to \"dtmf\".\n";
+        }
         break;
     case 'call':
         // Generic probe. Prints the exact URL, refuses to change anything

@@ -493,4 +493,52 @@ $sim = new Sim([
 $xml = $sim->dtmf('7');
 eq('with cards usable, 7 asks for the ZIP', 'signup_zip', nextStep($xml));
 
+
+// ===========================================================================
+// 15. A menu that hears nothing falls back to the keypad instead of dying
+// ===========================================================================
+// What a caller presses is only useful if the gather survives the platform.
+// A NetSapiens line without Voice Services can take input="dtmf speech" and
+// deliver neither digits nor speech; on 2026-12-03 a live call sat on the
+// language menu twice and was transferred. The default is keypad-only, and a
+// speech menu that hears nothing puts itself on the keypad.
+function gatherInput(string $xml): string
+{
+    return preg_match('/<Gather[^>]*input="([^"]*)"/', $xml, $m) === 1 ? $m[1] : '';
+}
+
+$sim = new Sim();
+$sim->store->save($sim->key, []);
+$xml = $sim->step([]);
+eq('the language menu is keypad-only by default', 'dtmf', gatherInput($xml));
+eq('and it is still the language menu', 'language', nextStep($xml));
+check('no recogniser attributes are sent with it', !str_contains($xml, 'smartFormat'), $xml);
+
+$sim = new Sim(['gather' => ['menu_input' => 'dtmf speech']]);
+$sim->store->save($sim->key, []);
+$xml = $sim->step([]);
+eq('an install that opts into speech does announce it', 'dtmf speech', gatherInput($xml));
+
+// Silence on that menu: ask again keypad-only, do not count the miss, do not
+// hand the caller to the office.
+$xml = $sim->step([]);
+eq('a silent speech menu re-asks on the keypad', 'dtmf', gatherInput($xml));
+eq('and stays on the same screen', 'language', nextStep($xml));
+check('nothing is forwarded yet', !hasForward($xml), $xml);
+eq('the fallback is remembered for the call', 'dtmf', (string)($sim->state()['menu_input'] ?? ''));
+
+// The key works now, and the screens after it stay on the keypad.
+$sim->api->queue('callers/lookup', StubApi::ok(['is_customer' => true, 'has_email_on_file' => true]));
+$xml = $sim->dtmf('1');
+eq('the caller gets through the language menu', 'verify_channel', nextStep($xml));
+eq('and the next menu is keypad-only too', 'dtmf', gatherInput($xml));
+
+// Speech still works where it is available: it is the config that decides.
+$sim = new Sim(['gather' => ['menu_input' => 'dtmf speech']]);
+$sim->store->save($sim->key, []);
+$sim->step([]);
+$sim->api->queue('callers/lookup', StubApi::ok(['is_customer' => true, 'has_email_on_file' => true]));
+$xml = $sim->speech('one');
+eq('a spoken answer is still a menu answer', 'verify_channel', nextStep($xml));
+
 done();

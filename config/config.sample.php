@@ -183,11 +183,21 @@ return [
     'gather' => [
         'default_input' => 'dtmf', // 'dtmf' | 'speech' | 'dtmf speech'
         // Menus take a keypad press OR a spoken answer ("address", "renew",
-        // "two"). 'dtmf speech' is what NetSapiens wants for both; if a PBX
-        // build rejects the combination, set 'dtmf' here and every menu goes
-        // back to keypad-only without a code change. menu_num_digits is the
-        // numDigits sent with menu gathers ('1' = one key; '' = wait for #).
-        'menu_input' => 'dtmf speech',
+        // "two"). menu_num_digits is the numDigits sent with menu gathers
+        // ('1' = one key; '' = wait for #).
+        //
+        // DEFAULT IS 'dtmf' ON PURPOSE. 'dtmf speech' only works where
+        // NetSapiens has Voice Services (Deepgram) for the account; on a line
+        // without it the platform can accept the gather and deliver NEITHER
+        // digits nor speech, which presents as a caller pressing 1 and hearing
+        // the menu again until the no-progress guard transfers them. (Seen on a
+        // live 1.9.x line at the language menu, 2026-12-03.)
+        //
+        // Set 'dtmf speech' once a test call proves Voice Services answers: say
+        // "one" at the language menu. A call that gets no input at all from a
+        // speech menu switches itself to the keypad for the rest of that call
+        // (Flow::guardInput), so the keypad keeps working either way.
+        'menu_input' => 'dtmf',
         'menu_num_digits' => '1',
         'default_timeout' => '3', // seconds to start entering digits
         // digitEndTimeout: how long to wait after the last digit.

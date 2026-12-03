@@ -33,6 +33,44 @@ Cancelling, pausing, refunding, plan changes and delivery-name changes are *not*
 IVR actions: saying "cancel" hands the caller to the office with a sentence that
 says so, and no cancel call exists to make.
 
+## What changed in 1.9.2 (the call that died on the language menu)
+
+**Symptom.** A live call never got past the language menu:
+
+```
+[13:45:03] INFO IVR step  {"step":"language","digits_len":0,"has_speech":false}
+[13:45:20] INFO IVR step  {"step":"language","digits_len":0,"has_speech":false}
+[13:45:20] WARNING No progress on this call, transferring {"step":"language","misses":2}
+```
+
+Two prompts, 17 seconds apart (the menu, then the gather timeout), **no digits at
+all**, then the office. The caller was pressing 1; the platform was not handing
+the key to the app.
+
+**Cause.** Since 1.9.0 every one-key menu announced `input="dtmf speech"`. On a
+NetSapiens build without Voice Services for the account, that gather can be
+accepted and then deliver **neither** digits nor speech. 1.8.x used `input="dtmf"`
+and the same line took keys all day, which is why only the menus broke.
+
+**Fix, in three parts:**
+
+1. **`gather.menu_input` now defaults to `dtmf`.** The keypad — the thing that
+   always works — is the default; speech is one line away once a test call
+   proves Voice Services answers. If `config/config.php` already sets
+   `'menu_input' => 'dtmf speech'` it wins over the new default: change it to
+   `'dtmf'` (or delete the line) on a line without Voice Services.
+2. **A speech menu that hears nothing heals itself.** From the second prompt on,
+   if a `dtmf speech` gather comes back empty, the same screen is re-asked
+   **keypad-only**, the call is pinned to the keypad, and the attempt is not
+   counted as a caller miss (`Flow::guardInput`). One wasted prompt instead of a
+   transferred caller.
+3. **It is in the log.** Every `IVR step` line now carries `menu_input`, and the
+   fallback logs `No input from a speech menu: keypad only for this call`.
+
+If the caller still gets nothing after that, it is not this: the log will show
+`menu_input: dtmf` and the digits still missing, and the problem is between the
+PBX and the responder URL.
+
 ## What changed in 1.9.1 (why an unknown number didn't offer sign up)
 
 Three ways a caller could miss sign up, and what changed:
@@ -65,8 +103,9 @@ one question at a time, and **every menu is both a keypad menu and a spoken
 one**. The keys are unchanged for a keypad caller, but the words around them
 are, and two flows are new.
 
-**How a menu works now.** A gather carries `input="dtmf speech"`
-(`gather.menu_input`), so a caller can press 1 or say "one", "address",
+**How a menu works now.** A menu gather can carry `input="dtmf speech"`
+(`gather.menu_input`, opt-in since 1.9.2 — the default is keypad-only, see the
+top of this file), so a caller can press 1 or say "one", "address",
 "change my address", "the first one", "agent", or "cancel". A digit always wins.
 When words are used, `config/choices` decides what they mean, per menu
 (`choices.main_menu`, `choices.add_plan`, `choices.addr_confirm`, …). A sentence
@@ -1019,7 +1058,8 @@ php tests/regression.php
   retry with a new key, `customer_exists` → verify), and the card screens
   (saved cards by brand + last four, `PUT .../card`, removal off/on and
   `card_in_use`, an expired session re-verifying, either signup switch, a
-  signup with no card entry). 137 checks.
+  signup with no card entry, a silent speech menu healing to the keypad).
+  148 checks.
 - `tests/regression.php` — address change, renewal, the cancel handoff, the
   `subscription.*` config switches (including `start`), promo notes, a card-free
   quote, the silence cap, and that a call keeps its state across screens.
@@ -1125,10 +1165,13 @@ Everything is configurable — no code edits needed for normal changes:
   default `voice`), `tts_default_language`, upload dir/size, target format
   (8000 Hz, mono, 16-bit, encoding), `ffmpeg_path`.
 - `gather.*` — DTMF timeout, speech model / smartFormat / numerals, and
-  `menu_input` / `menu_num_digits`. `menu_input` is **`dtmf speech`**: every
-  one-key menu also listens for words. Set it to `dtmf` and every menu goes back
-  to keypad-only without a code change (useful if the PBX build rejects the
-  combination, or Voice Services is not available).
+  `menu_input` / `menu_num_digits`. **`menu_input` defaults to `dtmf`**: every
+  one-key menu takes a keypad press, which works on every build. Set it to
+  `dtmf speech` to let callers say "address" instead of pressing 1 — that needs
+  Voice Services (Deepgram) for the account, and a build without it can accept
+  the gather and deliver neither digits nor speech (see **What changed in
+  1.9.2**). A call whose speech menu hears nothing switches itself to the
+  keypad for the rest of that call, so the keypad never stops working.
 - `choices.*` — the words that mean a key, per menu (`choices.main_menu`,
   `choices.add_plan`, `choices.addr_confirm`, `choices.contact_menu`,
   `choices.signup_terms`, …), plus `choices.number_words` ("one"…"nine",
@@ -1506,6 +1549,7 @@ Common answers:
 | `Card entry: off` | signup is on, but a new order cannot be charged | `features.card_taking_enabled => true` **and** `state.encryption_key` |
 | `Card entry: switched on, but call state is not encrypted` | the sodium extension or the key is missing | `php tools/cleanup.php --gen-key`, or install `sodium` |
 | `Build:` older than 1.9.1 | the line is running an older deploy | upload the new files; the Admin footer shows the build |
+| the log shows `"step":"language"` twice with `digits_len: 0`, then a transfer | the call never got past the language menu — no input is reaching the app at all | set `gather.menu_input` to `dtmf` (see **What changed in 1.9.2**) |
 | prompts report `MISSING` | `config/scripts.json` predates the flow | re-upload the 1.9.x scripts (Admin → Scripts) |
 
 Probe it before switching it on (dev only, dry run without `--confirm`, prints
@@ -1673,10 +1717,13 @@ dashboard button.
 3. **Landline callers**: SMS fails on landlines — DVApp offers email
    verification when an email is on file, else transfers to the office.
 3a. **Spoken menus need Voice Services.** `gather.menu_input = "dtmf speech"` is
-   what lets a caller say "address" instead of pressing 1. NetSapiens needs
-   Voice Services (Deepgram) for the recogniser; without it, set
-   `gather.menu_input = "dtmf"` and every menu is keypad-only again — the code
-   does not change, and the keypad always works either way. The **word lists in
+   what lets a caller say "address" instead of pressing 1, and it is **opt-in**:
+   the default is `dtmf`, because a build without Voice Services can accept the
+   speech gather and hand back neither digits nor speech (that is what killed a
+   live call at the language menu on 2026-12-03). NetSapiens needs Voice
+   Services (Deepgram) for the recogniser; turn it on only after a test call
+   where saying "one" at the language menu works, and a call that hears nothing
+   falls back to the keypad by itself. The **word lists in
    `config/choices` are guesses about how callers talk**, not documentation: read
    them out loud with the office and adjust them. A phrase that matches two
    options is deliberately treated as "not understood".

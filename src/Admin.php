@@ -188,11 +188,13 @@ final class Admin
             $warnings[] = 'Card removal is ENABLED (features.card_removal_enabled): a caller can delete a saved '
                 . 'card. The API refuses while a subscription uses it (card_in_use) and that is said out loud.';
         }
-        if ((string)$this->config->get('gather.menu_input', 'dtmf speech') !== 'dtmf') {
+        if ((string)$this->config->get('gather.menu_input', 'dtmf') !== 'dtmf') {
             $warnings[] = 'Menus listen for speech as well as keys (gather.menu_input = '
-                . '"' . $this->esc((string)$this->config->get('gather.menu_input', 'dtmf speech')) . '"): '
-                . 'this needs Voice Services (Deepgram) on the NetSapiens server. If recognition is not '
-                . 'available, set gather.menu_input to "dtmf" and every menu goes back to keypad-only.';
+                . '"' . $this->esc((string)$this->config->get('gather.menu_input', 'dtmf')) . '"): '
+                . 'this needs Voice Services (Deepgram) on the NetSapiens server. If the line does not have '
+                . 'it, the speech menu can deliver neither digits nor speech: set gather.menu_input to "dtmf" '
+                . 'and every menu goes back to keypad-only. A call that gets no answer at all from a speech '
+                . 'menu switches itself to the keypad after one prompt (the log says "keypad only for this call").';
         }
         if ($warnings === []) {
             return '';
@@ -316,7 +318,7 @@ final class Admin
                     ? ''
                     : ' — but call state is not encrypted, so it is refused')
                 : 'disabled') . '</td></tr>'
-            . '<tr><th>Menu input</th><td>' . $this->esc((string)$this->config->get('gather.menu_input', 'dtmf speech'))
+            . '<tr><th>Menu input</th><td>' . $this->esc((string)$this->config->get('gather.menu_input', 'dtmf'))
             . ' (keypad always works)</td></tr>'
             . '<tr><th>New-customer signup</th><td>' . $this->signupStatus() . '</td></tr>'
             . '<tr><th>Contact details</th><td>' . ((bool)$this->config->get('features.contact_details_enabled', false) ? 'ENABLED' : 'disabled') . '</td></tr>'

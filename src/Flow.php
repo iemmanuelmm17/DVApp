@@ -35,6 +35,12 @@ final class Flow
     private Logger $logger;
     private Xml $xml;
     private ?ZipLookup $zipLookup;
+    /**
+     * What a menu gather announces for THIS call: '' = the configured
+     * gather.menu_input, 'dtmf' = keypad only. Set from the call state in
+     * handle(); see the fallback in guardInput().
+     */
+    private string $menuInputCall = '';
 
     /** @param array<string,mixed> $scripts */
     public function __construct(Config $config, array $scripts, DeeVochApi $api, StateStore $state, Logger $logger, Xml $xml, ?ZipLookup $zipLookup = null)
@@ -224,7 +230,7 @@ final class Flow
         if ($isMenu) {
             $numDigits = (string)$this->config->get('gather.menu_num_digits', '1');
         }
-        $input = $isMenu ? (string)$this->config->get('gather.menu_input', 'dtmf speech') : 'dtmf';
+        $input = $isMenu ? $this->menuInput() : 'dtmf';
         $attrs = [
             'numDigits' => $numDigits,
             'input' => $input,
@@ -236,6 +242,21 @@ final class Flow
         }
         $attrs = array_merge($attrs, $attrOverrides);
         return $this->xml->gather($this->xml->actionUrl($step, $extra), $attrs, $this->say($promptKey, $lang, $vars));
+    }
+
+    /**
+     * What this call's one-key gathers announce. `dtmf` is the safe answer and
+     * the default: a NetSapiens build with no Voice Services can accept
+     * `input="dtmf speech"` and then hand back neither digits nor speech, which
+     * on a live line looks exactly like a caller who presses nothing. A call
+     * that hits that is pinned to `dtmf` for the rest of its life (guardInput).
+     */
+    private function menuInput(): string
+    {
+        if ($this->menuInputCall === 'dtmf') {
+            return 'dtmf';
+        }
+        return (string)$this->config->get('gather.menu_input', 'dtmf');
     }
 
     /**
@@ -468,6 +489,8 @@ final class Flow
         if (!empty($params['NmsAni'])) {
             $state['ani'] = (string)$params['NmsAni'];
         }
+        // A call that has already been put back on the keypad stays there.
+        $this->menuInputCall = (string)($state['menu_input'] ?? '');
 
         $digits = (string)($params['Digits'] ?? '');
         $speech = (string)($params['SpeechResult'] ?? '');
@@ -501,6 +524,7 @@ final class Flow
             'digits_len' => strlen($digits),
             'has_speech' => $speech !== '',
             'language' => $lang,
+            'menu_input' => $this->menuInput(),
         ]);
 
         $xml = match ($step) {
@@ -602,6 +626,30 @@ final class Flow
             return $xml;
         }
         $silent = trim($digits) === '' && trim($speech) === '';
+
+        // A menu that offered both keypad and speech and got neither is not
+        // evidence that the caller is asleep: some NetSapiens builds accept
+        // input="dtmf speech" and then deliver nothing at all, so a caller
+        // pressing 1 hears the menu again and the call dies at the first
+        // screen. Ask the same screen once more keypad-only, pin the rest of
+        // the call to the keypad, and do not count this attempt as a miss.
+        // Only from the second prompt on: the opening request of every call
+        // arrives with no input at all, which is not the caller failing to
+        // answer a question they were never asked.
+        $promptsBefore = (int)($stored['prompt_count'] ?? 0);
+        if ($silent && $promptsBefore >= 1 && preg_match('/<Gather[^>]*input="dtmf speech"[^>]*>/', $xml, $gm) === 1) {
+            $xml = str_replace($gm[0], str_replace('input="dtmf speech"', 'input="dtmf"', $gm[0]), $xml);
+            $stored['menu_input'] = 'dtmf';
+            $stored['input_misses'] = 0;
+            $stored['miss_step'] = $step;
+            $stored['prompt_count'] = (int)($stored['prompt_count'] ?? 0) + 1;
+            $this->state->save($key, $stored);
+            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'No input from a speech menu: keypad only for this call', [
+                'step' => $step,
+                'menu_input' => 'dtmf speech -> dtmf',
+            ]);
+            return $xml;
+        }
         $rejected = false;
         // Anything a screen says by way of "that was not an answer" is a miss:
         // a word that matched nothing, a code that was not entered, a card the
