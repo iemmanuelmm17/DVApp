@@ -603,7 +603,20 @@ final class Flow
         }
         $silent = trim($digits) === '' && trim($speech) === '';
         $rejected = false;
-        foreach (['invalid_input', 'subscription_not_found', 'address_zip_unknown', 'wrong_code'] as $promptKey) {
+        // Anything a screen says by way of "that was not an answer" is a miss:
+        // a word that matched nothing, a code that was not entered, a card the
+        // API refused. Silence is counted separately above.
+        $rejectedKeys = [
+            'invalid_input',
+            'subscription_not_found',
+            'address_zip_unknown',
+            'wrong_code',
+            'didnt_catch',
+            'enter_code_missing',
+            'card_entry_failed',
+            'verification_retry',
+        ];
+        foreach ($rejectedKeys as $promptKey) {
             if (str_contains($xml, $this->say($promptKey, $lang))) {
                 $rejected = true;
                 break;
@@ -1512,10 +1525,17 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         return strtolower((string)($sub['status'] ?? '')) === 'inactive';
     }
 
-    /** @param array<string,mixed> $state */
+    /**
+     * The API refused the session (it is good for 30 minutes): say so, throw
+     * away everything that belonged to it, and verify again from the top. The
+     * re-lookup goes through the same doors as a fresh call, so an account that
+     * has since been closed is treated as a stranger rather than half-known.
+     * @param array<string,mixed> $state
+     */
     private function sessionExpired(array $state, string $key): string
     {
         $lang = (string)$state['language'];
+        $verbs = [$this->say('session_expired', $lang)];
         $state['session_token'] = '';
         $state['customer_id'] = 0;
         // Re-verification may land on a different account: no card from the old
@@ -1525,35 +1545,23 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         // A card half-keyed into this session is not carried across a re-verify.
         unset($state['card_entry']);
         $this->save($state, 'lookup', $key);
-        // Single <Response>: say the message, then re-run lookup inline.
         $ani = (string)($state['ani'] ?? '');
         if ($ani === '') {
-            return $this->transfer($state, $key);
+            return $this->notCustomer($state, $key, $verbs, true);
         }
         $res = $this->api->lookup($ani);
         if (!$res['ok']) {
-            return $this->transfer($state, $key);
+            $verbs[] = $this->say('transfer_to_office', $lang);
+            $verbs[] = $this->transferNumberVerb();
+            $this->save($state, 'transfer', $key);
+            return $this->xml->response($verbs);
         }
         $data = is_array($res['data']) ? $res['data'] : [];
         $state['has_email_on_file'] = (bool)($data['has_email_on_file'] ?? false);
         if (!($data['is_customer'] ?? false)) {
-            return $this->xml->response([
-                $this->say('session_expired', $lang),
-                $this->say('lookup_not_found', $lang),
-                $this->xml->wait('1'),
-                $this->say('transfer_to_office', $lang),
-                $this->transferNumberVerb(),
-            ]);
+            return $this->notCustomer($state, $key, $verbs);
         }
-        if ($state['has_email_on_file'] && (bool)$this->config->get('flow.offer_email_verification', true)) {
-            $this->save($state, 'verify_channel', $key);
-            return $this->xml->response([
-                $this->say('session_expired', $lang),
-                $this->say('lookup_found', $lang),
-                $this->gatherDtmf('verify_channel', '1', 'verification_choose_channel', $lang),
-            ]);
-        }
-        return $this->sendCode($state, 'phone', $key);
+        return $this->beginVerification($state, $key, $verbs);
     }
 
     /** Can main menu 2 do anything at all on this install? */

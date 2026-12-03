@@ -427,4 +427,31 @@ $sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 11, 'last_
 $xml = $sim->dtmf('1');
 check('a card in use is not removed', str_contains(strtolower(said($xml)), 'still being used'), said($xml));
 
+
+// ===========================================================================
+// 13. A session that ran out re-verifies — and an account closed since then
+//     is treated as a stranger, not as half-known
+// ===========================================================================
+$sim = new Sim(['features' => ['new_customer_signup_enabled' => true]]);
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(oneSub()));
+$sim->dtmf('8');
+$sim->api->queue('customers/12345/subscriptions/9001', StubApi::fail(403, 'session_required', 'Verify again.'));
+$sim->api->queue('lookup', StubApi::ok(['is_customer' => false]));
+$xml = $sim->dtmf('1');
+$words = said($xml);
+check('an expired session is said out loud', str_contains(strtolower($words), 'session'), $words);
+eq('an expired session drops the token', '', (string)($sim->state()['session_token'] ?? ''));
+eq('a closed account gets the stranger question', 'not_customer', nextStep($xml));
+check('nothing of the old account is read to it', !str_contains($words, 'found your account'), $words);
+
+$sim = new Sim();
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(oneSub()));
+$sim->dtmf('8');
+$sim->api->queue('customers/12345/subscriptions/9001', StubApi::fail(403, 'session_required', 'Verify again.'));
+$sim->api->queue('lookup', StubApi::ok(['is_customer' => true, 'has_email_on_file' => true]));
+$xml = $sim->dtmf('1');
+check('an account still there is verified again', str_contains(strtolower(said($xml)), 'verify you'), said($xml));
+eq('verification starts over at the channel question', 'verify_channel', nextStep($xml));
+check('no old session token is reused', (string)($sim->state()['session_token'] ?? '') === '');
+
 done();

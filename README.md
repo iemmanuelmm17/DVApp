@@ -992,7 +992,7 @@ php tests/regression.php
   promo → quote → terms → card → confirm → `POST /signups`, the card-declined
   retry with a new key, `customer_exists` → verify), and the card screens
   (saved cards by brand + last four, `PUT .../card`, removal off/on and
-  `card_in_use`). 122 checks.
+  `card_in_use`, an expired session re-verifying). 129 checks.
 - `tests/regression.php` — address change, renewal, the cancel handoff, the
   `subscription.*` config switches (including `start`), promo notes, a card-free
   quote, the silence cap, and that a call keeps its state across screens.
