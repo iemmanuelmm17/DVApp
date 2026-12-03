@@ -181,6 +181,12 @@ final class Flow
         $entry = $this->scriptEntry($key, $lang);
         $lang = $this->spokenLanguage($key, $lang);
         if ($entry === null) {
+            // What the caller hears in this case is the key name itself, which
+            // is how "card_choose_prompt_no_add" ends up being read out loud.
+            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Prompt is missing from the scripts', [
+                'key' => $key,
+                'language' => $lang,
+            ]);
             $text = $this->renderText($key, $vars);
             return $this->xml->say(
                 $text,
@@ -4768,7 +4774,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         $state['card_options'] = $choices['cards'];
         $this->save($state, 'card_choose', $key);
-        $verbs[] = $this->gatherDtmf('card_choose', '1', $this->cardChoosePrompt($choices['cards'] !== []), $lang, [
+        $verbs[] = $this->gatherDtmf('card_choose', '1', $this->cardChoosePrompt($choices['cards'] !== [], $lang), $lang, [
             'last' => (string)max(1, count($choices['cards'])),
         ]);
         return $this->xml->response($verbs);
@@ -4792,12 +4798,15 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
      * prompt without the 8 — and with no cards at all it says so, and offers the
      * office instead of leading the caller round a loop.
      */
-    private function cardChoosePrompt(bool $hasCards): string
+    private function cardChoosePrompt(bool $hasCards, string $lang): string
     {
         if ($this->cardEntryReady()) {
             return 'card_choose_prompt';
         }
-        return $hasCards ? 'card_choose_prompt_no_add' : 'card_choose_prompt_none';
+        $wanted = $hasCards ? 'card_choose_prompt_no_add' : 'card_choose_prompt_none';
+        // An install whose scripts.json predates these prompts keeps the stock
+        // wording rather than hearing a prompt key read out loud.
+        return $this->scriptEntry($wanted, $lang) !== null ? $wanted : 'card_choose_prompt';
     }
 
     /** "Visa" / "Mastercard" / "American Express" / "card" */
@@ -4841,7 +4850,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $this->save($state, 'card_choose', $key);
             return $this->xml->response([
                 $this->say('invalid_input', $lang),
-                $this->gatherDtmf('card_choose', '1', $this->cardChoosePrompt($cards !== []), $lang, ['last' => (string)max(1, count($cards))]),
+                $this->gatherDtmf('card_choose', '1', $this->cardChoosePrompt($cards !== [], $lang), $lang, ['last' => (string)max(1, count($cards))]),
             ]);
         }
         $card = $cards[$index];

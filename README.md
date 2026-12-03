@@ -60,7 +60,9 @@ nothing. Now:
   `card_choose_prompt_no_add` (*"Press the number of the card you want, or 9 to
   go back."*), and with no card on file `card_choose_prompt_none` says so and
   offers the office. Two prompts to add to `config/scripts.json` (copy them from
-  `scripts.sample.json`, or re-upload the sample).
+  `scripts.sample.json`, or re-upload the sample); if they are missing, the stock
+  wording is used. A prompt that is missing altogether now logs `Prompt is
+  missing from the scripts` instead of quietly reading its key name out loud.
 
 To actually take cards:
 
