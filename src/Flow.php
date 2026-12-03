@@ -769,7 +769,11 @@ final class Flow
         if ($leadKey !== '') {
             $verbs[] = $this->say($leadKey, $lang);
         }
-        if (!(bool)$this->config->get('features.new_customer_signup_enabled', false)) {
+        // signupEnabled() is the one answer to "can this line sign people up":
+        // features.new_customer_signup_enabled OR signup.enabled. Reading only
+        // the feature flag here is what left callers who had switched signup on
+        // in the `signup` block hearing "I will transfer you to our office".
+        if (!$this->signupEnabled()) {
             // Signup is off: the office takes it, said plainly and once.
             $verbs[] = $this->say('lookup_not_found', $lang);
             $verbs[] = $this->xml->wait('1');
@@ -5294,7 +5298,11 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     // and the whole screen is behind features.new_customer_signup_enabled.
     // Nothing is charged without a spoken yes to an exact total and card.
 
-    /** @param array<string,mixed> $state */
+    /**
+     * Is new-customer signup switched on? Either flag does it: the feature flag
+     * (what the admin status page shows) or the `signup` block's own switch, so
+     * an install that turned it on in either place gets the same flow.
+     */
     private function signupEnabled(): bool
     {
         return (bool)$this->config->get('features.new_customer_signup_enabled', false)
@@ -5307,6 +5315,17 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $lang = (string)$state['language'];
         if (!$this->signupEnabled()) {
             return $this->transfer($state, $key);
+        }
+        if (!$this->cardEntryReady()) {
+            // A brand-new customer has no card on file and every order is
+            // charged, so a signup with no way to take a card would collect
+            // eight screens and then stop. Say it now, then hand over.
+            $this->save($state, 'transfer', $key);
+            return $this->xml->response([
+                $this->say('card_not_ready', $lang),
+                $this->say('transfer_to_office', $lang),
+                $this->transferNumberVerb(),
+            ]);
         }
         $state['signup_mode'] = true;
         $state['signup'] = [];

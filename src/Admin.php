@@ -37,6 +37,53 @@ final class Admin
      * Build marker only — no paths, timestamps or environment details.
      * Enough to tell which release is live, nothing useful to an attacker.
      */
+    /** Is new-customer signup switched on? Either switch does it (Flow::signupEnabled). */
+    private function signupOn(): bool
+    {
+        return (bool)$this->config->get('features.new_customer_signup_enabled', false)
+            || (bool)$this->config->get('signup.enabled', false);
+    }
+
+    /** Which switch turned signup on, for the warning text. */
+    private function signupSwitch(): string
+    {
+        $flag = (bool)$this->config->get('features.new_customer_signup_enabled', false);
+        $block = (bool)$this->config->get('signup.enabled', false);
+        if ($flag && $block) {
+            return 'features.new_customer_signup_enabled and signup.enabled';
+        }
+        if ($flag) {
+            return 'features.new_customer_signup_enabled';
+        }
+        return $block ? 'signup.enabled' : 'neither switch';
+    }
+
+    /** Can a card actually be keyed in on this install? (Flow::cardEntryReady) */
+    private function cardEntryOn(): bool
+    {
+        if (!(bool)$this->config->get('features.card_taking_enabled', false)) {
+            return false;
+        }
+        return $this->state->encryptionUsable()
+            || (bool)$this->config->get('cards.allow_unencrypted_state', false);
+    }
+
+    /**
+     * The status row a phone operator reads to answer "why didn't it offer me
+     * sign up?": the switch that is on, and whether a caller can finish.
+     */
+    private function signupStatus(): string
+    {
+        if (!$this->signupOn()) {
+            return 'disabled — an unknown number is told so and transferred to the office';
+        }
+        if (!$this->cardEntryOn()) {
+            return '<strong>switched on</strong> (' . $this->esc($this->signupSwitch()) . '), but card '
+                . 'entry is not usable: a caller who chooses sign up is transferred at once';
+        }
+        return 'ENABLED (' . $this->esc($this->signupSwitch()) . ')';
+    }
+
     private function version(): string
     {
         $file = __DIR__ . '/../VERSION';
@@ -120,11 +167,17 @@ final class Admin
                     . 'unless the API refuses a card without it.';
             }
         }
-        if ((bool)$this->config->get('features.new_customer_signup_enabled', false)) {
-            $warnings[] = 'New-customer signup is ENABLED (features.new_customer_signup_enabled): a caller '
-                . 'can create an account and be charged on this line. The signup endpoint is not in the '
-                . 'API docs we have — confirm signup.path, every signup.*_field and the promo lookup on '
-                . 'dev first, and check one real order before going live.';
+        if ($this->signupOn()) {
+            $warnings[] = 'New-customer signup is ENABLED (' . $this->esc($this->signupSwitch())
+                . '): a caller can create an account and be charged on this line. The signup endpoint '
+                . 'is not in the API docs we have — confirm signup.path, every signup.*_field and the '
+                . 'promo lookup on dev first, and check one real order before going live.';
+            if (!$this->cardEntryOn()) {
+                $warnings[] = 'New-customer signup is on but card entry is not usable, and every new order '
+                    . 'is charged to a card: a caller who chooses sign up is told the card cannot be taken '
+                    . 'and is transferred at once. Turn on features.card_taking_enabled (and set '
+                    . 'state.encryption_key) to take the order on the phone.';
+            }
         }
         if ((bool)$this->config->get('features.contact_details_enabled', false)) {
             $warnings[] = 'Contact details are ENABLED (features.contact_details_enabled): the IVR writes to '
@@ -265,7 +318,7 @@ final class Admin
                 : 'disabled') . '</td></tr>'
             . '<tr><th>Menu input</th><td>' . $this->esc((string)$this->config->get('gather.menu_input', 'dtmf speech'))
             . ' (keypad always works)</td></tr>'
-            . '<tr><th>New-customer signup</th><td>' . ((bool)$this->config->get('features.new_customer_signup_enabled', false) ? 'ENABLED' : 'disabled') . '</td></tr>'
+            . '<tr><th>New-customer signup</th><td>' . $this->signupStatus() . '</td></tr>'
             . '<tr><th>Contact details</th><td>' . ((bool)$this->config->get('features.contact_details_enabled', false) ? 'ENABLED' : 'disabled') . '</td></tr>'
             . '<tr><th>Renewal charge (card on file)</th><td>' . ((bool)$this->config->get('features.renewal_charge_enabled', true) ? 'enabled' : 'disabled') . '</td></tr>'
             . '<tr><th>Address ZIP lookup</th><td>' . ((string)$this->config->get('address.zip_lookup', 'auto') === 'none' ? 'off' : 'on') . '</td></tr>'

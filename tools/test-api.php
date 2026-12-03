@@ -39,6 +39,9 @@
  *        --field email --value someone@example.com [--confirm]
  *       The contact-details PATCH, one field at a time.
  *   php tools/test-api.php terms
+ *   php tools/test-api.php check
+ *       Why a number got the answer it got: is signup on, by which switch, can
+ *       a card be taken, and exactly what an unknown number is told. No API call.
  *   php tools/test-api.php call GET  customers/123/subscriptions --session <token>
  *   php tools/test-api.php call POST customers/123/subscriptions '{"cycle_id":2}' \
  *        --session <token> [--confirm]
@@ -697,6 +700,63 @@ switch ($cmd) {
     case 'terms':
         out($api->getTerms(), $app['logger']);
         break;
+    case 'check':
+        // "I called from an unregistered number and it did not offer sign up."
+        // Mirrors the live decision in Flow::notCustomer(): signup is on when
+        // EITHER features.new_customer_signup_enabled or signup.enabled is set,
+        // and a signup can only finish when a card can be keyed in.
+        $cfg = $app['config'];
+        $scripts = (array)($app['scripts'] ?? []);
+        $flag = (bool)$cfg->get('features.new_customer_signup_enabled', false);
+        $block = (bool)$cfg->get('signup.enabled', false);
+        $signup = $flag || $block;
+        $switch = $flag && $block
+            ? 'features.new_customer_signup_enabled and signup.enabled'
+            : ($flag ? 'features.new_customer_signup_enabled' : 'signup.enabled');
+        $cards = (bool)$cfg->get('features.card_taking_enabled', false);
+        $encrypted = (new StateStore($cfg))->encryptionUsable()
+            || (bool)$cfg->get('cards.allow_unencrypted_state', false);
+        $cardReady = $cards && $encrypted;
+        $lang = 'en';
+        $line = static function (array $scripts, string $key, string $lang): string {
+            $text = (string)($scripts[$key][$lang]['text'] ?? '');
+            return $text !== '' ? $text : '(prompt "' . $key . '" is MISSING from the prompt scripts)';
+        };
+        $build = trim((string)@file_get_contents(__DIR__ . '/../VERSION'));
+        $scriptsFile = __DIR__ . '/../config/scripts.json';
+        echo 'Build:            ' . ($build !== '' ? $build : 'unknown') . "\n";
+        echo 'Prompt scripts:   ' . (is_file($scriptsFile) ? 'config/scripts.json' : 'config/scripts.sample.json (no scripts.json yet)')
+            . ', ' . count($scripts) . " prompts\n";
+        echo 'Signup:           ' . ($signup ? 'ON (' . $switch . ')' : 'off (neither switch is set)') . "\n";
+        echo 'Card entry:       ' . ($cards
+            ? ($encrypted ? 'usable' : 'switched on, but call state is not encrypted, so it is refused')
+            : 'off (features.card_taking_enabled)') . "\n";
+        echo "\nAn unknown number now hears:\n";
+        if ($signup) {
+            echo '  1. ' . $line($scripts, 'not_customer', $lang) . "\n";
+            echo '  2. ' . $line($scripts, 'not_customer_prompt', $lang) . "\n";
+        } else {
+            echo '  1. ' . $line($scripts, 'lookup_not_found', $lang) . "\n";
+        }
+        echo "\n";
+        if (!$signup) {
+            echo "Verdict: sign up is NOT offered — the caller is transferred.\n";
+            echo "To offer it, set features.new_customer_signup_enabled = true (or signup.enabled = true)\n";
+            echo "in config/config.php, and make card entry usable (features.card_taking_enabled plus\n";
+            echo "state.encryption_key — \"php tools/cleanup.php --gen-key\").\n";
+        } elseif (!$cardReady) {
+            echo "Verdict: sign up IS offered, but it cannot finish: pick 2 and the caller is told the card\n";
+            echo "cannot be taken and is transferred. Turn on card entry and set state.encryption_key.\n";
+        } else {
+            echo "Verdict: sign up IS offered and can be completed on this line.\n";
+        }
+        if ($signup && !isset($scripts['signup_zip_prompt'])) {
+            echo "\nWARNING: the prompt scripts have no signup_* entries — upload the 1.9.0 scripts.json\n";
+            echo "(Admin -> Scripts, or copy config/scripts.sample.json to config/scripts.json).\n";
+        }
+        echo "\nIf the Admin page footer shows a build older than 1.9.0, this flow is not on the phone\n";
+        echo "line yet: deploy the 1.9.0 files first.\n";
+        break;
     case 'call':
         // Generic probe. Prints the exact URL, refuses to change anything
         // without --confirm, and redacts the response like every other command.
@@ -756,7 +816,7 @@ switch ($cmd) {
         out($api->request($method, $path, $body, $token === '' ? null : $token), $app['logger']);
         break;
     default:
-        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|session|customer|subscriptions|renewal|renew|plans|zone|add|terms|promo|signup|contact|card-add|call> ...\n";
+        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|session|customer|subscriptions|renewal|renew|plans|zone|add|terms|promo|signup|contact|card-add|check|call> ...\n";
         echo "  call <METHOD> <path> [json] [--session TOKEN] [--confirm]  probe any endpoint\n";
         exit(1);
 }

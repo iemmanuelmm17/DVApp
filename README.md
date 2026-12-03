@@ -33,6 +33,31 @@ Cancelling, pausing, refunding, plan changes and delivery-name changes are *not*
 IVR actions: saying "cancel" hands the caller to the office with a sentence that
 says so, and no cancel call exists to make.
 
+## What changed in 1.9.1 (why an unknown number didn't offer sign up)
+
+Three ways a caller could miss sign up, and what changed:
+
+- **One switch was ignored.** The greeting's lookup asked for sign up with
+  `features.new_customer_signup_enabled` only, while main menu 7 and the spoken
+  answer "sign up" honoured `signup.enabled` too. An install that switched signup
+  on in the `signup` block got the menu option and still heard *"We do not have an
+  account for this phone number. I will transfer you to our office."* Both
+  switches now mean the same thing everywhere (`Flow::signupEnabled()`).
+- **A signup that cannot take a card is said in one turn.** A brand-new customer
+  has no card on file and every order is charged, so with
+  `features.card_taking_enabled` off the flow collected eight screens and then
+  stopped. It now says *"We cannot take card details on this call."* and hands
+  over immediately.
+- **It is visible now.** The Admin status row says whether signup is on, by which
+  switch, and whether a caller can actually finish; a warning says so when card
+  entry is the missing half. `php tools/test-api.php check` prints the exact
+  sentence an unknown number hears, with no API call.
+
+If signup should be on: `features.new_customer_signup_enabled => true` **and**
+card entry usable (`features.card_taking_enabled`, `state.encryption_key` via
+`php tools/cleanup.php --gen-key`). Both are off in the tracked sample because
+`POST /signups` has never been called on the real API.
+
 ## What changed in 1.9.0 (speech and options — the whole call, re-voiced)
 
 The IVR now behaves like the voice assistant the office described: warm, short,
@@ -944,6 +969,7 @@ would on a call. Use **Logs** to read `storage/logs/*.log`. CLI tester:
 > and restart Apache after pulling the fix.
 
 ```bat
+php tools/test-api.php check
 php tools/test-api.php lookup 7185550199
 php tools/test-api.php zone 11219
 php tools/test-api.php plans 11219
@@ -992,7 +1018,8 @@ php tests/regression.php
   promo → quote → terms → card → confirm → `POST /signups`, the card-declined
   retry with a new key, `customer_exists` → verify), and the card screens
   (saved cards by brand + last four, `PUT .../card`, removal off/on and
-  `card_in_use`, an expired session re-verifying). 129 checks.
+  `card_in_use`, an expired session re-verifying, either signup switch, a
+  signup with no card entry). 137 checks.
 - `tests/regression.php` — address change, renewal, the cancel handoff, the
   `subscription.*` config switches (including `start`), promo notes, a card-free
   quote, the silence cap, and that a call keeps its state across screens.
@@ -1462,6 +1489,24 @@ Outcomes, all spoken:
 | `charged_not_saved` | *"The card was charged, but the order didn't finish saving. The office has been told and will finish it. Please don't try again."* |
 | timeout / 5xx | One retry with the same key; still failing → the office. |
 | `429` | One short wait, then *"one moment please"* and the office. |
+
+### Why didn't an unknown number hear about sign up?
+
+`php tools/test-api.php check` answers it without a phone call and without
+touching the API. It prints the build, whether signup is on and by which switch,
+whether a card can be keyed in, and the exact sentence an unknown number hears
+right now. Nothing to do with the API is needed — it reads the same config the
+flow reads.
+
+Common answers:
+
+| What it says | Why the caller heard "I will transfer you" | Fix |
+|---|---|---|
+| `Signup: off` | neither switch is set (the tracked sample's default) | set `features.new_customer_signup_enabled => true` |
+| `Card entry: off` | signup is on, but a new order cannot be charged | `features.card_taking_enabled => true` **and** `state.encryption_key` |
+| `Card entry: switched on, but call state is not encrypted` | the sodium extension or the key is missing | `php tools/cleanup.php --gen-key`, or install `sodium` |
+| `Build:` older than 1.9.1 | the line is running an older deploy | upload the new files; the Admin footer shows the build |
+| prompts report `MISSING` | `config/scripts.json` predates the flow | re-upload the 1.9.x scripts (Admin → Scripts) |
 
 Probe it before switching it on (dev only, dry run without `--confirm`, prints
 the body with the card masked):

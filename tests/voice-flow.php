@@ -454,4 +454,43 @@ check('an account still there is verified again', str_contains(strtolower(said($
 eq('verification starts over at the channel question', 'verify_channel', nextStep($xml));
 check('no old session token is reused', (string)($sim->state()['session_token'] ?? '') === '');
 
+
+// ===========================================================================
+// 14. Signup is on when EITHER switch says so, and a signup that cannot take a
+//     card is said in one turn instead of eight screens
+// ===========================================================================
+// signup.enabled (the `signup` block) with the feature flag left alone: the
+// caller must still be offered signup, not handed to the office.
+$sim = new Sim(['signup' => ['enabled' => true]]);
+$sim->store->save($sim->key, []);
+$sim->api->queue('callers/lookup', StubApi::ok(['is_customer' => false]));
+$xml = $sim->dtmf('1');
+eq('signup.enabled alone offers signup to an unknown caller', 'not_customer', nextStep($xml));
+check('the question names signing up', str_contains(said($xml), 'sign up'), said($xml));
+check('and the call is not already being handed over', !hasForward($xml), $xml);
+
+// The feature flag alone must do the same (the admin page shows that one).
+$sim = new Sim(['features' => ['new_customer_signup_enabled' => true]]);
+$sim->store->save($sim->key, []);
+$sim->api->queue('callers/lookup', StubApi::ok(['is_customer' => false]));
+$xml = $sim->dtmf('1');
+eq('the feature flag alone offers signup too', 'not_customer', nextStep($xml));
+
+// Signup on, card entry not usable: a brand-new order is always charged, so
+// say that once and hand over rather than collecting eight screens first.
+$sim = new Sim(['signup' => ['enabled' => true]]);
+$xml = $sim->dtmf('7');
+check('a signup with no card entry hands over at once', hasForward($xml), $xml);
+check('and says the card cannot be taken', str_contains(said($xml), 'cannot take card details'), said($xml));
+check('no zone or quote call is made for it', $sim->api->callsTo('zones/') === []);
+
+// With card entry on, 7 starts the order as before.
+$sim = new Sim([
+    'signup' => ['enabled' => true],
+    'features' => ['card_taking_enabled' => true],
+    'cards' => ['allow_unencrypted_state' => true],
+]);
+$xml = $sim->dtmf('7');
+eq('with cards usable, 7 asks for the ZIP', 'signup_zip', nextStep($xml));
+
 done();
