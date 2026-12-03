@@ -1,8 +1,13 @@
 flowchart TD
     A(["Caller rings"]) --> B["Hears: Thank you for calling Dee Voch.<br/>Press 1 for English · 2 for Yiddish · 3 for Hebrew"]
     B --> C{"Do we know<br/>this number?"}
-    C -- No --> D["Hears: We do not have an account for this phone number.<br/>I will transfer you to our office."]
-    C -- Yes --> E["Hears: Thank you. I found your account. Let us verify you first."]
+    C -- No --> D{"Is signup switched on?"}
+    D -- No --> D0["Hears: I don't see an account for this number.<br/>I will transfer you to our office."]
+    D -- Yes --> D1["Hears: I don't see an account for this number.<br/>Press 1 if you are already a Dee Voch subscriber,<br/>or 2 to sign up as a new customer."]
+    D1 -- "1" --> D2["Hears: What is the phone number on your account?<br/>Please key in the ten digits.<br/>→ the code is texted to THAT number"]
+    D2 --> H
+    D1 -- "2" --> SIG0
+    C -- Yes --> E["Hears: Thank you for calling Dee Voch. I can help with your<br/>subscription or sign you up as a new customer."]
     E --> F{"Email on file?"}
     F -- Yes --> G["Hears: To verify you, we will send a 6 digit code.<br/>For a text message, press 1. For email, press 2."]
     F -- No --> H["Hears: We sent a code by text message. Please read it to me."]
@@ -21,7 +26,10 @@ flowchart TD
     J -- Yes --> M["Hears: Thank you, you are verified."]
     M --> N{"More than one<br/>person on this number?"}
     N -- Yes --> O["Hears: This phone number has more than one account.<br/>Press 1 for name 1 · Press 2 for name 2"]
-    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices<br/>5 Add a subscription · 6 Cancel (office) · 0 Office"]
+    N -- No --> P["Hears: What would you like to do?<br/>To change a delivery address, press 1.<br/>To update the card you pay with, press 2.<br/>For automatic renewal, press 3.<br/>Press 9 for more options, or 0 for our office."]
+    P -. "9" .-> P2["Hears: A few more options.<br/>To renew a subscription that ended, press 4.<br/>To change your contact details, press 5.<br/>To order another subscription, or a gift, press 6.<br/>To sign up as a new customer, press 7.<br/>To hear your subscriptions, press 8.<br/>Press 9 to go back, or 0 for our office."]
+    P2 -. "9" .-> P
+    P -. "any of the keys on either page works, and so does saying it" .-> P
     O --> P
 
     P -- "1" --> Q["Hears: You have 2 subscriptions on your account. Here they are.<br/>Subscription 1: 1 Year plan. It is active. It ends on January 1, 2027.<br/>Subscription 2: 6 Month plan. It is expired. It ends on March 3, 2026."]
@@ -59,17 +67,18 @@ flowchart TD
     Z -- "1" --> R4
     S -- "4" --> Z
 
-    W --> AA["Hears: Press 1 to go back to the main menu.<br/>Press 0 to speak with our office."]
+    W --> AA["Hears: Is there anything else I can help you with?<br/>Press 1 for yes, 2 if that is all, or 0 for our office."]
     Y --> AA
     Z --> AA
     S -- "5" --> P
     AA -- "1" --> P
+    AA -- "2" --> AA2["Hears: Thank you for calling Dee Voch. Have a wonderful day!<br/>→ the call ends"]
     AA -- "0" --> AB["Hears: I will transfer you to our office. Please hold."]
     P -- "0" --> AB
     S -- "0" --> AB
     X -- "0" --> AB
     Q2 -- "0" --> AB
-    P -- "7 (card entry on)" --> AC0["Hears: Please key in the card number on your keypad,<br/>then press the pound key. Please do not say it out loud."]
+    P -- "2, then 8 (card entry on)" --> AC0["Hears: Please key in the card number on your keypad,<br/>then press the pound key. Please do not say it out loud."]
     AC0 -- "a card number" --> AC1["Hears: Please key in the expiration date: two digits for the month,<br/>then two digits for the year. For example, 0 4 2 9 for April 2029."]
     AC1 -- "a valid date" --> AC2["Hears: The card ending in 4242 has been added to your account.<br/>→ main menu (or straight back to the subscription being added)"]
     AC0 -. "asked for the security code" .-> AC4b["Hears: Please key in the 3 digit security code from the back<br/>of the card. For American Express, the 4 digits on the front."]
@@ -79,9 +88,40 @@ flowchart TD
     AC0 -. "no answer from the bank" .-> AC5["Hears: We could not confirm whether the card was added,<br/>so our office will finish it. Nothing has been charged twice. → Office"]
     AC3 -. "3 wrong tries" .-> AC6["Hears: We could not take the card details on this call. → Office"]
 
-    AB --> AC(["Call ends<br/>Thank you for calling Dee Voch. Goodbye."])
+    AB --> AC(["Call ends<br/>Thank you for calling Dee Voch. Have a wonderful day!"])
 
-    P -- "5" --> A0["Hears: To add another subscription, please enter the 5 digit zip code<br/>for the delivery address. Press 0 for our office."]
+    P -- "2" --> CB0["Hears: These are the cards on your account.<br/>Press 1 for the Visa ending in 4242. Press 2 for the Mastercard ending in 0005.<br/>Press the number of the card you want, 8 to add a new card, or 9 to go back."]
+    CB0 -- "1 or 2" --> CB1["Hears: Done. That subscription will be charged to the card<br/>ending in 0005. → main menu"]
+    CB0 -- "8" --> AC0
+    CB0 -. "says remove a card" .-> CB2["Hears: Which saved card would you like to remove?<br/>→ the card is deleted, or: that card is still being used<br/>by another subscription, so I can't remove it"]
+    CB2 --> CB0
+
+    P -- "5" --> CT0["Hears: Press 1 for email, 2 for your phone number,<br/>3 for a second phone, 4 for the newsletter, or 9 for the main menu."]
+    CT0 -- "1" --> CT1["Hears: What is your email address? Please spell it for me.<br/>→ then it is read back letter by letter:<br/>'I have d a v i d at example dot com. Is that right?'"]
+    CT1 -- "1" --> CT2["Hears: I saved that email address.<br/>→ the contact menu again"]
+    CT1 -. "already used by another account" .-> CT3["Hears: That email address is already used by another<br/>account, so I couldn't save it. → contact menu"]
+    CT0 -- "2 or 3" --> CT4["Hears: Please key in the ten digits.<br/>→ read back digit by digit, then saved"]
+    CT0 -- "4" --> CT5["Hears: Would you like the weekly newsletter by email?<br/>Press 1 for yes, or 2 for no.<br/>(with no email on file: 'there is no email on the account yet')"]
+
+    SIG0["Hears: What is the ZIP code we would deliver to?<br/>Please key in five digits."] --> SIG1["Hears: These are the plans in your area.<br/>1. Monthly, 209.00 USD ... Press the number of the plan you would like."]
+    SIG0 -. "outside the area" .-> SIG1b["Hears: We don't deliver to 90210 yet. → Office"]
+    SIG1 --> SIG2["Hears: What is your full name, first and last?<br/>→ then: the best phone number (keyed, read back)<br/>→ then: a confirmation by email? Spell it, or say skip<br/>→ then: street, then suite or floor"]
+    SIG2 --> SIG3["Hears: Do you have a promo code? Say it, or say skip."]
+    SIG3 -- "a code" --> SIG4["Hears: Good, I applied that code."]
+    SIG3 -- "a code we don't know" --> SIG4b["Hears: That code didn't work, so I'll continue without it."]
+    SIG3 -- "skip" --> SIG5
+    SIG4 --> SIG5
+    SIG4b --> SIG5["Hears: The total today is 399.00 USD. It covers Six Month.<br/>Subscriptions can't be canceled or refunded.<br/>Do you agree to continue? Press 1 for yes, or 2 to hear the terms."]
+    SIG5 -- "2" --> SIG6["Hears the whole agreement, then the same question"]
+    SIG6 --> SIG5
+    SIG5 -- "1" --> AC0
+    AC2 -. "signing up" .-> SIG7["Hears: I'll charge 399.00 USD to the card ending in 4242.<br/>Shall I go ahead? Press 1 for yes, or 2 for no."]
+    SIG7 -- "1" --> SIG8["Hears: You are all set. Your subscription number is 2 0 2 6 0 7 0 0 1.<br/>The first delivery is December 7, 2026, and the amount was 399.00 USD.<br/>A confirmation is on its way to ..."]
+    SIG7 -- "2" --> SIG9["Hears: Nothing has been charged, and no order was placed."]
+    SIG8 -. "card declined" .-> SIG10["Hears: That card was declined, and nothing was charged.<br/>Let us try another card."]
+    SIG8 -. "already a customer" .-> SIG11["Hears: There is already an account for that phone number.<br/>→ verified, then the main menu"]
+
+    P -- "6" --> A0["Hears: To add another subscription, please enter the 5 digit zip code<br/>for the delivery address. Press 0 for our office."]
     A0 -- "11219" --> A1["Hears: Zip code 11219 is Brooklyn, NY. These are the plans we deliver there.<br/>1. Monthly, 209.00 USD. 2. Six Month, 399.00 USD. 3. Yearly, 749.00 USD."]
     A0 -. "90210" .-> A0b["Hears: ZIP 90210 is outside our delivery area.<br/>→ Office (no plan is read)"]
     A1 --> A2["Hears: Press the number of the plan you would like.<br/>Press 9 to go back to the main menu, or 0 to speak with our office."]

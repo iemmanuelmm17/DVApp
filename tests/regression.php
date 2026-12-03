@@ -34,18 +34,14 @@ eq('the new address is sent as delivery', '1312 50th street', (string)($patch['b
 $posts = array_values(array_filter($sim->api->callsTo('customers/12345/subscriptions'), static fn(array $c): bool => ($c['method'] ?? '') === 'POST'));
 eq('the change does not add a subscription', [], $posts);
 
-// Silence on a digit-named step still ends the call after the cap.
+// Silence is forgiven once ("Sorry, I didn't catch that"), then a person.
 $sim = new Sim();
-$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
-$sim->dtmf('5');
-$sim->dtmf('11219');
-$sim->dtmf('2');
-$sim->speech('1312 50th street');
-$xml = '';
-for ($i = 0; $i < 4; $i++) {
-    $xml = $sim->speech('');
-}
-check('repeated silence on the suite transfers', hasForward($xml), $xml);
+$sim->dtmf('6');
+$xml = $sim->speech('');
+check('one silence asks again instead of giving up', !hasForward($xml) && nextStep($xml) === 'add_zip', $xml);
+$xml = $sim->speech('');
+check('repeated silence transfers', hasForward($xml), $xml);
+check('silence never reads a zone', $sim->api->callsTo('zones/') === []);
 
 // ===========================================================================
 // Config switches
@@ -130,7 +126,7 @@ $sim->api->queue('quote', StubApi::ok(['total' => 399, 'subscriptions' => [[
     'price' => 399, 'start' => '2026-12-07', 'promo_note' => 'The first two weeks are free.',
 ]]]));
 $sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 77, 'last_four' => '4242']]]));
-$sim->dtmf('5');
+$sim->dtmf('6');
 $sim->dtmf('11219');
 $sim->dtmf('2');
 $sim->speech('1312 50th street');
@@ -142,7 +138,7 @@ $sim = new Sim();
 $sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
 $sim->api->queue('quote', StubApi::ok(['total' => 399, 'card_required' => false]));
 $sim->api->queue('customers/12345', StubApi::ok(['cards' => []]));
-$sim->dtmf('5');
+$sim->dtmf('6');
 $sim->dtmf('11219');
 $sim->dtmf('2');
 $sim->speech('1312 50th street');
@@ -165,7 +161,7 @@ check('the pinned card is the one read out', str_contains(said($sim->dtmf('2')),
 // max_plans caps the list at what fits on the keypad.
 $sim = new Sim(['subscription' => ['max_plans' => 2]]);
 $sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
-$sim->dtmf('5');
+$sim->dtmf('6');
 $xml = $sim->dtmf('11219');
 eq('max_plans caps the list', 2, count($sim->state()['add_plans'] ?? []));
 check('the third plan is not read', !str_contains(said($xml), '749'), said($xml));
@@ -173,7 +169,7 @@ check('the third plan is not read', !str_contains(said($xml), '749'), said($xml)
 // No session token: hand over instead of calling the API with nothing.
 $sim = new Sim();
 $sim->store->save($sim->key, ['step' => 'main_menu', 'language' => 'en', 'customer_id' => 12345]);
-$xml = $sim->dtmf('5');
+$xml = $sim->dtmf('6');
 check('no session still asks for the ZIP', nextStep($xml) === 'add_zip' && !hasForward($xml), $xml);
 $sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
 $sim->dtmf('11219');
@@ -232,7 +228,7 @@ check('the renewal confirms success', str_contains(strtolower(said($xml)), 'rene
 
 // 6 = cancel: explanation + office, never a cancel call
 $sim = new Sim();
-$xml = $sim->dtmf('6');
+$xml = $sim->speech('I want to cancel my subscription');
 check('cancel hands over to the office', hasForward($xml), $xml);
 check('cancel says the office records it', str_contains(strtolower(said($xml)), 'office'), said($xml));
 check('cancel makes no write call', array_values(array_filter($sim->api->calls, static fn(array $c): bool => in_array($c['method'] ?? '', ['POST', 'PATCH', 'PUT'], true))) === []);
@@ -240,10 +236,10 @@ check('cancel makes no write call', array_values(array_filter($sim->api->calls, 
 // A stepped-through call survives many screens without losing its state.
 $sim = new Sim();
 $sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
-$sim->dtmf('5');
+$sim->dtmf('6');
 $sim->dtmf('11219');
 $sim->dtmf('9');
-$xml = $sim->dtmf('5');
+$xml = $sim->dtmf('6');
 eq('the ZIP screen is reachable again after a round trip', 'add_zip', nextStep($xml));
 eq('the customer is still on the call', 12345, (int)($sim->state()['customer_id'] ?? 0));
 

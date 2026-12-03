@@ -27,6 +27,17 @@
  *       Guided probe of storing a card on an existing account (the shape the
  *       IVR's add-a-card screens use). Dry run unless --confirm, dev only.
  *       Use a processor TEST card: a card number reaches the API here.
+ *   php tools/test-api.php promo SAVE10 --zip 11219 --cycle 2 --phone 7185550199
+ *       Is a promo code good for that zone, cycle and phone? (read-only)
+ *   php tools/test-api.php signup --zip 11219 --cycle 2 --name "Test Caller" \
+ *        --phone 7185550199 --line1 "1312 50th St" --city Brooklyn --state NY \
+ *        --number 4242424242424242 --exp 12/29 --billing-zip 11219 [--confirm]
+ *       Guided probe of the new-customer signup (reads the zone and quotes
+ *       first, then prints the body with the card masked). Charges on
+ *       --confirm, dev only. Use a processor TEST card.
+ *   php tools/test-api.php contact --customer 123 --session-file storage/session-token \
+ *        --field email --value someone@example.com [--confirm]
+ *       The contact-details PATCH, one field at a time.
  *   php tools/test-api.php terms
  *   php tools/test-api.php call GET  customers/123/subscriptions --session <token>
  *   php tools/test-api.php call POST customers/123/subscriptions '{"cycle_id":2}' \
@@ -511,6 +522,175 @@ switch ($cmd) {
             }
         }
         break;
+    case 'promo':
+        // Is a promo code good for a zone/cycle/phone? Read-only, so it runs
+        // as-is. GET signup.promo_path with ?zip=&cycle_id=&phone=.
+        $code = (string)($argv[2] ?? '');
+        if ($code === '') {
+            echo "Usage: php tools/test-api.php promo <code> [--zip 11219] [--cycle 2] [--phone 7185550199]\n";
+            exit(1);
+        }
+        $opts = ['zip' => '', 'cycle' => '', 'phone' => ''];
+        $args = array_slice($argv, 3);
+        $count = count($args);
+        for ($i = 0; $i < $count; $i++) {
+            $a = (string)$args[$i];
+            if (str_starts_with($a, '--')) {
+                $name = substr($a, 2);
+                if (array_key_exists($name, $opts)) {
+                    $opts[$name] = (string)($args[$i + 1] ?? '');
+                    $i++;
+                }
+            }
+        }
+        $path = str_replace('{code}', rawurlencode($code), trim((string)$app['config']->get('signup.promo_path', 'promos/{code}'), '/'));
+        echo 'Endpoint: GET ' . $path . '?' . http_build_query([
+            'zip' => (string)$opts['zip'], 'cycle_id' => (string)$opts['cycle'], 'phone' => (string)$opts['phone'],
+        ]) . "\n";
+        out($api->getPromo($code, [
+            'zip' => (string)$opts['zip'], 'cycle_id' => (string)$opts['cycle'], 'phone' => (string)$opts['phone'],
+        ]), $app['logger']);
+        break;
+    case 'signup':
+        // Guided probe of the new-customer signup shape. The body is built from
+        // config (signup.*), so this prints exactly what the IVR would send,
+        // with the card masked. Dry run unless --confirm; dev only.
+        $opts = [
+            'zip' => '', 'cycle' => 0, 'name' => '', 'phone' => '', 'email' => '',
+            'line1' => '', 'line2' => '', 'city' => '', 'state' => '', 'promo' => '',
+            'number' => '', 'exp' => '', 'cvv' => '', 'billing-zip' => '',
+        ];
+        $confirm = in_array('--confirm', $argv, true);
+        $args = array_slice($argv, 2);
+        $count = count($args);
+        for ($i = 0; $i < $count; $i++) {
+            $a = (string)$args[$i];
+            if (str_starts_with($a, '--')) {
+                $name = substr($a, 2);
+                if (array_key_exists($name, $opts)) {
+                    $value = (string)($args[$i + 1] ?? '');
+                    $opts[$name] = $name === 'cycle' ? (int)$value : $value;
+                    $i++;
+                }
+            }
+        }
+        if ((string)$opts['zip'] === '' || (int)$opts['cycle'] <= 0) {
+            echo "Usage: php tools/test-api.php signup --zip 11219 --cycle 2 --name \"Test Caller\" \\\n"
+                . "         --phone 7185550199 --line1 \"1312 50th St\" --city Brooklyn --state NY \\\n"
+                . "         --number 4242424242424242 --exp 12/29 --billing-zip 11219 [--confirm]\n";
+            echo "       Reads the zone first, so the price and the delivery are real.\n";
+            exit(1);
+        }
+        $zone = $api->getZone((string)$opts['zip']);
+        if (!$zone['ok'] || !is_array($zone['data'])) {
+            out($zone, $app['logger']);
+            echo "Could not read the zone; nothing sent.\n";
+            exit(1);
+        }
+        $plans = is_array($zone['data']['plans'] ?? null) ? $zone['data']['plans'] : [];
+        foreach ($plans as $row) {
+            if (is_array($row) && (int)($row['cycle_id'] ?? 0) === (int)$opts['cycle']) {
+                echo 'Plan ' . (string)($row['name'] ?? '') . ' at ' . (string)($row['price'] ?? '') . "\n";
+            }
+        }
+        $number = (string)preg_replace('/\D/', '', (string)$opts['number']);
+        $exp = (string)preg_replace('/\D/', '', (string)$opts['exp']);
+        $card = [
+            'number' => $number,
+            'exp_month' => strlen($exp) === 4 ? substr($exp, 0, 2) : '',
+            'exp_year' => strlen($exp) === 4 ? (string)(2000 + (int)substr($exp, 2)) : '',
+            'cvv' => (string)preg_replace('/\D/', '', (string)$opts['cvv']),
+            'billing_zip' => (string)$opts['billing-zip'],
+        ];
+        $quote = $api->quote(['subscriptions' => [[
+            'zip' => (string)$opts['zip'],
+            'cycle_id' => (int)$opts['cycle'],
+            'delivery' => [
+                'address_line_1' => (string)$opts['line1'],
+                'address_line_2' => (string)$opts['line2'],
+                'city' => (string)$opts['city'],
+                'state' => (string)$opts['state'],
+                'zip' => (string)$opts['zip'],
+            ],
+        ]]]);
+        $total = 0.0;
+        if ($quote['ok'] && is_array($quote['data']) && is_numeric($quote['data']['total'] ?? null)) {
+            $total = (float)$quote['data']['total'];
+            echo 'Quoted total: ' . number_format($total, 2) . "\n";
+        } else {
+            out($quote, $app['logger']);
+            echo "The quote failed; the signup body would not be complete.\n";
+        }
+        $sampleCard = ['number' => '...' . substr($number, -4)]
+            + array_filter($card, static fn ($v): bool => $v !== '' && $v !== $number);
+        $body = [
+            (string)$app['config']->get('signup.name_field', 'name') => (string)$opts['name'],
+            (string)$app['config']->get('signup.phone_field', 'phone') => (string)$opts['phone'],
+            (string)$app['config']->get('signup.email_field', 'email') => (string)$opts['email'],
+            (string)$app['config']->get('signup.promo_body_field', 'promo_code') => (string)$opts['promo'],
+            (string)$app['config']->get('signup.expected_total_field', 'expected_total') => number_format($total, 2, '.', ''),
+            (string)$app['config']->get('signup.card_field', 'card') => $sampleCard,
+            'subscriptions' => [[
+                'zip' => (string)$opts['zip'],
+                'cycle_id' => (int)$opts['cycle'],
+                'delivery' => [
+                    'address_line_1' => (string)$opts['line1'],
+                    'address_line_2' => (string)$opts['line2'],
+                    'city' => (string)$opts['city'],
+                    'state' => (string)$opts['state'],
+                    'zip' => (string)$opts['zip'],
+                ],
+            ]],
+        ];
+        echo 'Request: ' . (string)$app['config']->get('signup.method', 'POST') . ' ' . (string)$app['config']->get('signup.path', 'signups') . "\n";
+        echo 'Body: ' . json_encode($body, JSON_UNESCAPED_SLASHES) . "\n";
+        $base = rtrim((string)$app['config']->get('deevoch_api.base_url', ''), '/');
+        if (!preg_match('#//[^/]*dev\.#i', $base)) {
+            echo "This is NOT the dev API: refusing to send a card number.\n";
+            exit(1);
+        }
+        if (!$confirm) {
+            echo "DRY RUN - nothing sent. Add --confirm to create the account (this CHARGES the card).\n";
+            break;
+        }
+        out($api->createSignup($body + [(string)$app['config']->get('signup.card_field', 'card') => $card], 'cli-signup-' . bin2hex(random_bytes(8))), $app['logger']);
+        break;
+    case 'contact':
+        // Change a contact field on dev the way the IVR does (PATCH, one field).
+        $opts = ['customer' => 0, 'session' => '', 'session-file' => '', 'field' => 'email', 'value' => ''];
+        $confirm = in_array('--confirm', $argv, true);
+        $args = array_slice($argv, 2);
+        $count = count($args);
+        for ($i = 0; $i < $count; $i++) {
+            $a = (string)$args[$i];
+            if (str_starts_with($a, '--')) {
+                $name = substr($a, 2);
+                if (array_key_exists($name, $opts)) {
+                    $value = (string)($args[$i + 1] ?? '');
+                    $opts[$name] = $name === 'customer' ? (int)$value : $value;
+                    $i++;
+                }
+            }
+        }
+        if ((string)$opts['session-file'] !== '') {
+            $opts['session'] = trim((string)@file_get_contents((string)$opts['session-file']));
+        }
+        if ((int)$opts['customer'] <= 0 || (string)$opts['session'] === '') {
+            echo "Usage: php tools/test-api.php contact --customer 123 --session-file storage/session-token \\\n"
+                . "         --field email --value someone@example.com [--confirm]\n";
+            exit(1);
+        }
+        $fieldName = (string)$app['config']->get('customers.' . (string)$opts['field'] . '_field', (string)$opts['field']);
+        $body = [$fieldName => (string)$opts['value']];
+        echo 'Request: ' . (string)$app['config']->get('customers.update_method', 'PATCH') . ' '
+            . str_replace('{customer_id}', (string)(int)$opts['customer'], (string)$app['config']->get('customers.update_path', 'customers/{customer_id}')) . "\n";
+        echo 'Body: ' . json_encode($body, JSON_UNESCAPED_SLASHES) . "\n";
+        if (!$confirm) {
+            echo "DRY RUN - nothing changed. Add --confirm to write it.\n";
+            break;
+        }
+        out($api->updateCustomer((int)$opts['customer'], (string)$opts['session'], $body), $app['logger']);
+        break;
     case 'zone':
         out($api->getZone((string)($argv[2] ?? '')), $app['logger']);
         break;
@@ -576,7 +756,7 @@ switch ($cmd) {
         out($api->request($method, $path, $body, $token === '' ? null : $token), $app['logger']);
         break;
     default:
-        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|session|customer|subscriptions|renewal|renew|plans|zone|add|terms|call> ...\n";
+        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|session|customer|subscriptions|renewal|renew|plans|zone|add|terms|promo|signup|contact|card-add|call> ...\n";
         echo "  call <METHOD> <path> [json] [--session TOKEN] [--confirm]  probe any endpoint\n";
         exit(1);
 }

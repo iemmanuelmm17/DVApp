@@ -120,6 +120,27 @@ final class Admin
                     . 'unless the API refuses a card without it.';
             }
         }
+        if ((bool)$this->config->get('features.new_customer_signup_enabled', false)) {
+            $warnings[] = 'New-customer signup is ENABLED (features.new_customer_signup_enabled): a caller '
+                . 'can create an account and be charged on this line. The signup endpoint is not in the '
+                . 'API docs we have — confirm signup.path, every signup.*_field and the promo lookup on '
+                . 'dev first, and check one real order before going live.';
+        }
+        if ((bool)$this->config->get('features.contact_details_enabled', false)) {
+            $warnings[] = 'Contact details are ENABLED (features.contact_details_enabled): the IVR writes to '
+                . 'the customer record. customers.update_path/method and the field names are config — confirm '
+                . 'them on dev with tests first, because a wrong field name can blank a field.';
+        }
+        if ((bool)$this->config->get('features.card_removal_enabled', false)) {
+            $warnings[] = 'Card removal is ENABLED (features.card_removal_enabled): a caller can delete a saved '
+                . 'card. The API refuses while a subscription uses it (card_in_use) and that is said out loud.';
+        }
+        if ((string)$this->config->get('gather.menu_input', 'dtmf speech') !== 'dtmf') {
+            $warnings[] = 'Menus listen for speech as well as keys (gather.menu_input = '
+                . '"' . $this->esc((string)$this->config->get('gather.menu_input', 'dtmf speech')) . '"): '
+                . 'this needs Voice Services (Deepgram) on the NetSapiens server. If recognition is not '
+                . 'available, set gather.menu_input to "dtmf" and every menu goes back to keypad-only.';
+        }
         if ($warnings === []) {
             return '';
         }
@@ -242,6 +263,10 @@ final class Admin
                     ? ''
                     : ' — but call state is not encrypted, so it is refused')
                 : 'disabled') . '</td></tr>'
+            . '<tr><th>Menu input</th><td>' . $this->esc((string)$this->config->get('gather.menu_input', 'dtmf speech'))
+            . ' (keypad always works)</td></tr>'
+            . '<tr><th>New-customer signup</th><td>' . ((bool)$this->config->get('features.new_customer_signup_enabled', false) ? 'ENABLED' : 'disabled') . '</td></tr>'
+            . '<tr><th>Contact details</th><td>' . ((bool)$this->config->get('features.contact_details_enabled', false) ? 'ENABLED' : 'disabled') . '</td></tr>'
             . '<tr><th>Renewal charge (card on file)</th><td>' . ((bool)$this->config->get('features.renewal_charge_enabled', true) ? 'enabled' : 'disabled') . '</td></tr>'
             . '<tr><th>Address ZIP lookup</th><td>' . ((string)$this->config->get('address.zip_lookup', 'auto') === 'none' ? 'off' : 'on') . '</td></tr>'
             . '<tr><th>Responder secret</th><td>' . ($secretSet ? 'set' : '<strong style="color:#c00">NOT SET — open to anyone who finds the URL</strong>') . '</td></tr>'

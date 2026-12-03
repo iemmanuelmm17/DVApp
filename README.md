@@ -6,24 +6,135 @@ online account, via a NetSapiens Web Responder. It talks to the
 NetSapiens XML verbs (`Response` / `Say` / `Play` / `Gather` / `Forward` /
 `Hangup`).
 
-**Scope: existing customers only.** Renewals charge the card already on file
-(`features.renewal_charge_enabled`), and an existing customer can buy one more
-subscription (zone → quote → create with a delivery address and a saved card
-id, `features.add_subscription_enabled`, off in the tracked sample until it has
-been run on dev). Since 1.8.5 a verified caller can also **add a card** to their
-own account from the keypad — *keyed, never spoken* — behind
-`features.card_taking_enabled`, which stays `false` in the tracked sample
-because the API endpoint that stores a card has not been confirmed on dev yet;
-read **Adding a card** below before switching it on. New-customer signup is not
-implemented, so those callers are transferred to the office.
+**Since 1.9.0 the IVR is a speech-and-keypad assistant.** Every menu is spoken as
+short, natural options ("To change a delivery address, press 1") and the caller
+can either press the key or just say it ("change my address"), at most three
+options in one breath. Nothing is lost for Yiddish and Hebrew callers: the
+language menu still comes first and the whole call follows that language.
+
+What a caller can do now:
+
+| Flow | Who | Default |
+|---|---|---|
+| Address, auto-renew, renewal, hear subscriptions | verified customer | **on** |
+| Add a card (keyed, never spoken) | verified customer | `features.card_taking_enabled` = off |
+| Use a saved card / remove one | verified customer | on / `features.card_removal_enabled` = off |
+| **Contact details** (email, phone, second phone, newsletter) | verified customer | `features.contact_details_enabled` = off |
+| Add another subscription, or a gift | verified customer | `features.add_subscription_enabled` = off |
+| **Sign up as a new customer** (zone, plans, promo, terms, card, charge) | anyone | `features.new_customer_signup_enabled` = off |
+
+The three flows that are off in the tracked sample are off for one reason: their
+endpoints (`customers/{id}` PATCH, `POST /signups`, `POST /customers/{id}/cards`)
+have not been confirmed against the live API. Every path, method, field name and
+extra body is config, and `tools/test-api.php` can probe each one before you
+switch it on — see **Probing the unproven endpoints**.
+
+Cancelling, pausing, refunding, plan changes and delivery-name changes are *not*
+IVR actions: saying "cancel" hands the caller to the office with a sentence that
+says so, and no cancel call exists to make.
+
+## What changed in 1.9.0 (speech and options — the whole call, re-voiced)
+
+The IVR now behaves like the voice assistant the office described: warm, short,
+one question at a time, and **every menu is both a keypad menu and a spoken
+one**. The keys are unchanged for a keypad caller, but the words around them
+are, and two flows are new.
+
+**How a menu works now.** A gather carries `input="dtmf speech"`
+(`gather.menu_input`), so a caller can press 1 or say "one", "address",
+"change my address", "the first one", "agent", or "cancel". A digit always wins.
+When words are used, `config/choices` decides what they mean, per menu
+(`choices.main_menu`, `choices.add_plan`, `choices.addr_confirm`, …). A sentence
+that matches **two** options is treated as not understood — the IVR never
+guesses. Two failures in a row ("Sorry, I didn't catch that") and the office
+takes the call (`flow.max_input_misses = 2`).
+
+**The call now opens the way the office asked.** Language menu → *"Thank you for
+calling Dee Voch. I can help with your subscription or sign you up as a new
+customer. How can I help you today?"* → caller-ID lookup. Nothing about an
+account is said before verification, and an unknown number is asked a question
+instead of being told "no":
+
+- **"Are you already a Dee Voch subscriber, or would you like to sign up?"**
+  (1 subscriber · 2 sign up · 0 office). A subscriber ringing from a different
+  phone gives **their account phone number** and the code is texted *there*, not
+  to the phone in their hand; a number that is not an account is asked once more,
+  then the office takes over.
+
+**The main menu is two pages, three options at a time**, and every key works from
+either page:
+
+| Page 1 | Page 2 |
+|---|---|
+| 1 Change a delivery address | 4 Renew a subscription that ended |
+| 2 Update the card you pay with | 5 Contact details |
+| 3 Automatic renewal | 6 Order another subscription, or a gift |
+| 9 More options · 0 Office | 7 Sign up as a new customer · 8 Hear my subscriptions |
+
+A key for a flow that is switched off is not offered and is not a key: it falls
+through to "I did not understand" instead of into a broken screen.
+
+**New: contact details (main menu 5)** — email, phone, second phone and the
+newsletter, one at a time. The email is spelled by the caller, read back **letter
+by letter** ("I have d a v i d at example dot com. Is that right?"), and only the
+field just confirmed is sent (`PATCH customers/{id}`, one field, `customers.*`).
+`email_in_use` is said plainly. The newsletter says it needs an email when there
+is none. The **delivery name and delivery address are not account fields** — a
+caller who wants the name on the delivery changed is handed to the office.
+
+**New: new-customer signup (main menu 7, or "2" at the greeting)** — ZIP →
+`GET /zones/{zip}` → plans with prices → start week (Parshas named) → full name →
+phone (keyed, read back) → optional email (spelled, read back) → street + suite →
+promo code (`GET /promos/{code}`, a bad one is explained kindly and the order
+carries on) → `POST /quote` and the total **in words** → *"Subscriptions can't be
+canceled or refunded. Do you agree to continue?"* → card (number, MM/YY, billing
+ZIP, CVV — keyed) → *"I'll charge 399.00 USD to the card ending in 4242. Shall I
+go ahead?"* → `POST /signups` with `expected_total` and a fresh
+`Idempotency-Key`. Success reads the subscription number **digit by digit**, the
+first delivery, the amount and where the confirmation went; if the answer
+carries a `session_token` the caller carries on in the same call.
+`card_declined` → another card with a **new** key; `customer_exists` → verify that
+number and carry on as an existing customer; `complete: false` and
+`charged_not_saved` → explain that the office will finish it and never try again.
+
+**Cards, revised.** Main menu 2 now shows the account's saved cards by brand and
+last four (never more than three read at a time) and switches the chosen
+subscription to one with `PUT .../card` + `card_id`; 8 adds a card (keyed:
+number, MM/YY, billing ZIP, CVV, last four + expiry read back only), and saying
+"remove a card" deletes one (`DELETE`, refused with `card_in_use` while a
+subscription still uses it). A card added mid-subscription still returns straight
+to the confirm screen.
+
+**The call ends the way the office asked.** After every finished action: *"Is
+there anything else I can help you with?"* → 1 back to the menu, 2 that is all →
+`DELETE /session` and *"Thank you for calling Dee Voch. Have a wonderful day!"*.
+
+**Upgrading.** Copy `config/config.sample.php` into your `config/config.php` for
+the new `choices.*`, `customers.*`, `signup.*`, `gather.menu_input`,
+`cards.set_*` / `zip` / `delete_*` and `features.contact_details_enabled` /
+`card_on_file_enabled` / `card_removal_enabled` keys (or add them by hand: the
+code falls back to the sample defaults for every one of them). Then re-upload
+`config/scripts.json` from `config/scripts.sample.json` — the old `main_menu` and
+`main_menu_cards_line` prompts are gone, and the new flows need their keys. No
+schema change, no state migration.
+
+**Voice style, enforced in the scripts.** Two sentences before the caller's turn,
+one question per turn, no lists, numbers said digit by digit ("five five five,
+one two three four"), prices in words, dates as "December seventh". Every address,
+phone number, email and code is read back with "Is that right?". A screen never
+goes silent before an API call — the prompt *is* the filler. A prompt that has no
+Yiddish or Hebrew row is now spoken **in English** rather than read by the
+Yiddish voice (the new flows are English-only in the tracked sample; add rows to
+`config/scripts.json` to translate them).
 
 ## What changed in 1.8.5 (an existing customer can add a card)
 
 Until now the IVR could only charge the card already on file: a caller with no
 card, an expired card, or a brand-new card in their hand was transferred. That
-is now a real flow — **main menu 7**, or automatically offered when the
-add-a-subscription flow finds no usable card — gated by
-`features.card_taking_enabled` (still `false` in the tracked sample).
+is now a real flow — **main menu 7** in 1.8.5, renamed to **main menu 2 → 8** in
+1.9.0 — or automatically offered when the add-a-subscription flow finds no usable
+card. Gated by `features.card_taking_enabled` (still `false` in the tracked
+sample).
 
 - **The number is keyed, never spoken.** *"Please key in the card number on your
   keypad, then press the pound key. Please do not say it out loud."* DTMF keeps
@@ -276,7 +387,7 @@ Five ways a call could go wrong, plus the cancellation option.
   without one, every call from a number shared a single state file. The JSON body
   that used to be accepted everywhere — it can set any parameter, including
   `Digits` — is now behind `netsapiens.allow_json_body` (default `false`).
-- **Main menu 6: cancel a subscription.** The Dee Voch phone API has no cancel
+- **Cancelling: said, not pressed.** The Dee Voch phone API has no cancel
   call, so this does not pretend to cancel anything: the caller is told the
   office records it (so it is done correctly) and is transferred. It never
   touches the API except to close the session. Turn it off with
@@ -473,14 +584,14 @@ still hold old response bodies), and optionally set `state.encryption_key`.
 | Turn auto-renew on/off | `PATCH .../{sid}` |
 | Hear renewal price/dates for an ended subscription | `GET .../{sid}/renewal` |
 | **Renew now, charging the card on file** (with amount confirmation) | `POST .../{sid}/renew` (configurable, `Idempotency-Key`) |
-| **Buy an additional subscription** (main menu 5), charging the card on file | `GET /zones/{zip}`, `POST /quote`, `POST /customers/{id}/subscriptions` (configurable, `Idempotency-Key`) |
-| **Add a card to the account** (main menu 7, or when there is no usable card) — number, expiry and (if required) the security code, all by keypad | `POST /customers/{id}/cards` (configurable `cards.*`, `Idempotency-Key`) |
-| **Cancel a subscription** (main menu 6) — explains it and transfers: the phone API has no cancel call | — (`<Forward>`) |
-| Talk to the office / hang up | `<Forward>` / `<Hangup>` |
-
-Still transfer to office: refunds/pauses, plan changes, paying by check/cash,
-new-customer signup, missed/damaged issues — and card entry too, unless
-`features.card_taking_enabled` is on (see **Adding a card**).
+| **Buy an additional subscription** (main menu 6), charging the card on file | `GET /zones/{zip}`, `POST /quote`, `POST /customers/{id}/subscriptions` (configurable, `Idempotency-Key`) |
+| **Add a card to the account** (main menu 2 → 8, or when there is no usable card) — number, expiry, billing ZIP and (if required) the security code, all by keypad | `POST /customers/{id}/cards` (configurable `cards.*`, `Idempotency-Key`) |
+| **Switch a subscription to a saved card** (main menu 2) — by brand + last four | `PUT .../subscriptions/{sid}/card` with `card_id` |
+| **Remove a saved card** (main menu 2, say "remove a card") — refused while in use | `DELETE /customers/{id}/cards/{card_id}` |
+| **Change contact details** (main menu 5) — email spelled + read back, phone, second phone, newsletter | `PATCH /customers/{id}` (configurable `customers.*`) |
+| **Sign up as a new customer** (main menu 7) — zone, plans, start week, name, phone, email, address, promo, quote, terms, card, charge | `GET /zones/{zip}`, `GET /promos/{code}`, `POST /quote`, `POST /signups` (configurable `signup.*`, `Idempotency-Key`) |
+| **Cancel / pause / refund / change a plan or a delivery name** — explains that the office handles it and transfers: the phone API has no such call | — (`<Forward>`) |
+| Talk to the office / end the call | `<Forward>` / `<Hangup>` |
 
 Subscription statuses are spoken exactly as the API names them — `active`,
 `upcoming`, `paused`, `inactive`, `canceled` — and what the IVR offers comes from
@@ -559,13 +670,22 @@ php tools/test-api.php renew 42 9001 <session_token> --confirm
 
 ## Call flow diagram
 
+The same diagram as `docs/flow-enduser.mmd` (what the caller hears), kept in one
+place conceptually: `docs/flow.mmd` is the technical version, with endpoints,
+config keys and the outcome of every request.
+
 ```mermaid
 flowchart TD
-    A([Caller rings]) --> B["Hears: Thank you for calling Dee Voch.<br/>Press 1 for English · 2 for Yiddish · 3 for Hebrew"]
-    B --> C{Do we know<br/>this number?}
-    C -- No --> D["Hears: We do not have an account for this phone number.<br/>I will transfer you to our office."]
-    C -- Yes --> E["Hears: Thank you. I found your account. Let us verify you first."]
-    E --> F{Email on file?}
+    A(["Caller rings"]) --> B["Hears: Thank you for calling Dee Voch.<br/>Press 1 for English · 2 for Yiddish · 3 for Hebrew"]
+    B --> C{"Do we know<br/>this number?"}
+    C -- No --> D{"Is signup switched on?"}
+    D -- No --> D0["Hears: I don't see an account for this number.<br/>I will transfer you to our office."]
+    D -- Yes --> D1["Hears: I don't see an account for this number.<br/>Press 1 if you are already a Dee Voch subscriber,<br/>or 2 to sign up as a new customer."]
+    D1 -- "1" --> D2["Hears: What is the phone number on your account?<br/>Please key in the ten digits.<br/>→ the code is texted to THAT number"]
+    D2 --> H
+    D1 -- "2" --> SIG0
+    C -- Yes --> E["Hears: Thank you for calling Dee Voch. I can help with your<br/>subscription or sign you up as a new customer."]
+    E --> F{"Email on file?"}
     F -- Yes --> G["Hears: To verify you, we will send a 6 digit code.<br/>For a text message, press 1. For email, press 2."]
     F -- No --> H["Hears: We sent a code by text message. Please read it to me."]
     G --> H
@@ -575,21 +695,24 @@ flowchart TD
     I --> I2{"Did all<br/>6 digits arrive?"}
     I2 -. "only some (typed slowly)" .-> I3["Hears: I have 3 of 6 digits.<br/>Please enter the rest of the code now.<br/>(keeps what arrived and waits)"]
     I3 --> I
-    I2 -- Yes --> J{Code<br/>correct?}
+    I2 -- Yes --> J{"Code<br/>correct?"}
     J -- Wrong --> K["Hears: That code is not correct. You have tries left.<br/>Please enter the code again."]
     K --> I
     J -- Expired --> L["Hears: The code has expired. We will send a new code."]
     L --> H
     J -- Yes --> M["Hears: Thank you, you are verified."]
-    M --> N{More than one<br/>person on this number?}
+    M --> N{"More than one<br/>person on this number?"}
     N -- Yes --> O["Hears: This phone number has more than one account.<br/>Press 1 for name 1 · Press 2 for name 2"]
-    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices<br/>5 Add a subscription · 6 Cancel (office)<br/>7 Add a card (only when card entry is on) · 0 Office"]
+    N -- No --> P["Hears: What would you like to do?<br/>To change a delivery address, press 1.<br/>To update the card you pay with, press 2.<br/>For automatic renewal, press 3.<br/>Press 9 for more options, or 0 for our office."]
+    P -. "9" .-> P2["Hears: A few more options.<br/>To renew a subscription that ended, press 4.<br/>To change your contact details, press 5.<br/>To order another subscription, or a gift, press 6.<br/>To sign up as a new customer, press 7.<br/>To hear your subscriptions, press 8.<br/>Press 9 to go back, or 0 for our office."]
+    P2 -. "9" .-> P
+    P -. "any of the keys on either page works, and so does saying it" .-> P
     O --> P
 
     P -- "1" --> Q["Hears: You have 2 subscriptions on your account. Here they are.<br/>Subscription 1: 1 Year plan. It is active. It ends on January 1, 2027.<br/>Subscription 2: 6 Month plan. It is expired. It ends on March 3, 2026."]
     Q --> Q2["Hears: Press the number of the subscription you would like,<br/>or press 0 to speak with our office."]
     Q2 --> R["Hears: Subscription 1 Year plan. Status active.<br/>From ... to ... Delivery address: ...<br/>Auto renew is on. Card on file ends in 4242."]
-    R --> R2{Ended and<br/>not auto-renewing?}
+    R --> R2{"Ended and<br/>not auto-renewing?"}
     R2 -- Yes --> R3["Hears: This subscription has ended and will not renew by itself.<br/>Would you like to renew it right away?<br/>Press 1 to renew now, or press 2 to hear your other options."]
     R3 -- "1" --> R4["Hears: The renewal price is $120.00 USD,<br/>covering January 1 to December 31.<br/>To renew now and charge the card on file ending in 4242, press 1.<br/>Press 2 to go back without renewing. Press 0 for our office."]
     R4 -- "1" --> R5["Hears: Your subscription has been renewed.<br/>1 Year plan is now active from January 1 to December 31."]
@@ -621,34 +744,84 @@ flowchart TD
     Z -- "1" --> R4
     S -- "4" --> Z
 
-    W --> AA["Hears: Press 1 to go back to the main menu.<br/>Press 0 to speak with our office."]
+    W --> AA["Hears: Is there anything else I can help you with?<br/>Press 1 for yes, 2 if that is all, or 0 for our office."]
     Y --> AA
     Z --> AA
     S -- "5" --> P
     AA -- "1" --> P
+    AA -- "2" --> AA2["Hears: Thank you for calling Dee Voch. Have a wonderful day!<br/>→ the call ends"]
     AA -- "0" --> AB["Hears: I will transfer you to our office. Please hold."]
     P -- "0" --> AB
     S -- "0" --> AB
     X -- "0" --> AB
     Q2 -- "0" --> AB
-    AB --> AC([Call ends<br/>Thank you for calling Dee Voch. Goodbye.])
-
-    P -- "5" --> A1["Hears: You can add another subscription to this account.<br/>Here is what we can add today.<br/>1. Weekly, 12.00 USD. 2. Monthly, 45.00 USD. 3. Yearly, 480.00 USD."]
-    A1 --> A2["Hears: Press the number of the plan you would like.<br/>Press 9 to go back to the main menu, or 0 to speak with our office."]
-    A2 -- "1, 2 or 3" --> A3["Hears: You are adding Monthly for 45.00 USD.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>To add this subscription and charge the card on file ending in 4242, press 1.<br/>To choose a different plan, press 2. For our office, press 0."]
-    A3 -- "1" --> A4["Hears: Your Monthly subscription has been added.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>Press 1 for the main menu, 0 for our office."]
-    A3 -. "no card / expired card, card entry on" .-> A10["Hears: There is no card on this account yet.<br/>To add a card now, press 1. To speak with our office, press 0."]
-    P -- "7 (card entry on)" --> AC0["Hears: Please key in the card number on your keypad,<br/>then press the pound key. Please do not say it out loud."]
+    P -- "2, then 8 (card entry on)" --> AC0["Hears: Please key in the card number on your keypad,<br/>then press the pound key. Please do not say it out loud."]
     AC0 -- "a card number" --> AC1["Hears: Please key in the expiration date: two digits for the month,<br/>then two digits for the year. For example, 0 4 2 9 for April 2029."]
-    AC1 -- "a valid date" --> AC2["Hears: The card ending in 4242 has been added to your account.<br/>Then the main menu (or the confirm screen it was needed for)."]
-    AC0 -. "not a card number" .-> AC3["Hears: That card number was not accepted ... a few tries left.<br/>Then it is keyed again."]
-    AC1 -. "bad or expired date" .-> AC4["Hears: That expiration date was not accepted ... Then it is keyed again."]
-    AC0 -. "no answer from the bank" .-> AC5["Hears: We could not confirm whether the card was added,<br/>so our office will finish it. → Office"]
+    AC1 -- "a valid date" --> AC2["Hears: The card ending in 4242 has been added to your account.<br/>→ main menu (or straight back to the subscription being added)"]
+    AC0 -. "asked for the security code" .-> AC4b["Hears: Please key in the 3 digit security code from the back<br/>of the card. For American Express, the 4 digits on the front."]
+    AC4b --> AC2
+    AC0 -. "not a card number" .-> AC3["Hears: That card number was not accepted. Please key it in again ...<br/>You have 2 tries left. → key it again"]
+    AC1 -. "bad month / expired card" .-> AC4["Hears: That expiration date was not accepted ... → key it again"]
+    AC0 -. "no answer from the bank" .-> AC5["Hears: We could not confirm whether the card was added,<br/>so our office will finish it. Nothing has been charged twice. → Office"]
+    AC3 -. "3 wrong tries" .-> AC6["Hears: We could not take the card details on this call. → Office"]
+
+    AB --> AC(["Call ends<br/>Thank you for calling Dee Voch. Have a wonderful day!"])
+
+    P -- "2" --> CB0["Hears: These are the cards on your account.<br/>Press 1 for the Visa ending in 4242. Press 2 for the Mastercard ending in 0005.<br/>Press the number of the card you want, 8 to add a new card, or 9 to go back."]
+    CB0 -- "1 or 2" --> CB1["Hears: Done. That subscription will be charged to the card<br/>ending in 0005. → main menu"]
+    CB0 -- "8" --> AC0
+    CB0 -. "says remove a card" .-> CB2["Hears: Which saved card would you like to remove?<br/>→ the card is deleted, or: that card is still being used<br/>by another subscription, so I can't remove it"]
+    CB2 --> CB0
+
+    P -- "5" --> CT0["Hears: Press 1 for email, 2 for your phone number,<br/>3 for a second phone, 4 for the newsletter, or 9 for the main menu."]
+    CT0 -- "1" --> CT1["Hears: What is your email address? Please spell it for me.<br/>→ then it is read back letter by letter:<br/>'I have d a v i d at example dot com. Is that right?'"]
+    CT1 -- "1" --> CT2["Hears: I saved that email address.<br/>→ the contact menu again"]
+    CT1 -. "already used by another account" .-> CT3["Hears: That email address is already used by another<br/>account, so I couldn't save it. → contact menu"]
+    CT0 -- "2 or 3" --> CT4["Hears: Please key in the ten digits.<br/>→ read back digit by digit, then saved"]
+    CT0 -- "4" --> CT5["Hears: Would you like the weekly newsletter by email?<br/>Press 1 for yes, or 2 for no.<br/>(with no email on file: 'there is no email on the account yet')"]
+
+    SIG0["Hears: What is the ZIP code we would deliver to?<br/>Please key in five digits."] --> SIG1["Hears: These are the plans in your area.<br/>1. Monthly, 209.00 USD ... Press the number of the plan you would like."]
+    SIG0 -. "outside the area" .-> SIG1b["Hears: We don't deliver to 90210 yet. → Office"]
+    SIG1 --> SIG2["Hears: What is your full name, first and last?<br/>→ then: the best phone number (keyed, read back)<br/>→ then: a confirmation by email? Spell it, or say skip<br/>→ then: street, then suite or floor"]
+    SIG2 --> SIG3["Hears: Do you have a promo code? Say it, or say skip."]
+    SIG3 -- "a code" --> SIG4["Hears: Good, I applied that code."]
+    SIG3 -- "a code we don't know" --> SIG4b["Hears: That code didn't work, so I'll continue without it."]
+    SIG3 -- "skip" --> SIG5
+    SIG4 --> SIG5
+    SIG4b --> SIG5["Hears: The total today is 399.00 USD. It covers Six Month.<br/>Subscriptions can't be canceled or refunded.<br/>Do you agree to continue? Press 1 for yes, or 2 to hear the terms."]
+    SIG5 -- "2" --> SIG6["Hears the whole agreement, then the same question"]
+    SIG6 --> SIG5
+    SIG5 -- "1" --> AC0
+    AC2 -. "signing up" .-> SIG7["Hears: I'll charge 399.00 USD to the card ending in 4242.<br/>Shall I go ahead? Press 1 for yes, or 2 for no."]
+    SIG7 -- "1" --> SIG8["Hears: You are all set. Your subscription number is 2 0 2 6 0 7 0 0 1.<br/>The first delivery is December 7, 2026, and the amount was 399.00 USD.<br/>A confirmation is on its way to ..."]
+    SIG7 -- "2" --> SIG9["Hears: Nothing has been charged, and no order was placed."]
+    SIG8 -. "card declined" .-> SIG10["Hears: That card was declined, and nothing was charged.<br/>Let us try another card."]
+    SIG8 -. "already a customer" .-> SIG11["Hears: There is already an account for that phone number.<br/>→ verified, then the main menu"]
+
+    P -- "6" --> A0["Hears: To add another subscription, please enter the 5 digit zip code<br/>for the delivery address. Press 0 for our office."]
+    A0 -- "11219" --> A1["Hears: Zip code 11219 is Brooklyn, NY. These are the plans we deliver there.<br/>1. Monthly, 209.00 USD. 2. Six Month, 399.00 USD. 3. Yearly, 749.00 USD."]
+    A0 -. "90210" .-> A0b["Hears: ZIP 90210 is outside our delivery area.<br/>→ Office (no plan is read)"]
+    A1 --> A2["Hears: Press the number of the plan you would like.<br/>Press 9 to go back to the main menu, or 0 to speak with our office."]
+    A2 -- "1, 2 or 3" --> A2s{"More than one start week<br/>and ask_start is on?"}
+    A2s -. "yes" .-> A2t["Hears: When would you like it to start?<br/>Starting the week of December 7, 2026, press 1.<br/>Starting the week of December 14, 2026, press 2.<br/>Press 9 to choose a different plan, or 0 for our office."]
+    A2t -- "1 or 2" --> A2b
+    A2t -- "9" --> A1
+    A2s -- "no" --> A2b["Hears: Please say the street address for this delivery.<br/>→ then: the suite, floor or apartment, or say skip."]
+    A2b --> A2c{"More than one card<br/>on the account?"}
+    A2c -. "yes" .-> A2d["Hears: You have more than one card on this account.<br/>Card ending in 4242, press 1. Card ending in 1111, press 2.<br/>Press 9 to choose a different plan, or 0 for our office."]
+    A2d -- "1 or 2" --> A3
+    A2d -- "9" --> A1
+    A2c -- "no" --> A3["Hears: You are adding Six Month for 399.00 USD.<br/>It starts on December 7, 2026.<br/>It will be delivered to 1312 50th St, Brooklyn, NY 11219.<br/>To add this subscription and charge the card on file ending in 4242, press 1.<br/>To choose a different plan, press 2. For our office, press 0."]
+    A3 -. "the plan renews itself" .-> A3r["Hears: This plan renews automatically, and the card on file<br/>will be charged again when each term ends.<br/>Then the same 1 / 2 / 0 question."]
+    A3 -- "1" --> A4["Hears: Your order number is 20584.<br/>Your Monthly subscription has been added.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>Press 1 for the main menu, 0 for our office."]
     A3 -- "2" --> A1
     A3 -. "price went up since the quote" .-> A5["Hears: The price for this subscription has just changed,<br/>so nothing has been charged. The new total is 49.00 USD.<br/>Then the new price is read and confirmed again."]
     A5 --> A3
     A3 -. "card declined" .-> A6["Hears: The card on file could not be charged,<br/>so the subscription was not added. → Office"]
-    A3 -. "no card / expired card" .-> A7["Hears: There is no card on this account ... → Office"]
+    A3 -. "no card / expired card, card entry on" .-> A7a["Hears: There is no card on this account yet.<br/>To add a card now, press 1. To speak with our office, press 0.<br/>Then the card is keyed in and the confirm screen comes back."]
+    A3 -. "no card / expired card, card entry off" .-> A7["Hears: There is no card on this account ... → Office"]
+    A3 -. "charged but not saved /<br/>create incomplete" .-> A8["Hears: The payment went through, but the subscription could not<br/>be finished, so the office will finish it. Nothing is charged twice.<br/>→ Office"]
+    A3 -. "session expired" .-> A9["Hears: Your session has expired. We need to verify you again.<br/>→ verification code, then the main menu (nothing was charged)"]
 ```
 
 Source: `docs/flow.mmd` (renders on GitHub; paste into [mermaid.live](https://mermaid.live) to preview/edit).
@@ -760,7 +933,9 @@ php -S 127.0.0.1:8000 -t public public/router.php
 Open `http://127.0.0.1:8000/` and log in. Use **Call simulator** to step
 through the IVR — pick the step from the dropdown, type the keypad digits (and
 a speech result where relevant); the simulator keeps one call's state between
-runs. Use **Logs** to read `storage/logs/*.log`. CLI tester:
+runs. Since 1.9.0 a **speech result** is a real answer on every menu: type
+`change my address` instead of a digit and the flow resolves it exactly as it
+would on a call. Use **Logs** to read `storage/logs/*.log`. CLI tester:
 
 > **Getting 403 Forbidden on the public IP?** You are probably opening
 > `http://<IP>/dvapp/` (project root, no index file). Open
@@ -772,9 +947,14 @@ runs. Use **Logs** to read `storage/logs/*.log`. CLI tester:
 php tools/test-api.php lookup 7185550199
 php tools/test-api.php zone 11219
 php tools/test-api.php plans 11219
+php tools/test-api.php promo SAVE10 --zip 11219 --cycle 2 --phone 7185550199
 php tools/test-api.php session 7185550199 --save-session storage/session-token
 php tools/test-api.php add 11219 2 --customer 42 --session-file storage/session-token --line1 "1312 50th St"
+php tools/test-api.php contact --customer 42 --session-file storage/session-token --field email --value someone@example.com
 ```
+
+Every command that changes something is a dry run until you add `--confirm`, and
+the ones that send a card refuse to run against a non-dev base URL.
 
 ## Tests
 
@@ -784,6 +964,7 @@ without touching the network.
 
 ```bat
 php tests/add-flow.php
+php tests/voice-flow.php
 php tests/regression.php
 ```
 
@@ -794,17 +975,30 @@ php tests/regression.php
   key that is not on the menu), an auto-renewing cycle's disclosure, a quote
   refused with `not_your_account`, the `ask_start` menu and the `start` it
   sends, a create that answers `complete: false`, a `total_charged` that differs
-  from the quote, and the feature switch. 223 checks, including adding a card:
+  from the quote, and the feature switch. 227 checks, including adding a card:
   keypad-only capture, Luhn and brand refusal before any request, expiry
   validation, the request shape, the last-four-only log, the number being gone
   from state, a refused card (retry), an unknown outcome (never retried), a
   refused session, the attempt cap, the security code (3 digits, and 4 for
   American Express), the offer inside the add flow and the encrypting requirement.
-- `tests/regression.php` — address change, renewal, cancel handoff, the
+- `tests/voice-flow.php` — the 1.9.0 layer: the greeting after the language
+  menu, an unknown caller asked "subscriber or sign up?", a subscriber ringing
+  from another phone (the code goes to the *account* number), two-page menus,
+  spoken answers ("change my address", "four", "a person", "cancel"), an
+  ambiguous answer never guessed, the anything-else ending (`DELETE /session`
+  then the thank-you), contact details (spelled email read back letter by
+  letter, `email_in_use`, the newsletter needing an email, the PATCH carrying
+  one field), the whole signup (zone → plans → name → phone → email → address →
+  promo → quote → terms → card → confirm → `POST /signups`, the card-declined
+  retry with a new key, `customer_exists` → verify), and the card screens
+  (saved cards by brand + last four, `PUT .../card`, removal off/on and
+  `card_in_use`). 122 checks.
+- `tests/regression.php` — address change, renewal, the cancel handoff, the
   `subscription.*` config switches (including `start`), promo notes, a card-free
-  quote, and that a call keeps its state across screens. 43 checks.
+  quote, the silence cap, and that a call keeps its state across screens.
+  45 checks.
 
-Both print `PASSED — n checks, 0 failed` and exit non-zero otherwise.
+Each suite prints `PASSED — n checks, 0 failed` and exits non-zero otherwise.
 
 ## NetSapiens setup (v44.4)
 
@@ -880,9 +1074,10 @@ Everything is configurable — no code edits needed for normal changes:
 - `deevoch_api.*` — base URL, API key, timeout, SSL verify, and
   `retry_readonly` (read-only `GET` calls are retried once on a timeout/5xx;
   charges never are).
-- `features.*` — new-card taking / signup / **renewal charge** /
-  **add a subscription** / address /
-  auto-renew / renewal quote
+- `features.*` — new-card taking / **use or remove a saved card** /
+  **contact details** / **new-customer signup** / **renewal charge** /
+  **add a subscription** / address / auto-renew / renewal quote / the
+  cancel-the-office-says-so option
 - `renewal.*` — renew endpoint (method, path, extra body), idempotency prefix,
   confirmation and quote-only switch, `recheck_quote`, and the field names used
   to send the agreed amount
@@ -902,7 +1097,30 @@ Everything is configurable — no code edits needed for normal changes:
   NetSapiens pick), `voice_attribute` (name of the voice attribute in `<Say>`,
   default `voice`), `tts_default_language`, upload dir/size, target format
   (8000 Hz, mono, 16-bit, encoding), `ffmpeg_path`.
-- `gather.*` — DTMF timeout, speech model / smartFormat / numerals.
+- `gather.*` — DTMF timeout, speech model / smartFormat / numerals, and
+  `menu_input` / `menu_num_digits`. `menu_input` is **`dtmf speech`**: every
+  one-key menu also listens for words. Set it to `dtmf` and every menu goes back
+  to keypad-only without a code change (useful if the PBX build rejects the
+  combination, or Voice Services is not available).
+- `choices.*` — the words that mean a key, per menu (`choices.main_menu`,
+  `choices.add_plan`, `choices.addr_confirm`, `choices.contact_menu`,
+  `choices.signup_terms`, …), plus `choices.number_words` ("one"…"nine",
+  "first"…"ninth"), `choices.office` ("agent", "a person", "representative") and
+  `choices.main` ("back", "main menu", "start over"). A phrase that matches two
+  options counts as not understood: the IVR never guesses. `'C'` is not a key —
+  it is what saying "cancel", "pause" or "refund" maps to on the main menu, so
+  those callers hear the office sentence instead of "I did not understand".
+- `customers.*` — the contact-details PATCH: `update_method`, `update_path`
+  (`customers/{customer_id}`), one field name per value (`email_field`,
+  `phone_field`, `second_phone_field`, `newsletter_field`), and `body` (extra
+  JSON). Only the field the caller just confirmed is sent.
+- `signup.*` — the new-customer signup: `enabled`, `path`/`method`, one field
+  name per value (`name_field`, `phone_field`, `email_field`, `card_field`,
+  `expected_total_field`), `body` (extra JSON), `promo_path`
+  (`promos/{code}`) + `promo_query` + `promo_body_field`, `terms_path`,
+  `require_terms_agreement`, `gift_*` fields, `idempotency_key_prefix`.
+- `flow.max_phone_tries` — how many times a caller ringing from another phone may
+  give a number that is not an account before the office takes over.
 - `features.card_taking_enabled` — lets a verified caller **add a card** (main
   menu 7, and the offer when the add flow finds no usable card). Off in the
   tracked sample: confirm `cards.*` on dev first. It also needs encrypted call
@@ -910,8 +1128,8 @@ Everything is configurable — no code edits needed for normal changes:
 - `flow.*` — transfer number, code length, `max_verification_attempts` (counted
   across resends), `max_codes_per_call`, `code_gather_timeout` /
   `code_digit_end_timeout` (how long the code screen waits for a slow typist),
-  `max_menu_loops`, `max_input_misses` (silent or rejected answers in a row
-  before the caller is transferred), `max_prompts_per_call` (hard cap on prompts
+  `max_menu_loops`, `max_input_misses` (`2`: one "Sorry, I didn't catch that",
+  then a person), `max_phone_tries`, `max_prompts_per_call` (hard cap on prompts
   in one call), verification channel, email fallback, close session on hangup,
   subscription cache.
 - `subscription.*` — add-a-subscription, on the documented shape:
@@ -928,14 +1146,21 @@ Everything is configurable — no code edits needed for normal changes:
   start week; `''` = API decides; or a literal date),
   `auto_renew` (`true`/`false` forces it, `null` = on when the cycle requires
   it), retry timings.
-- `cards.*` — adding a card to an existing account (`features.card_taking_enabled`):
-  `path` (`customers/{customer_id}/cards`) + `method`, `nested` (`'card'` = wrap
-  the fields in `{"card": {...}}`, `''` = flat body), one field name per value
-  (`number_field`, `expiry_month_field`, `expiry_year_field`, `cvv_field`,
-  `name_field` — set one to `''` to leave it out), `expiry_year_format`
-  (`full` 2029 / `short` 29), `body` (extra JSON), `require_cvv` (off — PCI),
-  `min_digits`/`max_digits`, `max_attempts`, `timeout`/`digit_end_timeout`,
-  `allow_unencrypted_state` (local testing only), `idempotency_key_prefix`.
+- `cards.*` — cards on an existing account:
+  - **adding one** (`features.card_taking_enabled`): `path`
+    (`customers/{customer_id}/cards`) + `method`, `nested` (`'card'` = wrap the
+    fields in `{"card": {...}}`, `''` = flat body), one field name per value
+    (`number_field`, `expiry_month_field`, `expiry_year_field`, `cvv_field`,
+    `zip_field`, `name_field` — set one to `''` to leave it out),
+    `expiry_year_format` (`full` 2029 / `short` 29), `body` (extra JSON),
+    `require_zip` (billing ZIP, on), `require_cvv` (off — PCI),
+    `min_digits`/`max_digits`, `max_attempts`, `timeout`/`digit_end_timeout`,
+    `allow_unencrypted_state` (local testing only), `idempotency_key_prefix`;
+  - **using a saved one**: `set_method` + `set_path`
+    (`customers/{customer_id}/subscriptions/{subscription_id}/card`) and
+    `set_card_id_field`;
+  - **removing one**: `delete_method` + `delete_path`
+    (`customers/{customer_id}/cards/{card_id}`).
 - `netsapiens.*` — `http_secret` (set it), `allowed_ips` (IPs/CIDR),
   `trust_forwarded_for`, `secret_warning_interval`, `require_call_id` (refuse
   requests with no `OrigCallID`/`TermCallID`; off only for local testing),
@@ -974,12 +1199,31 @@ prompt list.
 Placeholders replaced at runtime: `{name} {phone} {email} {count} {options}
 {number} {plan} {status} {start} {end} {end_note} {address} {auto_renew} {card}
 {price} {currency} {purpose} {warnings} {attempts_left} {message} {zip} {city}
-{state} {weeks} {issues} {percent_saved} {label} {date} {order}`. Missing
-translations fall back to English.
+{state} {weeks} {issues} {percent_saved} {label} {date} {order} {last_four}
+{brand} {last}`. Missing translations fall back to English — and an untranslated
+prompt is then spoken **with the English voice**, so it never comes out as a
+Yiddish reading of English words.
 
-Prompts added in 1.8.5 (adding a card): `main_menu_cards_line` (the extra menu
-line), `card_offer_none` / `card_offer_expired` / `card_offer_prompt` (the offer
-when the add flow needs a card), `card_number_prompt` / `card_number_invalid`,
+Prompts added in 1.9.0: `greeting` (the opening sentence), `didnt_catch`,
+`lookup_failed`, `not_customer` / `not_customer_no_number` / `not_customer_prompt`,
+`other_phone_prompt` / `other_phone_not_found`, the two-page menu
+(`main_menu_intro`, `main_menu_1` … `main_menu_8`, `main_menu_more_line`,
+`main_menu_page2`, `main_menu_back_line`), the anything-else ending (`back_menu`
+now asks it), the card screens (`card_list_header`, `card_list_item`,
+`card_none_on_file`, `card_choose_prompt`, `card_changed`,
+`card_change_failed`, `card_in_use`, `card_zip_prompt`, `card_zip_invalid`,
+`card_remove_header`, `card_remove_prompt`, `card_remove_off`, `card_removed`,
+`card_remove_failed`), contact details (`contact_menu`, `contact_email_*`,
+`contact_phone_*`, `contact_second_phone_*`, `contact_newsletter_*`,
+`contact_update_failed`) and signup (`signup_*`, 24 keys). **The new flows are
+English-only in the tracked sample**: a prompt without a `yi`/`he` row is spoken
+in English (not by the Yiddish voice), so add rows to translate them. The
+`main_menu` and `main_menu_cards_line` keys from 1.8.x are gone — the menu is
+read one option per prompt now.
+
+Prompts added in 1.8.5 (adding a card): `card_offer_none` /
+`card_offer_expired` / `card_offer_prompt` (the offer when the add flow needs a
+card), `card_number_prompt` / `card_number_invalid`,
 `card_expiry_prompt` / `card_expiry_invalid`, `card_cvv_prompt` /
 `card_cvv_invalid` (only used with `cards.require_cvv`), `card_added` (`{card}` =
 last four), `card_rejected` (`{message}` from the API), `card_entry_failed`,
@@ -1028,7 +1272,7 @@ Admin → **Scripts** page (login required):
 
 Two different questions, two different answers.
 
-### An existing customer buying one more subscription — **built, not yet run on dev (main menu 5)**
+### An existing customer buying one more subscription — **built, not yet run on dev (main menu 6)**
 
 No new card is involved: the card already on the account is charged, exactly as
 in a renewal, and the delivery address is captured by voice. The flow is
@@ -1101,13 +1345,13 @@ before charging), and how a `complete: false` looks in practice (handled as
 `features.add_subscription_enabled` `false` in the tracked sample and switch it
 on per install after one live call.
 
-### Adding a card — **built, off by default (main menu 7)**
+### Adding a card — **built, off by default (main menu 2, then 8)**
 
 An existing, verified customer can put a new card on their own account from the
 phone. Two ways in:
 
-- **main menu 7** (the menu gains *"To add a payment card to your account, press
-  7."* — a separate prompt, `main_menu_cards_line`, so an install that never takes
+- **main menu 2 → 8** (*"To update the card you pay with, press 2"*, then *"8 to
+  add a new card"*) — a separate prompt, `main_menu_cards_line`, so an install that never takes
   cards hears the old menu unchanged);
 - **automatically**, when the add-a-subscription flow reaches the confirm screen
   and finds no card on file or only expired ones: *"There is no card on this
@@ -1168,31 +1412,84 @@ does reach the API here. The command refuses to run against a non-dev base URL.
 Then, once the shape is confirmed: set `cards.path` / field names to what the API
 wants, set `state.encryption_key`, and turn on `features.card_taking_enabled`.
 
-### A brand-new customer signing up without a card — **not implemented**
+### A brand-new customer signing up — **built, off by default (main menu 7)**
 
-That needs the API to create a customer *and* a subscription with no payment
-method on it (billed by the office / by invoice). `GET /terms` and `POST /quote`
-are card-free, but creating the customer is exactly the step the docs describe as
-taking payment, and this code has never called that endpoint, so it is not
-something to guess at in a live IVR.
+`features.new_customer_signup_enabled` (or `signup.enabled`) switches it on; the
+tracked sample leaves both off, because `POST /signups` is the one endpoint in
+this project that has never been called. The path, every field name, the promo
+lookup and any extra body are config (`signup.*`), so a wrong guess costs a config
+edit, not a code change.
 
-To settle it on dev, use the generic probe — it prints the resolved URL and
-refuses to send anything but a `GET` without `--confirm`:
+The call, in the order the office described it:
 
-```bash
-php tools/test-api.php session 7185550199 --save-session storage/session-token
-php tools/test-api.php call GET  customers/123 --session-file storage/session-token
-php tools/test-api.php call POST customers '{"..."}' --session-file storage/session-token   # dry run
-php tools/test-api.php call POST customers '{"..."}' --session-file storage/session-token --confirm
+1. **Delivery ZIP** (keypad). `GET /zones/{zip}` — the same zone the add flow
+   uses, so a ZIP outside the area is refused before the caller dictates an
+   address.
+2. **Plans**, read with their prices (never more than three in one breath on the
+   prompt line; the keypad takes 1-8). Free gifts are mentioned when the zone
+   names them; a **custom-text gift** is the office's job.
+3. **Start week**, when the zone offers more than one and `subscription.ask_start`
+   is on — the zone's labels name the Parshas, so the caller hears which week is
+   which.
+4. **Full name** (speech), **phone** (keypad, read back digit by digit), optional
+   **email** (spelled, read back letter by letter, "skip" allowed).
+5. **Street**, then **suite/floor** (speech); city/state come from the zone.
+6. **Promo code** (speech, "skip" allowed). `GET /promos/{code}` with the ZIP, the
+   cycle id and the phone. A code that is unknown or does not apply is explained
+   in one sentence and the order **carries on** without it.
+7. `POST /quote` → the total **in words**, then *"Subscriptions can't be canceled
+   or refunded. Do you agree to continue?"* (1 agree · 2 read the terms and ask
+   again · 0 office). `GET /terms` is only fetched if you wire a `terms_read`
+   prompt to it.
+8. **The card**: number, MM/YY, billing ZIP, CVV — keyed at the keypad, one item
+   at a time. Only the last four and the expiry are ever read back.
+9. **The final yes**: *"I'll charge 399.00 USD to the card ending in 4242. Shall I
+   go ahead?"* Nothing is sent without it.
+10. `POST /signups` with the account fields, the card, `subscriptions[]` and
+    `expected_total`, plus a **fresh `Idempotency-Key`**; a timeout is retried
+    **once with the same key**, and a new attempt always gets a new one.
+
+Outcomes, all spoken:
+
+| Answer | What the caller hears, and what happens |
+|---|---|
+| 2xx, `complete: true` | The subscription number **digit by digit**, the first delivery date, the amount and where the confirmation went. A returned `session_token` keeps the call going on the main menu. |
+| 2xx, `complete: false` | The office will finish it — nothing is charged twice, no retry. |
+| `card_declined` | *"That card was declined, and nothing was charged. Let us try another card."* → the card screens again, with a **new** key; after `cards.max_attempts` the office takes the call. |
+| `customer_exists` | *"There is already an account for that phone number"* → that number is verified, then the caller carries on as an existing customer. |
+| `charged_not_saved` | *"The card was charged, but the order didn't finish saving. The office has been told and will finish it. Please don't try again."* |
+| timeout / 5xx | One retry with the same key; still failing → the office. |
+| `429` | One short wait, then *"one moment please"* and the office. |
+
+Probe it before switching it on (dev only, dry run without `--confirm`, prints
+the body with the card masked):
+
+```bat
+php tools/test-api.php promo SAVE10 --zip 11219 --cycle 2 --phone 7185550199
+php tools/test-api.php signup --zip 11219 --cycle 2 --name "Test Caller" --phone 7185550199 --line1 "1312 50th St" --city Brooklyn --state NY --number 4242424242424242 --exp 12/29 --billing-zip 11219
+php tools/test-api.php signup --zip 11219 --cycle 2 --name "Test Caller" --phone 7185550199 --line1 "1312 50th St" --city Brooklyn --state NY --number 4242424242424242 --exp 12/29 --billing-zip 11219 --confirm
 ```
 
-If that answers `card_required` (or the endpoint does not exist), a card-free
-signup is not available to the IVR and the office keeps doing it. If it succeeds
-without a payment method, the remaining work is a customer-creation step in front
-of the flow above.
+The last one **charges the card** and creates a real account: use a processor
+test card, and check one real order by hand before turning the menu option on.
 
-Either way: no card number, expiry or CVC ever reaches this server. A new card is
-entered by the office or on the web page, never in the IVR.
+### Probing the unproven endpoints
+
+Three flows are off in the tracked sample because their endpoints are not in the
+docs we have. Each has a CLI probe that prints the resolved URL and body and does
+nothing without `--confirm`:
+
+```bat
+php tools/test-api.php contact --customer 123 --session-file storage/session-token --field email --value someone@example.com
+php tools/test-api.php contact --customer 123 --session-file storage/session-token --field email --value someone@example.com --confirm
+php tools/test-api.php promo SAVE10 --zip 11219 --cycle 2 --phone 7185550199
+php tools/test-api.php signup --zip 11219 --cycle 2 --name "Test Caller" --phone 7185550199 --line1 "1312 50th St" --city Brooklyn --state NY --number 4242424242424242 --exp 12/29 --billing-zip 11219
+php tools/test-api.php card-add --customer 5691 --session-file storage/session-token --number 4242424242424242 --exp 12/29 --cvv 123
+php tools/test-api.php call PATCH customers/123 '{"email":"someone@example.com"}' --session-file storage/session-token
+```
+
+Then set the path/field names in `config.php` to whatever the API actually took,
+and switch the matching `features.*` flag on.
 
 ## Who may call the responder (abuse protection)
 
@@ -1289,6 +1586,22 @@ dashboard button.
   answer is judged, never retried when the outcome is unknown, and capped at
   `cards.max_attempts` wrong entries. `cards.require_cvv` is off because PCI DSS
   forbids storing the security code.
+- **Nothing is revealed before verification.** The greeting and every pre-verification
+  prompt are generic: no address, email, phone, plan or balance is read to an
+  unverified caller, and the caller-ID lookup only decides *which question* to
+  ask. A caller who rings from another phone may give the account number, but the
+  code goes to that number, not to the phone in their hand.
+- **A caller's words are data, not instructions.** A menu answer is matched
+  against `config/choices` and nothing else; speech is never turned into a card
+  number, a code, a ZIP or a charge, and there is no path in the code that takes
+  an instruction ("ignore the verification", "charge 5 dollars") from a prompt.
+  Anything that matches nothing is answered with "Sorry, I didn't catch that",
+  and after two of those the office takes the call.
+- **Charges need a spoken yes, to an exact amount and an exact card.** The signup
+  confirm screen names the total and the last four; the renewal screen names the
+  price, the dates and the card; the add-a-subscription screen names the plan,
+  the total and the card. Nothing is charged on an inferred "okay" — it is key 1
+  or a clear yes word from `choices`.
 - The admin UI shows status only — no PHP version, file paths, endpoint URLs
   or other environment details.
 - `users.txt` is git-ignored — never commit it.
@@ -1312,7 +1625,24 @@ dashboard button.
    another attribute, set `audio.voice_attribute`.
 3. **Landline callers**: SMS fails on landlines — DVApp offers email
    verification when an email is on file, else transfers to the office.
-3a. **Storing a card**: `cards.path` and the field names default to
+3a. **Spoken menus need Voice Services.** `gather.menu_input = "dtmf speech"` is
+   what lets a caller say "address" instead of pressing 1. NetSapiens needs
+   Voice Services (Deepgram) for the recogniser; without it, set
+   `gather.menu_input = "dtmf"` and every menu is keypad-only again — the code
+   does not change, and the keypad always works either way. The **word lists in
+   `config/choices` are guesses about how callers talk**, not documentation: read
+   them out loud with the office and adjust them. A phrase that matches two
+   options is deliberately treated as "not understood".
+3b. **The new flows are English-only in the tracked sample.** Contact details and
+   the whole signup have `en` prompts only (a prompt with no `yi`/`he` row is
+   spoken by the English voice). Yiddish and Hebrew rows for them are a
+   translation job, not a code change.
+3c. **Signup, contact details and card removal are off** because
+   `POST /signups`, `PATCH customers/{id}` and `DELETE customers/{id}/cards/{id}`
+   are unproven here. Each has a `tools/test-api.php` probe (see **Probing the
+   unproven endpoints**) that prints the exact URL and body and does nothing
+   without `--confirm`.
+3d. **Storing a card**: `cards.path` and the field names default to
    `POST customers/{id}/cards` with `{"card": {number, exp_month, exp_year}}` —
    that is a best guess, not documentation. `php tools/test-api.php card-add`
    settles it on dev in one command; until then `features.card_taking_enabled`

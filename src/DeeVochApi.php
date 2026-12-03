@@ -436,6 +436,7 @@ class DeeVochApi
             'exp_month' => (string)($card['exp_month'] ?? ''),
             'exp_year' => $year,
             'cvv' => (string)($card['cvv'] ?? ''),
+            'billing_zip' => (string)($card['billing_zip'] ?? ''),
             'name' => (string)($card['name'] ?? ''),
         ];
         $fieldNames = [
@@ -443,6 +444,7 @@ class DeeVochApi
             'exp_month' => (string)$this->config->get('cards.expiry_month_field', 'exp_month'),
             'exp_year' => (string)$this->config->get('cards.expiry_year_field', 'exp_year'),
             'cvv' => (string)$this->config->get('cards.cvv_field', 'cvv'),
+            'billing_zip' => (string)$this->config->get('cards.zip_field', 'billing_zip'),
             'name' => (string)$this->config->get('cards.name_field', 'name'),
         ];
         $fields = [];
@@ -487,6 +489,88 @@ class DeeVochApi
     public function getTerms(): array
     {
         return $this->request('GET', 'terms');
+    }
+
+    /**
+     * Is this promo code good for this zone, cycle and phone? The path, the
+     * query and the shape are config (signup.promo_*) because the endpoint is
+     * not in the docs we have.
+     * @param array<string,string> $query zip / cycle_id / phone
+     */
+    public function getPromo(string $code, array $query = []): array
+    {
+        $template = (string)$this->config->get('signup.promo_path', 'promos/{code}');
+        $path = str_replace('{code}', rawurlencode($code), trim($template, '/'));
+        if ((bool)$this->config->get('signup.promo_query', true) && $query !== []) {
+            $path .= '?' . http_build_query($query);
+        }
+        return $this->request('GET', $path);
+    }
+
+    /**
+     * Create an account and its first order in one call.
+     *
+     * This endpoint is not documented for the phone API: the path, every field
+     * name and the extra body all come from config (signup.*), and the whole
+     * screen is behind features.new_customer_signup_enabled. A fresh
+     * Idempotency-Key per attempt — the caller reuses it only to retry the
+     * same timed-out attempt.
+     * @param array<string,mixed> $body
+     */
+    public function createSignup(array $body, string $idempotencyKey): array
+    {
+        $method = (string)$this->config->get('signup.method', 'POST');
+        $path = trim((string)$this->config->get('signup.path', 'signups'), '/');
+        $headers = [];
+        if ($idempotencyKey !== '') {
+            $headers['Idempotency-Key'] = $idempotencyKey;
+        }
+        return $this->request($method, $path === '' ? 'signups' : $path, $body === [] ? null : $body, null, $headers);
+    }
+
+    /**
+     * Change account contact details. Only the fields handed in are sent: the
+     * caller's IVR flow decides which one it just confirmed.
+     * @param array<string,mixed> $changes
+     */
+    public function updateCustomer(int $customerId, string $sessionToken, array $changes): array
+    {
+        $method = (string)$this->config->get('customers.update_method', 'PATCH');
+        $template = (string)$this->config->get('customers.update_path', 'customers/{customer_id}');
+        $path = str_replace('{customer_id}', (string)$customerId, $template);
+        return $this->request($method, $path, $changes, $sessionToken);
+    }
+
+    /**
+     * Point a subscription at a saved card. Only the saved card's id is sent —
+     * a number is never part of this call.
+     */
+    public function setSubscriptionCard(int $customerId, int $subscriptionId, int $cardId, string $sessionToken): array
+    {
+        $method = (string)$this->config->get('cards.set_method', 'PUT');
+        $template = (string)$this->config->get('cards.set_path', 'customers/{customer_id}/subscriptions/{subscription_id}/card');
+        $path = str_replace(
+            ['{customer_id}', '{subscription_id}'],
+            [(string)$customerId, (string)$subscriptionId],
+            $template
+        );
+        return $this->request($method, $path, ['card_id' => $cardId], $sessionToken);
+    }
+
+    /**
+     * Remove a saved card. The API refuses while a subscription still uses it
+     * (card_in_use), and the IVR says so rather than pretending otherwise.
+     */
+    public function deleteCard(int $customerId, int $cardId, string $sessionToken): array
+    {
+        $method = (string)$this->config->get('cards.delete_method', 'DELETE');
+        $template = (string)$this->config->get('cards.delete_path', 'customers/{customer_id}/cards/{card_id}');
+        $path = str_replace(
+            ['{customer_id}', '{card_id}'],
+            [(string)$customerId, (string)$cardId],
+            $template
+        );
+        return $this->request($method, $path, null, $sessionToken);
     }
 
     /**

@@ -220,12 +220,45 @@ function eq(string $name, mixed $expected, mixed $actual): void
 /** Drive a call from the main menu to the confirm screen with a fixed quote. */
 function toConfirm(Sim $sim, string $plan = '2'): string
 {
-    $sim->dtmf('5');
+    $sim->dtmf('6');
     $sim->dtmf('11219');
     $sim->dtmf($plan);
     $sim->speech('1312 50th street');
     $sim->speech('skip');
     return '';
+}
+
+/**
+ * One subscription, in the shape the API returns it: enough for the card screen
+ * and the subscription menus to have something real to read.
+ * @return list<array<string,mixed>>
+ */
+function oneSub(): array
+{
+    return [[
+        'id' => 9001,
+        'plan' => ['name' => '1 Year'],
+        'status' => 'active',
+        'start' => '2026-01-01',
+        'end' => '2027-01-01',
+        'auto_renew' => true,
+        'card' => ['last_four' => '4242'],
+        'delivery' => ['address_line_1' => '1312 50th street', 'city' => 'Brooklyn', 'state' => 'NY', 'zip' => '11219'],
+        'can' => ['renew' => true, 'change_address' => true, 'change_auto_renew' => true],
+    ]];
+}
+
+/**
+ * Main menu 2 -> the subscription -> "add a card": the screens a caller walks
+ * to key a new card in. Returns the card-number screen's XML.
+ */
+function openCardScreen(Sim $sim, string $subKey = '1', string $addKey = '8'): string
+{
+    $sim->api->queue('customers/12345/subscriptions', StubApi::ok(oneSub()));
+    $sim->api->queue('customers/12345', StubApi::ok(['cards' => []]));
+    $sim->dtmf('2');
+    $sim->dtmf($subKey);
+    return $sim->dtmf($addKey);
 }
 
 /**

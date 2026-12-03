@@ -209,20 +209,6 @@
       "text": "למספר טלפון זה יש יותר מחשבון אחד. {options}"
     }
   },
-  "main_menu": {
-    "en": {
-      "type": "tts",
-      "text": "What would you like to do? To hear about your subscriptions, press 1. To change a delivery address, press 2. To change auto renew, press 3. To hear renewal prices, press 4. To add another subscription, press 5. To cancel a subscription, press 6. To speak with our office, press 0."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "וואס ווילט איר טון? צו הערן וועגן אייערע אבאנעמענטן דריקט 1. צו טוישן א דעליווערי אדרעס דריקט 2. צו טוישן אויטא ריניו דריקט 3. צו הערן ריניו פרייזן דריקט 4. צו צולייגן נאך אן אבאנעמענט דריקט 5. צו אפזאגן אן אבאנעמענט דריקט 6. צו רעדן מיט אונזער אפיס דריקט 0."
-    },
-    "he": {
-      "type": "tts",
-      "text": "מה תרצה לעשות? לשמוע על המנויים שלך לחץ 1. לשינוי כתובת משלוח לחץ 2. לשינוי חידוש אוטומטי לחץ 3. לשמוע מחירי חידוש לחץ 4. להוספת מנוי נוסף לחץ 5. לביטול מנוי לחץ 6. לדבר עם המשרד שלנו לחץ 0."
-    }
-  },
   "subscriptions_header": {
     "en": {
       "type": "tts",
@@ -716,15 +702,15 @@
   "back_menu": {
     "en": {
       "type": "tts",
-      "text": "Press 1 to go back to the main menu. Press 0 to speak with our office."
+      "text": "Is there anything else I can help you with? Press 1 for yes, 2 if that is all, or 0 for our office."
     },
     "yi": {
       "type": "tts",
-      "text": "דריקט 1 צו גיין צוריק צום הויפט מעני. דריקט 0 צו רעדן מיט אונזער אפיס."
+      "text": "איז דא נאך עפעס וואס איך קען אייך העלפן? דרוקט 1 יא, 2 אויב דאס איז אלעס, אדער 0 פאר אונזער אפיס."
     },
     "he": {
       "type": "tts",
-      "text": "לחץ 1 לחזרה לתפריט הראשי. לחץ 0 לדבר עם המשרד שלנו."
+      "text": "יש עוד משהו שאוכל לעזור בו? לחץ 1 כן, 2 אם זה הכל, או 0 למשרד שלנו."
     }
   },
   "invalid_input": {
@@ -786,15 +772,15 @@
   "goodbye": {
     "en": {
       "type": "tts",
-      "text": "Thank you for calling Dee Voch. Goodbye."
+      "text": "Thank you for calling Dee Voch. Have a wonderful day!"
     },
     "yi": {
       "type": "tts",
-      "text": "א דאנק פארן רופן צו דעם פֿאָליטישן. אויף ווידערזען."
+      "text": "א דאנק פארן רופן די וואך. א גוטן טאג!"
     },
     "he": {
       "type": "tts",
-      "text": "תודה שקראתם לדע וואך. להתראות."
+      "text": "תודה שהתקשרת לדע וואך. יום נהדר!"
     }
   },
   "renew_charged_not_saved": {
@@ -1609,20 +1595,6 @@
       "text": "מספר ההזמנה שלך הוא {order}."
     }
   },
-  "main_menu_cards_line": {
-    "en": {
-      "type": "tts",
-      "text": "To add a payment card to your account, press 7."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "צו לייגן א צאלונג קארט צו אייער אקאונט, דריקט 7."
-    },
-    "he": {
-      "type": "tts",
-      "text": "כדי להוסיף כרטיס תשלום לחשבון שלך, לחץ 7."
-    }
-  },
   "card_offer_prompt": {
     "en": {
       "type": "tts",
@@ -1817,6 +1789,924 @@
     "he": {
       "type": "tts",
       "text": "הכרטיס הרשום פג תוקף."
+    }
+  },
+  "greeting": {
+    "en": {
+      "type": "tts",
+      "text": "Thank you for calling Dee Voch. I can help with your subscription or sign you up as a new customer. How can I help you today?"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "א דאנק פארן רופן די וואך. איך קען אייך העלפן מיט אייער אבאנעמענט אדער אייך אויפשרייבן אלס נייער קאסטומער. ווי אזוי קען איך אייך העלפן?"
+    },
+    "he": {
+      "type": "tts",
+      "text": "תודה שהתקשרת לדע וואך. אני יכול לעזור לך עם המנוי שלך או לרשום אותך כלקוח חדש. איך אני יכול לעזור?"
+    }
+  },
+  "didnt_catch": {
+    "en": {
+      "type": "tts",
+      "text": "Sorry, I didn't catch that."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אנטשולדיגט, איך האב דאס נישט געכאפט."
+    },
+    "he": {
+      "type": "tts",
+      "text": "סליחה, לא קלטתי את זה."
+    }
+  },
+  "lookup_failed": {
+    "en": {
+      "type": "tts",
+      "text": "I couldn't open the account from this number just now."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב יעצט נישט געקענט עפענען דעם קאנטא פון דעם נומער."
+    }
+  },
+  "not_customer": {
+    "en": {
+      "type": "tts",
+      "text": "I don't see an account for this number."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך זע נישט קיין קאנטא פאר דעם נומער."
+    }
+  },
+  "not_customer_no_number": {
+    "en": {
+      "type": "tts",
+      "text": "I don't have a number for you on this call."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב נישט קיין נומער פון אייך ביי דעם רוף."
+    }
+  },
+  "not_customer_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press 1 if you are already a Dee Voch subscriber, or 2 to sign up as a new customer."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דרוקט 1 אויב איר זענט שוין אן אבאנענט פון די וואך, אדער 2 זיך אויפצושרייבן אלס נייער קאסטומער."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לחץ 1 אם אתה כבר מנוי של דע וואך, או 2 כדי להירשם כלקוח חדש."
+    }
+  },
+  "other_phone_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "What is the phone number on your account? Please key in the ten digits."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "וואס איז דער טעלעפאן נומער אויף אייער קאנטא? ביטע קליקט איין די צען ציפערן."
+    }
+  },
+  "other_phone_not_found": {
+    "en": {
+      "type": "tts",
+      "text": "I don't see an account for that number either."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך זע אויך נישט קיין קאנטא פאר דעם נומער."
+    }
+  },
+  "main_menu_intro": {
+    "en": {
+      "type": "tts",
+      "text": "What would you like to do?"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "וואס ווילט איר טון?"
+    },
+    "he": {
+      "type": "tts",
+      "text": "מה תרצה לעשות?"
+    }
+  },
+  "main_menu_1": {
+    "en": {
+      "type": "tts",
+      "text": "To change a delivery address, press 1."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "צו טוישן א דעליווערי אדרעס, דרוקט 1."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לשינוי כתובת משלוח, לחץ 1."
+    }
+  },
+  "main_menu_2": {
+    "en": {
+      "type": "tts",
+      "text": "To update the card you pay with, press 2."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "צו אויסבעסערן די קארטע מיט וואס איר באצאהלט, דרוקט 2."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לעדכון הכרטיס איתו אתה משלם, לחץ 2."
+    }
+  },
+  "main_menu_3": {
+    "en": {
+      "type": "tts",
+      "text": "For automatic renewal, press 3."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "פאר אויטאמאטישע ריניו, דרוקט 3."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לחידוש אוטומטי, לחץ 3."
+    }
+  },
+  "main_menu_4": {
+    "en": {
+      "type": "tts",
+      "text": "To renew a subscription that ended, press 4."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "צו ריניוען אן אבאנעמענט וואס איז אויסגעגאנגען, דרוקט 4."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לחדש מנוי שהסתיים, לחץ 4."
+    }
+  },
+  "main_menu_5": {
+    "en": {
+      "type": "tts",
+      "text": "To change your contact details, press 5."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "צו טוישן אייערע קאנטאקט פרטים, דרוקט 5."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לשינוי פרטי הקשר שלך, לחץ 5."
+    }
+  },
+  "main_menu_6": {
+    "en": {
+      "type": "tts",
+      "text": "To order another subscription, or a gift, press 6."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "צו באשטעלן נאך אן אבאנעמענט, אדער א מתנה, דרוקט 6."
+    },
+    "he": {
+      "type": "tts",
+      "text": "להזמנת מנוי נוסף או מתנה, לחץ 6."
+    }
+  },
+  "main_menu_7": {
+    "en": {
+      "type": "tts",
+      "text": "To sign up as a new customer, press 7."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "זיך אויפצושרייבן אלס נייער קאסטומער, דרוקט 7."
+    },
+    "he": {
+      "type": "tts",
+      "text": "להירשם כלקוח חדש, לחץ 7."
+    }
+  },
+  "main_menu_8": {
+    "en": {
+      "type": "tts",
+      "text": "To hear your subscriptions, press 8."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "צו הערן אייערע אבאנעמענטן, דרוקט 8."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לשמוע את המנויים שלך, לחץ 8."
+    }
+  },
+  "main_menu_more_line": {
+    "en": {
+      "type": "tts",
+      "text": "Press 9 for more options, or 0 for our office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דרוקט 9 פאר נאך אפציעס, אדער 0 פאר אונזער אפיס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לחץ 9 לאפשרויות נוספות, או 0 למשרד שלנו."
+    }
+  },
+  "main_menu_page2": {
+    "en": {
+      "type": "tts",
+      "text": "A few more options."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "נאך עטליכע אפציעס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "עוד כמה אפשרויות."
+    }
+  },
+  "main_menu_back_line": {
+    "en": {
+      "type": "tts",
+      "text": "Press 9 to go back, or 0 for our office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דרוקט 9 צוריקצוגיין, אדער 0 פאר אונזער אפיס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לחץ 9 לחזרה, או 0 למשרד שלנו."
+    }
+  },
+  "card_menu_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press 1 to add a card, 2 to remove a card, or 9 to go back."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דרוקט 1 צוצולייגן א קארטע, 2 אראפצונעמען א קארטע, אדער 9 צוריקצוגיין."
+    }
+  },
+  "card_list_header": {
+    "en": {
+      "type": "tts",
+      "text": "These are the cards on your account."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דאס זענען די קארטעס אויף אייער קאנטא."
+    }
+  },
+  "card_list_item": {
+    "en": {
+      "type": "tts",
+      "text": "Press {number} for the {brand} ending in {last_four}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דרוקט {number} פאר דער {brand} וואס ענדיגט זיך מיט {last_four}."
+    }
+  },
+  "card_none_on_file": {
+    "en": {
+      "type": "tts",
+      "text": "There is no card on file yet."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ס'איז נאך נישט דא קיין קארטע אויפן קאנטא."
+    }
+  },
+  "card_choose_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press the number of the card you want, 8 to add a new card, or 9 to go back."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דרוקט די נומער פון דער קארטע וואס איר ווילט, 8 צוצולייגן א נייע קארטע, אדער 9 צוריקצוגיין."
+    }
+  },
+  "card_changed": {
+    "en": {
+      "type": "tts",
+      "text": "Done. That subscription will be charged to the card ending in {last_four}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ערלעדיגט. יענער אבאנעמענט וועט באצאלט ווערן פון דער קארטע וואס ענדיגט זיך מיט {last_four}."
+    }
+  },
+  "card_change_failed": {
+    "en": {
+      "type": "tts",
+      "text": "I couldn't change the card just now. Nothing was changed."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב יעצט נישט געקענט טוישן די קארטע. גארנישט איז נישט געטוישט געווארן."
+    }
+  },
+  "card_in_use": {
+    "en": {
+      "type": "tts",
+      "text": "That card is still being used by another subscription, so I can't remove it."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די קארטע ווערט נאך גענוצט דורך אן אנדער אבאנעמענט, במילא קען איך זי נישט אראפנעמען."
+    }
+  },
+  "card_zip_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "What is the billing ZIP code for the card? Please key in five digits."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "וואס איז דער בילינג זיפ קאוד פאר דער קארטע? ביטע קליקט איין פינף ציפערן."
+    }
+  },
+  "card_zip_invalid": {
+    "en": {
+      "type": "tts",
+      "text": "That isn't a five-digit ZIP code. Please try again."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דאס איז נישט קיין פינף-ציפער זיפ קאוד. ביטע פרואווט נאכאמאל."
+    }
+  },
+  "contact_menu": {
+    "en": {
+      "type": "tts",
+      "text": "Press 1 for email, 2 for your phone number, 3 for a second phone, 4 for the newsletter, or 9 for the main menu."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דרוקט 1 פאר אימעיל, 2 פאר אייער טעלעפאן נומער, 3 פאר א צווייטן טעלעפאן, 4 פאר דער נייעס-בריוו, אדער 9 פאר דעם הויפט מעני."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לחץ 1 לדוא\"ל, 2 למספר הטלפון, 3 לטלפון נוסף, 4 לעלון, או 9 לתפריט הראשי."
+    }
+  },
+  "contact_email_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "What is your email address? Please spell it for me."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "וואס איז אייער אימעיל אדרעס? ביטע אויסלייגט עס פאר מיר."
+    }
+  },
+  "contact_email_spell": {
+    "en": {
+      "type": "tts",
+      "text": "Spell the whole address, including the part after the at sign."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "לייגט אויס די גאנצע אדרעס, אריינגערעכנט דאס וואס קומט נאך דעם עט צייכן."
+    }
+  },
+  "contact_email_invalid": {
+    "en": {
+      "type": "tts",
+      "text": "I didn't get a complete email address. Please say it again, spelled out."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב נישט באקומען א גאנצע אימעיל אדרעס. ביטע זאגט עס נאכאמאל, אויסגעלייגט."
+    }
+  },
+  "contact_email_readback": {
+    "en": {
+      "type": "tts",
+      "text": "I have {email}. Is that right? Press 1 for yes, or 2 to try again."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב {email}. איז דאס ריכטיג? דרוקט 1 יא, אדער 2 נאכאמאל."
+    }
+  },
+  "contact_email_saved": {
+    "en": {
+      "type": "tts",
+      "text": "I saved that email address."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב אפגעהיטן די אימעיל אדרעס."
+    }
+  },
+  "contact_email_in_use": {
+    "en": {
+      "type": "tts",
+      "text": "That email address is already used by another account, so I couldn't save it."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די אימעיל אדרעס ווערט שוין גענוצט דורך אן אנדער קאנטא, במילא האב איך עס נישט געקענט אפהיטן."
+    }
+  },
+  "contact_phone_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "What is your phone number? Please key in the ten digits."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "וואס איז אייער טעלעפאן נומער? ביטע קליקט איין די צען ציפערן."
+    }
+  },
+  "contact_phone_invalid": {
+    "en": {
+      "type": "tts",
+      "text": "That isn't a ten-digit phone number. Please try again."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דאס איז נישט קיין צען-ציפער טעלעפאן נומער. ביטע פרואווט נאכאמאל."
+    }
+  },
+  "contact_phone_readback": {
+    "en": {
+      "type": "tts",
+      "text": "I have {phone}. Is that right? Press 1 for yes, or 2 to try again."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב {phone}. איז דאס ריכטיג? דרוקט 1 יא, אדער 2 נאכאמאל."
+    }
+  },
+  "contact_phone_saved": {
+    "en": {
+      "type": "tts",
+      "text": "I saved that phone number."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב אפגעהיטן דעם טעלעפאן נומער."
+    }
+  },
+  "contact_second_phone_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Would you like a second phone number on the account?"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ווילט איר א צווייטן טעלעפאן נומער אויפן קאנטא?"
+    }
+  },
+  "contact_second_phone_say": {
+    "en": {
+      "type": "tts",
+      "text": "Key in the ten digits of the second number, or press 0 for our office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "קליקט איין די צען ציפערן פונעם צווייטן נומער, אדער דרוקט 0 פאר אונזער אפיס."
+    }
+  },
+  "contact_second_phone_saved": {
+    "en": {
+      "type": "tts",
+      "text": "I saved the second phone number."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב אפגעהיטן דעם צווייטן טעלעפאן נומער."
+    }
+  },
+  "contact_newsletter_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Would you like the weekly newsletter by email? Press 1 for yes, or 2 for no."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ווילט איר די וועכנטליכע נייעס-בריוו אויף אימעיל? דרוקט 1 יא, אדער 2 ניין."
+    }
+  },
+  "contact_newsletter_needs_email": {
+    "en": {
+      "type": "tts",
+      "text": "The newsletter goes by email, and there is no email on the account yet. Press 1 to add one."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די נייעס-בריוו גייט אויף אימעיל, און ס'איז נאך נישט דא קיין אימעיל אויפן קאנטא. דרוקט 1 צוצולייגן איינע."
+    }
+  },
+  "contact_newsletter_saved": {
+    "en": {
+      "type": "tts",
+      "text": "I saved your newsletter choice."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב אפגעהיטן אייער אויסוואל וועגן דער נייעס-בריוו."
+    }
+  },
+  "contact_update_failed": {
+    "en": {
+      "type": "tts",
+      "text": "I couldn't save that just now. Nothing was changed."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב דאס יעצט נישט געקענט אפהיטן. גארנישט איז נישט געטוישט געווארן."
+    }
+  },
+  "signup_zip_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "What is the ZIP code we would deliver to? Please key in five digits."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "וואס איז דער זיפ קאוד וואו מיר זאלן ליפערן? ביטע קליקט איין פינף ציפערן."
+    }
+  },
+  "signup_zip_not_served": {
+    "en": {
+      "type": "tts",
+      "text": "We don't deliver to {zip} yet. I can take your name for the office, or press 0 to speak with them."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "מיר ליפערן נאך נישט קיין {zip}. איך קען אנשרייבן אייער נאמען פארן אפיס, אדער דרוקט 0 צו רעדן מיט זיי."
+    }
+  },
+  "signup_plans_header": {
+    "en": {
+      "type": "tts",
+      "text": "These are the plans in your area."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דאס זענען די פלענער אין אייער געגנט."
+    }
+  },
+  "signup_plan_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press the number of the plan you would like."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דרוקט די נומער פון דעם פלאן וואס איר ווילט."
+    }
+  },
+  "signup_start_header": {
+    "en": {
+      "type": "tts",
+      "text": "You can start with one of these weeks."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איר קענט אנהייבן מיט איינער פון די וואכן."
+    }
+  },
+  "signup_start_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press the number of the week you would like."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דרוקט די נומער פון דער וואך וואס איר ווילט."
+    }
+  },
+  "signup_name_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "What is your full name, first and last?"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "וואס איז אייער פולער נאמען, ערשטער און לעצטער?"
+    }
+  },
+  "signup_phone_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "What is the best phone number for you? Please key in the ten digits."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "וואס איז דער בעסטער טעלעפאן נומער פאר אייך? ביטע קליקט איין די צען ציפערן."
+    }
+  },
+  "signup_phone_readback": {
+    "en": {
+      "type": "tts",
+      "text": "Thanks. I have {phone}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "א דאנק. איך האב {phone}."
+    }
+  },
+  "signup_email_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Would you like a confirmation by email? Spell the address, or say skip."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ווילט איר א באשטעטיגונג אויף אימעיל? לייגט אויס די אדרעס, אדער זאגט איבערהיפן."
+    }
+  },
+  "signup_email_spell": {
+    "en": {
+      "type": "tts",
+      "text": "Please spell the email address, including the part after the at sign."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ביטע לייגט אויס די אימעיל אדרעס, אריינגערעכנט דאס וואס קומט נאך דעם עט צייכן."
+    }
+  },
+  "signup_address_start": {
+    "en": {
+      "type": "tts",
+      "text": "Now the delivery address. What is the street and house number?"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "יעצט דער ליפער אדרעס. וואס איז די גאס און הויז נומער?"
+    }
+  },
+  "signup_promo_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Do you have a promo code? Say it, or say skip."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "האט איר א פראמא קאוד? זאגט אים, אדער זאגט איבערהיפן."
+    }
+  },
+  "signup_promo_applied": {
+    "en": {
+      "type": "tts",
+      "text": "Good, I applied that code."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "גוט, איך האב אנגעווענדט דעם קאוד."
+    }
+  },
+  "signup_promo_invalid_code": {
+    "en": {
+      "type": "tts",
+      "text": "That code didn't work, so I'll continue without it."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דער קאוד האט נישט געארבעט, במילא וועל איך ממשיך זיין אן אים."
+    }
+  },
+  "signup_promo_refused_message": {
+    "en": {
+      "type": "tts",
+      "text": "That code didn't work: {message} I'll continue without it."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דער קאוד האט נישט געארבעט: {message} איך וועל ממשיך זיין אן אים."
+    }
+  },
+  "signup_total": {
+    "en": {
+      "type": "tts",
+      "text": "The total today is {price} {currency}. It covers {plan}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דער סה\"כ היינט איז {price} {currency}. עס דעקט {plan}."
+    }
+  },
+  "signup_quote_failed": {
+    "en": {
+      "type": "tts",
+      "text": "I couldn't price that just now, so nothing has been charged. Let me take you to the office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב דאס יעצט נישט געקענט פרייזן, במילא איז גארנישט נישט גערעכנט געווארן. איך וועל אייך אריבערפירן צום אפיס."
+    }
+  },
+  "signup_terms_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Subscriptions can't be canceled or refunded. Do you agree to continue? Press 1 for yes, or 2 to hear the terms."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "אבאנעמענטן קען מען נישט אפזאגן אדער צוריקבאצאלן. זענט איר מסכים ממשיך צו זיין? דרוקט 1 יא, אדער 2 צו הערן די תנאים."
+    }
+  },
+  "signup_terms_text": {
+    "en": {
+      "type": "tts",
+      "text": "Here is the whole agreement. A subscription is paid in advance and cannot be canceled or refunded once it starts. We deliver to the address you gave us, and changes to that address can be made by phone until the cutoff. If a delivery arrives damaged, call the office and we will make it right."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דא איז דער גאנצער הסכם. אן אבאנעמענט ווערט באצאלט פון פאראויס און קען נישט אפגעזאגט אדער צוריקבאצאלט ווערן נאכדעם וואס עס הייבט אן. מיר ליפערן צו דער אדרעס וואס איר האט געגעבן, און מען קען עס טוישן אויפן טעלעפאן ביז דער צייט. אויב א ליפערונג קומט אן צובראכן, רופט אן דאס אפיס און מיר וועלן דאס פאררעכטן."
+    }
+  },
+  "signup_terms_transfer": {
+    "en": {
+      "type": "tts",
+      "text": "Let me put you through to the office so a person can read the terms with you."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך וועל אייך אריבערפירן צום אפיס אז א מענטש זאל דורך לייענען די תנאים מיט אייך."
+    }
+  },
+  "signup_card_not_ready": {
+    "en": {
+      "type": "tts",
+      "text": "I can't take a card on this line right now. Let me put you through to the office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך קען יעצט נישט אויפנעמען א קארטע אויף דער ליניע. איך וועל אייך אריבערפירן צום אפיס."
+    }
+  },
+  "signup_confirm_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "I'll charge {price} {currency} to the card ending in {last_four}. Shall I go ahead? Press 1 for yes, or 2 for no."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך וועל רעכנען {price} {currency} פון דער קארטע וואס ענדיגט זיך מיט {last_four}. זאל איך גיין ווייטער? דרוקט 1 יא, אדער 2 ניין."
+    }
+  },
+  "signup_not_charged": {
+    "en": {
+      "type": "tts",
+      "text": "Nothing has been charged, and no order was placed."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "גארנישט איז נישט גערעכנט געווארן, און קיין באשטעלונג איז נישט געמאכט געווארן."
+    }
+  },
+  "signup_success": {
+    "en": {
+      "type": "tts",
+      "text": "You are all set. Your subscription number is {number}. The first delivery is {start}, and the amount was {price} {currency}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איר זענט גרייט. אייער אבאנעמענט נומער איז {number}. די ערשטע ליפערונג איז {start}, און דער סה\"כ איז {price} {currency}."
+    }
+  },
+  "signup_success_no_number": {
+    "en": {
+      "type": "tts",
+      "text": "You are all set. The first delivery is {start}, and the amount was {price} {currency}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איר זענט גרייט. די ערשטע ליפערונג איז {start}, און דער סה\"כ איז {price} {currency}."
+    }
+  },
+  "signup_success_email": {
+    "en": {
+      "type": "tts",
+      "text": "A confirmation is on its way to {email}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "א באשטעטיגונג איז אויפן וועג צו {email}."
+    }
+  },
+  "signup_customer_exists": {
+    "en": {
+      "type": "tts",
+      "text": "There is already an account for that phone number. Let me verify you, and then we can add the subscription there."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ס'איז שוין דא א קאנטא פאר דעם טעלעפאן נומער. איך וועל אייך פאריפיצירן, און דערנאך קענען מיר צולייגן דעם אבאנעמענט דארט."
+    }
+  },
+  "signup_card_declined_transfer": {
+    "en": {
+      "type": "tts",
+      "text": "That card was declined more than once. Let me put you through to the office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די קארטע איז אפגעווארפן געווארן מער ווי איין מאל. איך וועל אייך אריבערפירן צום אפיס."
+    }
+  },
+  "signup_charged_not_saved": {
+    "en": {
+      "type": "tts",
+      "text": "The card was charged, but the order didn't finish saving. The office has been told and will finish it. Please don't try again."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די קארטע איז גערעכנט געווארן, אבער די באשטעלונג האט נישט געענדיגט זיך אפהיטן. דאס אפיס איז געווארנט געווארן און וועט דאס פארענדיגן. ביטע פרואווט נישט נאכאמאל."
+    }
+  },
+  "signup_failed": {
+    "en": {
+      "type": "tts",
+      "text": "I couldn't finish the signup just now. Let me put you through to the office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב יעצט נישט געקענט פארענדיגן די אויפשרייבונג. איך וועל אייך אריבערפירן צום אפיס."
+    }
+  },
+  "card_remove_header": {
+    "en": {
+      "type": "tts",
+      "text": "Which saved card would you like to remove?"
+    },
+    "yi": {
+      "type": "tts",
+      "text": "וועלכע אויפגעהיטענע קארטע ווילט איר אראפנעמען?"
+    }
+  },
+  "card_remove_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press the number of the card to remove, or 9 to go back."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דרוקט די נומער פון דער קארטע אראפצונעמען, אדער 9 צוריקצוגיין."
+    }
+  },
+  "card_remove_off": {
+    "en": {
+      "type": "tts",
+      "text": "I can't remove cards on this line. Let me put you through to the office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך קען נישט אראפנעמען קארטעס אויף דער ליניע. איך וועל אייך אריבערפירן צום אפיס."
+    }
+  },
+  "card_removed": {
+    "en": {
+      "type": "tts",
+      "text": "I removed the card ending in {last_four}."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב אראפגענומען די קארטע וואס ענדיגט זיך מיט {last_four}."
+    }
+  },
+  "card_remove_failed": {
+    "en": {
+      "type": "tts",
+      "text": "I couldn't remove that card just now. Nothing was changed."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב די קארטע יעצט נישט געקענט אראפנעמען. גארנישט איז נישט געטוישט געווארן."
+    }
+  },
+  "signup_card_declined": {
+    "en": {
+      "type": "tts",
+      "text": "That card was declined, and nothing was charged. Let us try another card."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די קארטע איז אפגעווארפן געווארן, און גארנישט איז נישט גערעכנט געווארן. לאמיר פרובירן אן אנדערע קארטע."
+    },
+    "he": {
+      "type": "tts",
+      "text": "הכרטיס נדחה, ולא חויב דבר. ננסה כרטיס אחר."
     }
   }
 }

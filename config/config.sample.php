@@ -104,6 +104,19 @@ return [
         'address_change_enabled' => true,
         'auto_renew_change_enabled' => true,
         'renewal_quote_enabled' => true,
+        // Main menu 5: change email, phone, second phone, newsletter. The
+        // customer-update endpoint is not documented for the phone API, so the
+        // path, method and field names are config (`customers`) and the screen
+        // is OFF until they are confirmed with tools/test-api.php.
+        'contact_details_enabled' => false,
+        // Main menu 2: which saved card a subscription is charged to
+        // (PUT .../card with a card_id) and adding a card. Needs either this or
+        // card_taking_enabled; enough on its own to switch a subscription to a
+        // card already on file.
+        'card_on_file_enabled' => true,
+        // Removing a saved card (main menu 2). The API refuses this while a
+        // subscription still uses the card, which is said out loud.
+        'card_removal_enabled' => false,
         // Address text (street/city/state) needs speech recognition because
         // DTMF cannot enter letters. Requires Voice Services (Deepgram).
         // If speech is not available, set to false: callers are transferred
@@ -166,6 +179,13 @@ return [
     // ------------------------------------------------------------------
     'gather' => [
         'default_input' => 'dtmf', // 'dtmf' | 'speech' | 'dtmf speech'
+        // Menus take a keypad press OR a spoken answer ("address", "renew",
+        // "two"). 'dtmf speech' is what NetSapiens wants for both; if a PBX
+        // build rejects the combination, set 'dtmf' here and every menu goes
+        // back to keypad-only without a code change. menu_num_digits is the
+        // numDigits sent with menu gathers ('1' = one key; '' = wait for #).
+        'menu_input' => 'dtmf speech',
+        'menu_num_digits' => '1',
         'default_timeout' => '3', // seconds to start entering digits
         // digitEndTimeout: how long to wait after the last digit.
         // Menus / single-digit choices end instantly (1s).
@@ -289,6 +309,18 @@ return [
         'allow_unencrypted_state' => false,
         // Idempotency-Key prefix; a fresh UUID per entered card.
         'idempotency_key_prefix' => 'ivr-card',
+        // Using a saved card for a subscription: only its id is sent.
+        'set_method' => 'PUT',
+        'set_path' => 'customers/{customer_id}/subscriptions/{subscription_id}/card',
+        'set_card_id_field' => 'card_id',
+        // Billing ZIP of a new card (address check). Set require_zip false if
+        // the gateway does not take one; zip_field is its name in the body.
+        'require_zip' => true,
+        'zip_field' => 'billing_zip',
+        // Removing a card (main menu 2). DELETE is refused by the API when a
+        // subscription still uses it (card_in_use): that is said out loud.
+        'delete_method' => 'DELETE',
+        'delete_path' => 'customers/{customer_id}/cards/{card_id}',
     ],
 
     // ------------------------------------------------------------------
@@ -359,6 +391,171 @@ return [
     ],
 
     // ------------------------------------------------------------------
+    // Spoken options: the words that mean a key.
+    //
+    // Every menu is both a keypad menu and a spoken one. The keypad always
+    // wins (a digit is a digit); when the caller answers with words instead,
+    // these lists are matched, whole words only, case-insensitive.
+    //   choices.<step>.<key> = list of words
+    // 'office', 'main' and 'repeat' work on every menu.
+    // ------------------------------------------------------------------
+    'choices' => [
+        'language' => [
+            '1' => ['english'],
+            '2' => ['yiddish', 'yiddish'],
+            '3' => ['hebrew'],
+        ],
+        'verify_channel' => [
+            '1' => ['text', 'text message', 'sms', 'phone', 'this number'],
+            '2' => ['email', 'mail', 'e-mail'],
+        ],
+        'not_customer' => [
+            '1' => ['subscriber', 'customer', 'already', 'existing', 'account'],
+            '2' => ['sign up', 'signup', 'sign me up', 'new', 'new customer', 'join'],
+        ],
+        'main_menu' => [
+            '1' => ['address', 'delivery address', 'change address', 'change my address', 'move'],
+            '2' => ['card', 'credit card', 'payment', 'payment card', 'update my card'],
+            '3' => ['auto renew', 'auto-renew', 'automatic renewal', 'renewal', 'auto'],
+            '4' => ['renew', 'renew it', 'renew subscription', 'renewal'],
+            '5' => ['contact', 'contact details', 'details', 'email', 'phone number', 'newsletter'],
+            '6' => ['new subscription', 'add subscription', 'another subscription', 'buy', 'order', 'gift'],
+            '7' => ['sign up', 'signup', 'sign me up', 'new customer', 'join'],
+            '8' => ['hear my subscriptions', 'my subscriptions', 'subscriptions', 'which subscriptions'],
+            '9' => ['more', 'more options', 'other options'],
+            // 'C' is not a key: it is the "something the IVR cannot do" route.
+            // Cancelling, pausing or refunding is the office's job (there is no
+            // cancel endpoint), so saying it hands over with the right words
+            // instead of "I did not understand".
+            'C' => ['cancel', 'cancel my subscription', 'cancel a subscription', 'cancel the subscription', 'refund', 'pause', 'stop my subscription'],
+        ],
+        'sub_action' => [
+            '1' => ['what it includes', 'includes', 'what do i get', 'contents'],
+            '2' => ['address', 'delivery address', 'change address'],
+            '3' => ['auto renew', 'auto-renew', 'automatic'],
+            '4' => ['renewal price', 'price', 'renewal'],
+            '5' => ['main menu', 'menu', 'back'],
+        ],
+        'auto_menu' => [
+            '1' => ['on', 'turn on', 'yes', 'enable', 'start'],
+            '2' => ['off', 'turn off', 'no', 'disable', 'stop'],
+        ],
+        'renew_now' => [
+            '1' => ['yes', 'renew', 'renew now', 'go ahead', 'okay'],
+            '2' => ['no', 'other options', 'not now', 'later'],
+        ],
+        'addr_confirm' => [
+            '1' => ['yes', 'correct', 'right', 'that is right', 'sounds good'],
+            '2' => ['no', 'wrong', 'incorrect', 'not right', 'start over'],
+            '3' => ['cancel', 'never mind', 'forget it'],
+        ],
+        'add_confirm' => [
+            '1' => ['yes', 'add it', 'charge it', 'go ahead', 'confirm'],
+            '2' => ['no', 'different plan', 'another plan', 'change plan'],
+        ],
+        'card_offer' => [
+            '1' => ['yes', 'add a card', 'add card', 'new card'],
+            '2' => ['no', 'office'],
+        ],
+        'card_choose' => [
+            '8' => ['add', 'add a card', 'new card', 'another card'],
+            'R' => ['remove', 'delete', 'remove a card', 'take off a card'],
+        ],
+        'contact_menu' => [
+            '1' => ['email', 'mail'],
+            '2' => ['phone', 'phone number', 'telephone'],
+            '3' => ['second phone', 'another phone', 'other phone'],
+            '4' => ['newsletter', 'mailing list'],
+        ],
+        'signup_auto' => [
+            '1' => ['yes', 'auto renew', 'renew automatically'],
+            '2' => ['no', 'one time', 'just once'],
+        ],
+        'signup_terms' => [
+            '1' => ['agree', 'yes', 'i agree', 'continue'],
+            '2' => ['no', 'do not agree', 'read them', 'read the terms'],
+        ],
+        'signup_confirm' => [
+            '1' => ['yes', 'go ahead', 'charge it', 'confirm'],
+            '2' => ['no', 'stop', 'do not'],
+        ],
+        'anything_else' => [
+            '1' => ['yes', 'main menu', 'something else'],
+            '2' => ['no', 'nothing', 'no thanks', 'that is all', 'done', 'goodbye'],
+        ],
+        // Words that work on every menu.
+        'office' => ['office', 'agent', 'person', 'someone', 'representative', 'operator', 'human', 'speak to someone'],
+        'main' => ['main menu', 'menu', 'start over', 'go back', 'back'],
+        'repeat' => ['repeat', 'again', 'say that again', 'pardon', 'what did you say'],
+        // Number words are matched before any menu words.
+        'number_words' => [
+            '0' => ['zero', 'oh'],
+            '1' => ['one', 'first', 'once'],
+            '2' => ['two', 'second', 'twice'],
+            '3' => ['three', 'third'],
+            '4' => ['four', 'fourth'],
+            '5' => ['five', 'fifth'],
+            '6' => ['six', 'sixth'],
+            '7' => ['seven', 'seventh'],
+            '8' => ['eight', 'eighth'],
+            '9' => ['nine', 'ninth'],
+        ],
+        'yes' => ['yes', 'yeah', 'yep', 'correct', 'that is right', 'sure', 'okay', 'ok', 'right'],
+        'no' => ['no', 'nope', 'wrong', 'incorrect', 'not right', 'negative'],
+    ],
+
+    // ------------------------------------------------------------------
+    // Contact details (main menu 5). PATCH the customer record.
+    //   php tools/test-api.php call PATCH customers/123 '{"email":"..."}'
+    // Path and field names are config for the same reason as everything else:
+    // only the fields in this list are ever sent.
+    // ------------------------------------------------------------------
+    'customers' => [
+        'update_method' => 'PATCH',
+        'update_path' => 'customers/{customer_id}',
+        'email_field' => 'email',
+        'phone_field' => 'phone',
+        'second_phone_field' => 'second_phone',
+        'newsletter_field' => 'newsletter',
+        // Extra JSON sent with every contact update (leave empty if none).
+        'body' => [],
+        // Ask before saving, and read the new value back.
+        'confirm' => true,
+    ],
+
+    // ------------------------------------------------------------------
+    // New-customer signup (main menu 7, or "I would like to sign up").
+    // The signup endpoint is not in the docs we have, so the path, the body
+    // and every field name are config. OFF by default, like the others.
+    // ------------------------------------------------------------------
+    'signup' => [
+        'enabled' => false,
+        'path' => 'signups',
+        'method' => 'POST',
+        // The account fields that go with the subscription.
+        'name_field' => 'name',
+        'phone_field' => 'phone',
+        'email_field' => 'email',
+        'card_field' => 'card',
+        'card_id_field' => 'card_id',
+        'expected_total_field' => 'expected_total',
+        // Extra JSON (promo code goes here if the API wants it at the top).
+        'body' => [],
+        // Promo codes: GET promos/{code}?zip=..&cycle_id=..&phone=..
+        'promo_path' => 'promos/{code}',
+        'promo_query' => true,
+        'promo_body_field' => 'promo_code',
+        // Terms: say them, then require a clear yes.
+        'require_terms_agreement' => true,
+        'terms_path' => 'terms',
+        // A gift: recipient name and note on the subscription.
+        'gift_field' => 'is_gift',
+        'gift_name_field' => 'gift_name',
+        'gift_note_field' => 'gift_note',
+        'idempotency_key_prefix' => 'ivr-signup',
+    ],
+
+    // ------------------------------------------------------------------
     // Call flow
     // ------------------------------------------------------------------
     'flow' => [
@@ -380,8 +577,12 @@ return [
         'max_address_attempts' => 3,
         // Bound every screen, not just the main menu: this many silent or
         // rejected answers in a row (a partial code counts as progress, not a
-        // miss) and the caller is transferred.
-        'max_input_misses' => 3,
+        // miss) and the caller is transferred. Two is the voice-agent rule:
+        // "Sorry, I didn't catch that" once, then a person.
+        'max_input_misses' => 2,
+        // How many times a caller ringing from another phone may give an
+        // account number that is not an account before the office takes over.
+        'max_phone_tries' => 2,
         // Hard cap on prompts in one call, whatever the step. Catches a caller
         // left off the hook before it costs a line of TTS.
         'max_prompts_per_call' => 60,
