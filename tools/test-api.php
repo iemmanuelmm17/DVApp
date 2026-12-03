@@ -22,6 +22,11 @@
  *        --save-session storage/session-token
  *       Dev-only: send a code, then trade it for a customer session token
  *       (printing it) and the customer ids it covers. Nothing is charged.
+ *   php tools/test-api.php card-add --customer 5691 --session-file storage/session-token \\
+ *        --number 4242424242424242 --exp 12/29 [--cvv 123] [--name "..."] [--confirm]
+ *       Guided probe of storing a card on an existing account (the shape the
+ *       IVR's add-a-card screens use). Dry run unless --confirm, dev only.
+ *       Use a processor TEST card: a card number reaches the API here.
  *   php tools/test-api.php terms
  *   php tools/test-api.php call GET  customers/123/subscriptions --session <token>
  *   php tools/test-api.php call POST customers/123/subscriptions '{"cycle_id":2}' \
@@ -403,6 +408,108 @@ switch ($cmd) {
             ),
             $app['logger']
         );
+        break;
+    case 'card-add':
+        // Probe for the add-a-card endpoint. Everything the IVR sends is built
+        // by DeeVochApi::addCard() from config (cards.*), so this prints the
+        // body that would go out — with the card number and CVV redacted — and
+        // then, with --confirm, reads the account's cards back so the answer is
+        // visible without guessing.
+        $opts = [
+            'customer' => 0, 'session' => '', 'session-file' => '',
+            'number' => '', 'exp' => '', 'cvv' => '', 'name' => '',
+        ];
+        $confirm = in_array('--confirm', $argv, true);
+        $args = array_slice($argv, 2);
+        $count = count($args);
+        for ($i = 0; $i < $count; $i++) {
+            $a = (string)$args[$i];
+            if (str_starts_with($a, '--')) {
+                $name = substr($a, 2);
+                if (array_key_exists($name, $opts)) {
+                    $value = (string)($args[$i + 1] ?? '');
+                    $opts[$name] = $name === 'customer' ? (int)$value : $value;
+                    $i++;
+                }
+            }
+        }
+        if ($opts['session-file'] !== '') {
+            $fromFile = trim((string)@file_get_contents((string)$opts['session-file']));
+            if ($fromFile === '') {
+                echo 'Could not read a session token from ' . (string)$opts['session-file'] . "\n";
+                exit(1);
+            }
+            $opts['session'] = $fromFile;
+        }
+        if ((int)$opts['customer'] <= 0 || (string)$opts['session'] === '') {
+            echo "Usage: php tools/test-api.php card-add --customer 123 --session-file storage/session-token "
+                . "--number 4242424242424242 --exp 12/29 [--cvv 123] [--confirm]\n";
+            exit(1);
+        }
+        $number = (string)preg_replace('/\D/', '', (string)$opts['number']);
+        $exp = (string)preg_replace('/\D/', '', (string)$opts['exp']);
+        if (strlen($number) < 13 || !preg_match('/^(0[1-9]|1[0-2])(\d{2})$/', $exp, $m)) {
+            echo "Need a test card number (13-19 digits) and --exp MM/YY, e.g. --number 4242424242424242 --exp 12/29\n";
+            exit(1);
+        }
+        $base = rtrim((string)$app['config']->get('deevoch_api.base_url', ''), '/');
+        $isDev = (bool)preg_match('#//[^/]*dev\.#i', $base);
+        $card = [
+            'number' => $number,
+            'exp_month' => str_pad((string)((int)$m[1]), 2, '0', STR_PAD_LEFT),
+            'exp_year' => (string)(2000 + (int)$m[2]),
+            'cvv' => (string)preg_replace('/\D/', '', (string)$opts['cvv']),
+            'name' => (string)$opts['name'],
+        ];
+        $path = str_replace('{customer_id}', (string)(int)$opts['customer'], (string)$app['config']->get('cards.path', 'customers/{customer_id}/cards'));
+        $nested = trim((string)$app['config']->get('cards.nested', 'card'));
+        $sample = [
+            'number' => '...' . substr($number, -4),
+            'exp_month' => $card['exp_month'],
+            'exp_year' => $card['exp_year'],
+        ];
+        $body = $nested !== '' ? [$nested => $sample] : $sample;
+        echo 'Request: ' . (string)$app['config']->get('cards.method', 'POST') . ' ' . $base . '/' . $path . "\n";
+        // The number is already masked in $sample, so this is safe to print and
+        // more useful than the logger's redaction (which would hide the whole
+        // nested object).
+        echo 'Body: ' . json_encode($body, JSON_UNESCAPED_SLASHES) . "\n";
+        if ((bool)$app['config']->get('cards.require_cvv', false)) {
+            echo 'A security code is sent as well (cards.require_cvv).' . "\n";
+        }
+        if (!$isDev) {
+            echo "This is NOT the dev API: refusing to send a card number.\n";
+            exit(1);
+        }
+        if (!$confirm) {
+            echo "DRY RUN - nothing sent. Add --confirm to store the card.\n";
+            break;
+        }
+        out(
+            $api->addCard(
+                (int)$opts['customer'],
+                (string)$opts['session'],
+                $card,
+                'cli-card-' . bin2hex(random_bytes(8))
+            ),
+            $app['logger']
+        );
+        // Did it land? Read the account back: the new card should be listed.
+        $after = $api->getCustomer((int)$opts['customer'], (string)$opts['session']);
+        if ($after['ok'] && is_array($after['data'])) {
+            $cards = is_array($after['data']['cards'] ?? null) ? $after['data']['cards'] : [];
+            echo 'Cards on the account now: ' . count($cards) . "\n";
+            foreach ($cards as $row) {
+                if (!is_array($row)) {
+                    continue;
+                }
+                echo '  id ' . (int)($row['id'] ?? 0)
+                    . '  ' . (string)($row['type'] ?? 'card')
+                    . ' ...' . (string)($row['last_four'] ?? '')
+                    . '  expires ' . (string)($row['expires'] ?? '?')
+                    . (!empty($row['expired']) ? '  EXPIRED' : '') . "\n";
+            }
+        }
         break;
     case 'zone':
         out($api->getZone((string)($argv[2] ?? '')), $app['logger']);

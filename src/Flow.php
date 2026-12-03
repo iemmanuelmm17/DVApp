@@ -2,13 +2,17 @@
 /**
  * IVR state machine (NetSapiens Web Responder).
  *
- * Flow (existing customers only, no card taking):
+ * Flow (existing customers only):
  *   language -> lookup -> verify channel -> enter code -> choose customer
  *   -> main menu -> subscriptions / address / auto-renew / renewal quote
- *   -> add a subscription -> back / transfer / goodbye.
+ *   -> add a subscription -> add a card (optional) -> back / transfer / goodbye.
  *
  * State is file-based (see StateStore). Never put session tokens or
  * verification ids in URLs. All API errors map to spoken scripts.
+ *
+ * Card numbers are the one exception to "no secrets in state": the digits are
+ * keyed on the phone and held between screens (see startCardEntry), only while
+ * the state file is encrypted, and dropped before the API's answer is judged.
  */
 
 declare(strict_types=1);
@@ -69,9 +73,13 @@ final class Flow
             'add_start' => '22. Add a subscription: choose the start week (ask_start)',
             'add_card' => '23. Add a subscription: choose the card (2+ cards)',
             'add_confirm' => '24. Add a subscription: confirm the charge',
-            'back' => '25. Back menu',
-            'transfer' => '26. Transfer to office',
-            'goodbye' => '27. Hang up / goodbye',
+            'card_offer' => '25. Add a card: the offer (no card / expired card)',
+            'card_number' => '26. Add a card: card number (keypad, never voice)',
+            'card_expiry' => '27. Add a card: expiration date',
+            'card_cvv' => '28. Add a card: security code (only if cards.require_cvv)',
+            'back' => '29. Back menu',
+            'transfer' => '30. Transfer to office',
+            'goodbye' => '31. Hang up / goodbye',
         ];
     }
 
@@ -341,6 +349,10 @@ final class Flow
             'add_card' => $this->stepAddCard($state, $digits, $key),
             'add_start' => $this->stepAddStart($state, $digits, $key),
             'add_confirm' => $this->stepAddConfirm($state, $digits, $key),
+            'card_offer' => $this->stepCardOffer($state, $digits, $key),
+            'card_number' => $this->stepCardNumber($state, $digits, $key),
+            'card_expiry' => $this->stepCardExpiry($state, $digits, $key),
+            'card_cvv' => $this->stepCardCvv($state, $digits, $key),
             'back' => $this->stepBack($state, $digits, $key),
             'transfer' => $this->transfer($state, $key),
             'goodbye' => $this->goodbye($state, $key),
@@ -829,13 +841,21 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
     }
 
     /** @param array<string,mixed> $state */
-    private function goMainMenu(array $state, string $key): string
+    private function goMainMenu(array $state, string $key, ?string $leadScript = null, array $leadVars = []): string
     {
         $lang = (string)$state['language'];
+        $verbs = [];
+        if ($leadScript !== null) {
+            $verbs[] = $this->say($leadScript, $lang, $leadVars);
+        }
+        // The card option is a separate line so an install that never takes
+        // cards hears exactly the menu the caller always heard.
+        if ($this->cardEntryReady()) {
+            $verbs[] = $this->say('main_menu_cards_line', $lang);
+        }
         $this->save($state, 'main_menu', $key);
-        return $this->xml->response([
-            $this->gatherDtmf('main_menu', '1', 'main_menu', $lang),
-        ]);
+        $verbs[] = $this->gatherDtmf('main_menu', '1', 'main_menu', $lang);
+        return $this->xml->response($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -882,6 +902,12 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                 return $this->transfer($state, $key);
             }
             return $this->cancelHandoff($state, $key);
+        }
+        // 7 is only a menu option when card entry can actually run: off, or
+        // with state that cannot be encrypted, the key falls through to "I did
+        // not understand" rather than promising something the IVR cannot do.
+        if ($digits === '7' && $this->cardEntryReady()) {
+            return $this->startCardEntry($state, $key, 'menu');
         }
         if ($digits === '0') {
             return $this->transfer($state, $key);
@@ -1059,6 +1085,8 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         // session may be charged after it.
         unset($state['cards_cache']);
         $state['add_card'] = [];
+        // A card half-keyed into this session is not carried across a re-verify.
+        unset($state['card_entry']);
         $this->save($state, 'lookup', $key);
         // Single <Response>: say the message, then re-run lookup inline.
         $ani = (string)($state['ani'] ?? '');
@@ -2069,6 +2097,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             return $this->sessionExpired($state, $key);
         }
         if ($cardInfo['cards'] === []) {
+            $reason = $cardInfo['reason'] === 'expired' ? 'add_card_expired' : 'add_no_card';
             if (($quote['card_required'] ?? true) === false) {
                 // The API would sell this cycle without a card, but there is no
                 // prompt (and no tested body) for a card-free create, so the
@@ -2079,11 +2108,12 @@ private function stepSubAction(array $state, string $digits, string $key): strin
                     ['cycle_id' => (int)($quote['cycle_id'] ?? 0)]
                 );
             }
-            return $this->blockedResponse(
-                $state,
-                $key,
-                $cardInfo['reason'] === 'expired' ? 'add_card_expired' : 'add_no_card'
-            );
+            if ($this->cardEntryReady()) {
+                // The caller can finish this themselves: take a card, then come
+                // straight back to this screen.
+                return $this->showCardOffer($state, $key, $quote, $reason);
+            }
+            return $this->blockedResponse($state, $key, $reason);
         }
         $usable = $cardInfo['cards'];
         $card = is_array($state['add_card'] ?? null) ? $state['add_card'] : [];
@@ -2345,6 +2375,402 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         ];
         $state['add_card_prefix'] = '';
         return $this->showAddQuote($state, $key, $quote, $prefix);
+    }
+
+    // -- Adding a card (existing customer) -------------------------------
+    // The only place a card number is ever collected. Everything is keyed on
+    // the keypad, never spoken, and the digits live in call state for the two
+    // or three screens it takes to collect them — never in a log line, never in
+    // a prompt, and wiped the moment the API answers. Off unless
+    // features.card_taking_enabled is on, and (unless explicitly allowed) only
+    // when the state file is encrypted at rest.
+
+    /** Is card entry switched on, and can the digits be held safely? */
+    private function cardEntryReady(): bool
+    {
+        if (!(bool)$this->config->get('features.card_taking_enabled', false)) {
+            return false;
+        }
+        if ($this->state->encryptionUsable()) {
+            return true;
+        }
+        // Plain-text state is allowed only when an operator has said so out
+        // loud (local testing). The admin page warns about it.
+        return (bool)$this->config->get('cards.allow_unencrypted_state', false);
+    }
+
+    /** @param array<string,mixed> $state */
+    private function cardLog(): string
+    {
+        return (string)$this->config->get('logging.ivr_log', 'ivr.log');
+    }
+
+    /**
+     * Start collecting a card. $after says what happens once it is stored:
+     * 'menu' (back to the main menu) or 'add' (carry on with the subscription
+     * that needed it).
+     * @param array<string,mixed> $state
+     */
+    private function startCardEntry(array $state, string $key, string $after): string
+    {
+        $lang = (string)$state['language'];
+        $state['card_entry'] = [];
+        $state['card_attempts'] = 0;
+        $state['card_after'] = $after;
+        $this->save($state, 'card_number', $key);
+        return $this->xml->response([
+            $this->gatherCardDigits('card_number', 'card_number_prompt', $lang),
+        ]);
+    }
+
+    /**
+     * A gather for card digits. The length differs (15 digits for American
+     * Express, 16 for the rest), so no numDigits is set: the caller ends the
+     * entry with pound, or by pausing.
+     * @param array<string,string> $vars
+     */
+    private function gatherCardDigits(string $step, string $promptKey, string $lang, string $digits = '', array $vars = []): string
+    {
+        return $this->gatherDtmf($step, $digits, $promptKey, $lang, $vars, [], [
+            'timeout' => (string)$this->config->get('cards.timeout', '6'),
+            'digitEndTimeout' => (string)$this->config->get('cards.digit_end_timeout', '5'),
+        ]);
+    }
+
+    /**
+     * Say what was wrong and ask again, up to cards.max_attempts. After that the
+     * office takes the call: a caller fighting the keypad should not be left in
+     * a loop with their card.
+     * @param array<string,mixed> $state
+     */
+    private function cardRetry(array $state, string $key, string $step, string $promptKey, string $sayKey, array $vars = []): string
+    {
+        $lang = (string)$state['language'];
+        $max = max(1, (int)$this->config->get('cards.max_attempts', 3));
+        $attempts = (int)($state['card_attempts'] ?? 0) + 1;
+        $state['card_attempts'] = $attempts;
+        if ($attempts >= $max) {
+            unset($state['card_entry']);
+            return $this->blockedResponse($state, $key, 'card_entry_failed');
+        }
+        $vars['attempts_left'] = (string)max(0, $max - $attempts);
+        $this->save($state, $step, $key);
+        return $this->xml->response([
+            $this->say($sayKey, $lang, $vars),
+            $this->gatherCardDigits($step, $promptKey, $lang),
+        ]);
+    }
+
+    /**
+     * The "no card on file" offer: add one now, or speak to the office.
+     * @param array<string,mixed> $state
+     * @param array<string,mixed> $quote
+     */
+    private function showCardOffer(array $state, string $key, array $quote, string $reason): string
+    {
+        $lang = (string)$state['language'];
+        $state['add_quote'] = $quote;
+        $state['card_after'] = 'add';
+        $this->save($state, 'card_offer', $key);
+        // The "I cannot take a card on the phone" prompts belong to the transfer
+        // path; when the caller can add one, say only what is missing.
+        $lead = $reason === 'add_card_expired' ? 'card_offer_expired' : 'card_offer_none';
+        return $this->xml->response([
+            $this->say($lead, $lang),
+            $this->gatherDtmf('card_offer', '1', 'card_offer_prompt', $lang),
+        ]);
+    }
+
+    /** @param array<string,mixed> $state */
+    private function stepCardOffer(array $state, string $digits, string $key): string
+    {
+        if (!$this->cardEntryReady()) {
+            return $this->transfer($state, $key);
+        }
+        $lang = (string)$state['language'];
+        if ($digits === '1') {
+            return $this->startCardEntry($state, $key, 'add');
+        }
+        if ($digits === '0' || $digits === '9') {
+            return $this->transfer($state, $key);
+        }
+        return $this->xml->response([
+            $this->say('invalid_input', $lang),
+            $this->gatherDtmf('card_offer', '1', 'card_offer_prompt', $lang),
+        ]);
+    }
+
+    /** @param array<string,mixed> $state */
+    private function stepCardNumber(array $state, string $digits, string $key): string
+    {
+        if (!$this->cardEntryReady()) {
+            // The feature was switched off (or state stopped being encrypted)
+            // between two screens: never collect or send a card we cannot hold.
+            unset($state['card_entry']);
+            return $this->blockedResponse($state, $key, 'card_not_ready');
+        }
+        $lang = (string)$state['language'];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        $pan = (string)preg_replace('/\D/', '', $digits);
+        $min = max(12, (int)$this->config->get('cards.min_digits', 13));
+        $max = min(19, (int)$this->config->get('cards.max_digits', 19));
+        $brand = $this->cardBrand($pan);
+        if ($pan === '' || strlen($pan) < $min || strlen($pan) > $max || $brand === '' || !$this->luhnOk($pan)) {
+            $this->logger->info($this->cardLog(), 'Card number not accepted at the keypad', [
+                'digits' => strlen($pan),
+                'brand' => $brand,
+            ]);
+            return $this->cardRetry($state, $key, 'card_number', 'card_number_prompt', 'card_number_invalid');
+        }
+        $state['card_entry'] = array_merge(
+            is_array($state['card_entry'] ?? null) ? $state['card_entry'] : [],
+            [
+                'number' => $pan,
+                'brand' => $brand,
+                'last_four' => substr($pan, -4),
+            ]
+        );
+        $this->save($state, 'card_expiry', $key);
+        return $this->xml->response([
+            $this->gatherCardDigits('card_expiry', 'card_expiry_prompt', $lang, '4'),
+        ]);
+    }
+
+    /** @param array<string,mixed> $state */
+    private function stepCardExpiry(array $state, string $digits, string $key): string
+    {
+        if (!$this->cardEntryReady()) {
+            // The feature was switched off (or state stopped being encrypted)
+            // between two screens: never collect or send a card we cannot hold.
+            unset($state['card_entry']);
+            return $this->blockedResponse($state, $key, 'card_not_ready');
+        }
+        $lang = (string)$state['language'];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        $clean = (string)preg_replace('/\D/', '', $digits);
+        if (!preg_match('/^(0[1-9]|1[0-2])(\d{2})$/', $clean, $m)) {
+            return $this->cardRetry($state, $key, 'card_expiry', 'card_expiry_prompt', 'card_expiry_invalid');
+        }
+        $month = (int)$m[1];
+        $year = 2000 + (int)$m[2];
+        // A card is good through the last day of its month.
+        $expiresAt = mktime(0, 0, 0, $month + 1, 1, $year);
+        if ($expiresAt === false || $expiresAt <= time()) {
+            return $this->cardRetry($state, $key, 'card_expiry', 'card_expiry_prompt', 'card_expiry_invalid');
+        }
+        $entry = is_array($state['card_entry'] ?? null) ? $state['card_entry'] : [];
+        $entry['exp_month'] = str_pad((string)$month, 2, '0', STR_PAD_LEFT);
+        $entry['exp_year'] = (string)$year;
+        $state['card_entry'] = $entry;
+        if ((bool)$this->config->get('cards.require_cvv', false)) {
+            $this->save($state, 'card_cvv', $key);
+            return $this->xml->response([
+                $this->gatherCardDigits('card_cvv', 'card_cvv_prompt', $lang, '4', ['brand' => (string)($entry['brand'] ?? '')]),
+            ]);
+        }
+        return $this->submitCard($state, $key);
+    }
+
+    /** @param array<string,mixed> $state */
+    private function stepCardCvv(array $state, string $digits, string $key): string
+    {
+        if (!$this->cardEntryReady()) {
+            // The feature was switched off (or state stopped being encrypted)
+            // between two screens: never collect or send a card we cannot hold.
+            unset($state['card_entry']);
+            return $this->blockedResponse($state, $key, 'card_not_ready');
+        }
+        $lang = (string)$state['language'];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        $cvv = (string)preg_replace('/\D/', '', $digits);
+        $entry = is_array($state['card_entry'] ?? null) ? $state['card_entry'] : [];
+        $brand = (string)($entry['brand'] ?? '');
+        // 4 digits only for American Express.
+        $lengths = $brand === 'amex' ? [4] : [3, 4];
+        if (!in_array(strlen($cvv), $lengths, true)) {
+            return $this->cardRetry($state, $key, 'card_cvv', 'card_cvv_prompt', 'card_cvv_invalid');
+        }
+        $entry['cvv'] = $cvv;
+        $state['card_entry'] = $entry;
+        return $this->submitCard($state, $key);
+    }
+
+    /**
+     * Send the card and deal with every answer. The digits are dropped from
+     * call state before the request is judged, so even a thrown error cannot
+     * leave them behind.
+     * @param array<string,mixed> $state
+     */
+    private function submitCard(array $state, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $logFile = $this->cardLog();
+        $entry = is_array($state['card_entry'] ?? null) ? $state['card_entry'] : [];
+        $customerId = (int)($state['customer_id'] ?? 0);
+        $token = (string)($state['session_token'] ?? '');
+        $pan = (string)($entry['number'] ?? '');
+        $brand = (string)($entry['brand'] ?? '');
+        $lastFour = (string)($entry['last_four'] ?? '');
+        if ($pan === '' || $customerId <= 0 || $token === '') {
+            unset($state['card_entry']);
+            return $this->blockedResponse($state, $key, 'card_not_ready');
+        }
+        $card = [
+            'number' => $pan,
+            'exp_month' => (string)($entry['exp_month'] ?? ''),
+            'exp_year' => (string)($entry['exp_year'] ?? ''),
+            'cvv' => (string)($entry['cvv'] ?? ''),
+            'name' => (string)($state['customer_name'] ?? ''),
+        ];
+        // The digits are not needed past this point: they are dropped from the
+        // state before the request is even judged.
+        unset($state['card_entry']);
+        // The key makes a retried request the same request. A new entry gets a
+        // new key, so adding a second card later is a new card, not a replay.
+        $idempotencyKey = $this->newIdempotencyKey(
+            (string)$this->config->get('cards.idempotency_key_prefix', 'ivr-card')
+        );
+        $res = $this->api->addCard($customerId, $token, $card, $idempotencyKey);
+        // The local copy of the number goes too.
+        $card = ['number' => ''];
+
+        if (!$res['ok']) {
+            $code = (string)($res['error']['code'] ?? '');
+            $status = (int)$res['status'];
+            if (in_array($code, ['session_required', 'not_your_account', 'invalid_session', 'session_expired'], true)
+                || $status === 401
+                || $status === 403) {
+                return $this->sessionExpired($state, $key);
+            }
+            if ($this->isRateLimited($res)) {
+                return $this->blockedResponse($state, $key, 'system_busy');
+            }
+            // A 4xx is a definite "no": nothing was stored, so the caller may
+            // key the card again without any risk of a duplicate.
+            if ($status >= 400 && $status < 500) {
+                $this->logger->warning($logFile, 'Card add refused', [
+                    'customer_id' => $customerId,
+                    'status' => $status,
+                    'error_code' => $code,
+                    'brand' => $brand,
+                    'last_four' => $lastFour,
+                ]);
+                return $this->cardRetry(
+                    $state,
+                    $key,
+                    'card_number',
+                    'card_number_prompt',
+                    'card_rejected',
+                    ['message' => (string)($res['error']['message'] ?? '')]
+                );
+            }
+            // Timeout or 5xx: the card may or may not be on the account now.
+            // Never guess, and never key it twice.
+            $this->logger->error($logFile, 'Card add outcome unknown', [
+                'customer_id' => $customerId,
+                'status' => $status,
+                'error_code' => $code,
+                'brand' => $brand,
+                'last_four' => $lastFour,
+                'idempotency' => $idempotencyKey,
+            ]);
+            return $this->blockedResponse($state, $key, 'card_unconfirmed');
+        }
+
+        $data = is_array($res['data']) ? $res['data'] : [];
+        $cards = $this->listOfArrays($data['cards'] ?? []);
+        $cardData = $cards[0] ?? $data;
+        $cardId = (int)($cardData['id'] ?? $cardData['card_id'] ?? 0);
+        $storedLastFour = trim((string)($cardData['last_four'] ?? $cardData['last4'] ?? ''));
+        if ($storedLastFour === '') {
+            $storedLastFour = $lastFour;
+        }
+        $state['card_attempts'] = 0;
+        $this->logger->info($logFile, 'Card added', [
+            'customer_id' => $customerId,
+            'card_id' => $cardId,
+            'brand' => $brand,
+            'last_four' => $storedLastFour,
+        ]);
+        // The account's card list changed: the next screen must read it again.
+        unset($state['cards_cache']);
+        $after = (string)($state['card_after'] ?? '');
+        $state['card_after'] = '';
+        if ($after === 'add') {
+            $quote = is_array($state['add_quote'] ?? null) ? $state['add_quote'] : [];
+            if ($quote !== []) {
+                // Straight back to the confirm screen, which now finds the new
+                // card. The price is re-checked again before the charge.
+                return $this->showAddQuote($state, $key, $quote, 'card_added');
+            }
+            return $this->goMainMenu($state, $key, 'card_added', ['card' => $storedLastFour]);
+        }
+        return $this->goMainMenu($state, $key, 'card_added', ['card' => $storedLastFour]);
+    }
+
+    /** 13–19 digits with a valid Luhn check digit. */
+    private function luhnOk(string $pan): bool
+    {
+        if ($pan === '' || !ctype_digit($pan)) {
+            return false;
+        }
+        $sum = 0;
+        $double = false;
+        for ($i = strlen($pan) - 1; $i >= 0; $i--) {
+            $digit = (int)$pan[$i];
+            if ($double) {
+                $digit *= 2;
+                if ($digit > 9) {
+                    $digit -= 9;
+                }
+            }
+            $sum += $digit;
+            $double = !$double;
+        }
+        return $sum % 10 === 0;
+    }
+
+    /**
+     * Card brand from the leading digits: only used to log a support line and
+     * to know whether the security code has 3 or 4 digits. '' = not a card we
+     * recognise, so it is refused at the keypad rather than sent on.
+     */
+    private function cardBrand(string $pan): string
+    {
+        $len = strlen($pan);
+        if ($len < 2) {
+            return '';
+        }
+        if ($pan[0] === '4' && in_array($len, [13, 16, 19], true)) {
+            return 'visa';
+        }
+        $two = (int)substr($pan, 0, 2);
+        $four = $len >= 4 ? (int)substr($pan, 0, 4) : 0;
+        if (in_array($two, [51, 52, 53, 54, 55], true) && $len === 16) {
+            return 'mastercard';
+        }
+        if ($four >= 2221 && $four <= 2720 && $len === 16) {
+            return 'mastercard';
+        }
+        if (in_array($two, [34, 37], true) && $len === 15) {
+            return 'amex';
+        }
+        if ($len === 14 && $two === 36) {
+            return 'diners';
+        }
+        if ((in_array($two, [60, 65], true) || $four === 6011) && $len === 16) {
+            return 'discover';
+        }
+        if ($two === 35 && $len === 16) {
+            return 'jcb';
+        }
+        return '';
     }
 
     /**

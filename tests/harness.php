@@ -39,10 +39,19 @@ final class StubApi extends DeeVochApi
             'token' => (string)$sessionToken,
             'headers' => $extraHeaders,
         ];
+        // The longest matching pattern wins: `customers/7/cards` must not be
+        // answered by a queued `customers/7` (the customer read), whatever order
+        // the test queued them in.
+        $best = null;
+        $bestLength = -1;
         foreach ($this->queue as $match => $items) {
-            if ($items !== [] && str_contains($path, $match)) {
-                return array_shift($this->queue[$match]);
+            if ($items !== [] && str_contains($path, $match) && strlen($match) > $bestLength) {
+                $best = (string)$match;
+                $bestLength = strlen($match);
             }
+        }
+        if ($best !== null) {
+            return array_shift($this->queue[$best]);
         }
         return self::fail(404, 'not_found', 'stub has no response for ' . $path);
     }
@@ -217,6 +226,26 @@ function toConfirm(Sim $sim, string $plan = '2'): string
     $sim->speech('1312 50th street');
     $sim->speech('skip');
     return '';
+}
+
+/**
+ * A call with card entry switched on. The suite runs without the sodium
+ * extension, so state cannot be encrypted here: cards.allow_unencrypted_state
+ * is what lets the card screens run at all in this environment (production
+ * refuses them without encryption — see section 15 of add-flow.php).
+ */
+function cardSim(array $overrides = []): Sim
+{
+    return new Sim(array_replace_recursive([
+        'features' => ['card_taking_enabled' => true],
+        'cards' => ['allow_unencrypted_state' => true],
+    ], $overrides));
+}
+
+/** An expiry the API will accept, whatever day the suite runs on. */
+function futureExpiry(): string
+{
+    return sprintf('%02d%02d', (int)date('n'), ((int)date('y') + 5) % 100);
 }
 
 /** Byte size of the ivr log, so a test can read only what it caused. */

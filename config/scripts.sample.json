@@ -1608,5 +1608,215 @@
       "type": "tts",
       "text": "מספר ההזמנה שלך הוא {order}."
     }
+  },
+  "main_menu_cards_line": {
+    "en": {
+      "type": "tts",
+      "text": "To add a payment card to your account, press 7."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "צו לייגן א צאלונג קארט צו אייער אקאונט, דריקט 7."
+    },
+    "he": {
+      "type": "tts",
+      "text": "כדי להוסיף כרטיס תשלום לחשבון שלך, לחץ 7."
+    }
+  },
+  "card_offer_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "To add a card now, press 1. To speak with our office, press 0."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "צו לייגן א קארט יעצט, דריקט 1. צו רעדן מיט אונזער אפיס, דריקט 0."
+    },
+    "he": {
+      "type": "tts",
+      "text": "כדי להוסיף כרטיס עכשיו, לחץ 1. כדי לדבר עם המשרד שלנו, לחץ 0."
+    }
+  },
+  "card_number_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Please key in the card number on your keypad, then press the pound key. Please do not say it out loud."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ביטע קליקט איין די קארט נומער אויף אייער קיבארד, און דריקט דעם שטרעכל. ביטע זאגט עס נישט ארויס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "נא להקליד את מספר הכרטיס במקלדת, ואז ללחוץ סולמית. נא לא לומר אותו בקול."
+    }
+  },
+  "card_number_invalid": {
+    "en": {
+      "type": "tts",
+      "text": "That card number was not accepted. Please key it in again, then press the pound key. You have {attempts_left} tries left."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די קארט נומער איז נישט אנגענומען געווארן. ביטע קליקט עס איין נאכאמאל, און דריקט דעם שטרעכל. איר האט נאך {attempts_left} פרואוון."
+    },
+    "he": {
+      "type": "tts",
+      "text": "מספר הכרטיס לא התקבל. נא להקליד אותו שוב, ואז ללחוץ סולמית. נותרו לך {attempts_left} ניסיונות."
+    }
+  },
+  "card_expiry_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Please key in the expiration date: two digits for the month, then two digits for the year. For example, 0 4 2 9 for April 2029."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ביטע קליקט איין דעם אויסגאנג דאטום: צוויי ציפערן פאר דעם חודש, דערנאך צוויי ציפערן פאר דעם יאר. למשל, 0 4 2 9 פאר אפריל 2029."
+    },
+    "he": {
+      "type": "tts",
+      "text": "נא להקליד את תוקף הכרטיס: שתי ספרות לחודש, ואחר כך שתי ספרות לשנה. לדוגמה, 0 4 2 9 לאפריל 2029."
+    }
+  },
+  "card_expiry_invalid": {
+    "en": {
+      "type": "tts",
+      "text": "That expiration date was not accepted. Please key it in again. You have {attempts_left} tries left."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "דער אויסגאנג דאטום איז נישט אנגענומען געווארן. ביטע קליקט עס איין נאכאמאל. איר האט נאך {attempts_left} פרואוון."
+    },
+    "he": {
+      "type": "tts",
+      "text": "תוקף הכרטיס לא התקבל. נא להקליד אותו שוב. נותרו לך {attempts_left} ניסיונות."
+    }
+  },
+  "card_cvv_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Please key in the 3 digit security code from the back of the card. For American Express, the 4 digits on the front."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ביטע קליקט איין די 3 ציפערדיקע זיכערהייט קאד פון דער הינטערזייט פון דער קארט. פאר אמעריקען עקספרעס, די 4 ציפערן פון דער פארזייט."
+    },
+    "he": {
+      "type": "tts",
+      "text": "נא להקליד את קוד האבטחה בן 3 הספרות מגב הכרטיס. לאמריקן אקספרס, 4 הספרות מהחזית."
+    }
+  },
+  "card_cvv_invalid": {
+    "en": {
+      "type": "tts",
+      "text": "That security code was not accepted. Please key it in again. You have {attempts_left} tries left."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די זיכערהייט קאד איז נישט אנגענומען געווארן. ביטע קליקט עס איין נאכאמאל. איר האט נאך {attempts_left} פרואוון."
+    },
+    "he": {
+      "type": "tts",
+      "text": "קוד האבטחה לא התקבל. נא להקליד אותו שוב. נותרו לך {attempts_left} ניסיונות."
+    }
+  },
+  "card_added": {
+    "en": {
+      "type": "tts",
+      "text": "The card ending in {card} has been added to your account."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די קארט וואס ענדיגט זיך מיט {card} איז צוגעלייגט געווארן צו אייער אקאונט."
+    },
+    "he": {
+      "type": "tts",
+      "text": "הכרטיס המסתיים ב-{card} נוסף לחשבון שלך."
+    }
+  },
+  "card_rejected": {
+    "en": {
+      "type": "tts",
+      "text": "The card was not accepted: {message} Please key the card number in again, or press 0 for our office."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די קארט איז נישט אנגענומען געווארן: {message} ביטע קליקט איין די קארט נומער נאכאמאל, אדער דריקט 0 פאר אונזער אפיס."
+    },
+    "he": {
+      "type": "tts",
+      "text": "הכרטיס לא התקבל: {message} נא להקליד את מספר הכרטיס שוב, או ללחוץ 0 למשרד שלנו."
+    }
+  },
+  "card_entry_failed": {
+    "en": {
+      "type": "tts",
+      "text": "We could not take the card details on this call."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "מיר האבן נישט געקענט אויפנעמען די קארט פרטים אויף דעם רוף."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא הצלחנו לקלוט את פרטי הכרטיס בשיחה הזו."
+    }
+  },
+  "card_unconfirmed": {
+    "en": {
+      "type": "tts",
+      "text": "We could not confirm whether the card was added, so our office will finish it. Nothing has been charged twice."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "מיר האבן נישט געקענט באשטעטיגן צי די קארט איז צוגעלייגט געווארן, אונזער אפיס וועט עס פארענדיקן. גארנישט איז געווארן צוויי מאל באלאסטירט."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא הצלחנו לאשר אם הכרטיס נוסף, ולכן המשרד שלנו יסיים את זה. דבר לא חויב פעמיים."
+    }
+  },
+  "card_not_ready": {
+    "en": {
+      "type": "tts",
+      "text": "We cannot take card details on this call."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "מיר קענען נישט אויפנעמען קארט פרטים אויף דעם רוף."
+    },
+    "he": {
+      "type": "tts",
+      "text": "אין לנו אפשרות לקלוט פרטי כרטיס בשיחה הזו."
+    }
+  },
+  "card_offer_none": {
+    "en": {
+      "type": "tts",
+      "text": "There is no card on this account yet."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "עס איז נאך נישט דא קיין קארט אויף דעם אקאונט."
+    },
+    "he": {
+      "type": "tts",
+      "text": "עדיין אין כרטיס בחשבון הזה."
+    }
+  },
+  "card_offer_expired": {
+    "en": {
+      "type": "tts",
+      "text": "The card on file has expired."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "די קארט אויף רעקארד איז אויסגעגאנגען."
+    },
+    "he": {
+      "type": "tts",
+      "text": "הכרטיס הרשום פג תוקף."
+    }
   }
 }

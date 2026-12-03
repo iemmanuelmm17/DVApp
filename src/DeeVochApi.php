@@ -402,6 +402,75 @@ class DeeVochApi
         return $this->request($method, $path, $payload === [] ? null : $payload, $sessionToken, $headers);
     }
 
+    // -- Cards on file ---------------------------------------------------
+    // Adding a card is the ONE place this app touches a card number. It is off
+    // by default (features.card_taking_enabled), every field name and the path
+    // come from config because the endpoint is not in the docs we have, and the
+    // number is never logged: only the brand and the last four ever leave
+    // addCard().
+
+    /**
+     * Store a new card on an existing customer's account.
+     *
+     * Config (cards.*): path/method, whether the fields are wrapped
+     * (`nested`), the field name for each value, extra `body` fields, and how
+     * the expiry year is written (`full` 2029 or `short` 29).
+     *
+     * @param array{number:string,exp_month:string,exp_year:string,cvv?:string,name?:string} $card
+     * @return array{ok:bool,status:int,data:mixed,warnings:list<string>,error:array<string,mixed>|null,raw:mixed}
+     */
+    public function addCard(int $customerId, string $sessionToken, array $card, string $idempotencyKey = ''): array
+    {
+        $method = (string)$this->config->get('cards.method', 'POST');
+        $template = (string)$this->config->get('cards.path', 'customers/{customer_id}/cards');
+        $path = str_replace('{customer_id}', (string)$customerId, $template);
+
+        $yearFormat = strtolower((string)$this->config->get('cards.expiry_year_format', 'full'));
+        $year = (string)($card['exp_year'] ?? '');
+        if ($year !== '' && $yearFormat === 'short' && strlen($year) === 4) {
+            $year = substr($year, -2);
+        }
+
+        $values = [
+            'number' => (string)($card['number'] ?? ''),
+            'exp_month' => (string)($card['exp_month'] ?? ''),
+            'exp_year' => $year,
+            'cvv' => (string)($card['cvv'] ?? ''),
+            'name' => (string)($card['name'] ?? ''),
+        ];
+        $fieldNames = [
+            'number' => (string)$this->config->get('cards.number_field', 'number'),
+            'exp_month' => (string)$this->config->get('cards.expiry_month_field', 'exp_month'),
+            'exp_year' => (string)$this->config->get('cards.expiry_year_field', 'exp_year'),
+            'cvv' => (string)$this->config->get('cards.cvv_field', 'cvv'),
+            'name' => (string)$this->config->get('cards.name_field', 'name'),
+        ];
+        $fields = [];
+        foreach ($values as $key => $value) {
+            // A field with no configured name, or no value (an empty CVV, an
+            // unknown customer name), is simply not sent.
+            if ($fieldNames[$key] === '' || $value === '') {
+                continue;
+            }
+            $fields[$fieldNames[$key]] = $value;
+        }
+
+        $nested = trim((string)$this->config->get('cards.nested', 'card'));
+        $extra = $this->config->get('cards.body', []);
+        $body = is_array($extra) ? $extra : [];
+        if ($nested !== '') {
+            $body[$nested] = $fields;
+        } else {
+            $body = array_merge($body, $fields);
+        }
+
+        $headers = [];
+        if ($idempotencyKey !== '') {
+            $headers['Idempotency-Key'] = $idempotencyKey;
+        }
+        return $this->request($method, $path, $body, $sessionToken, $headers);
+    }
+
     // -- Signup helpers (read-only; charges stay disabled) -------------
 
     /**

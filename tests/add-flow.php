@@ -526,6 +526,187 @@ $xml = $sim->dtmf('2');
 eq('ask_start off goes straight to the address', 'addr_line1', nextStep($xml));
 
 // ===========================================================================
+// 15. Adding a card (features.card_taking_enabled)
+// ===========================================================================
+// The caller keys the number; it is never spoken back, never logged, and is
+// gone from call state the moment the API answers.
+$sim = cardSim(['cards' => ['max_attempts' => 6]]);
+$xml = $sim->dtmf('7');
+eq('main menu 7 asks for the card number', 'card_number', nextStep($xml));
+check('the card prompt sends the caller to the keypad', str_contains(strtolower(said($xml)), 'keypad'), said($xml));
+check('the card prompt asks the number not to be said', str_contains(strtolower(said($xml)), 'not say'), said($xml));
+check('the number gather sets no numDigits (15 or 16 digits)', !str_contains($xml, 'numDigits'), $xml);
+check('asking for a card makes no API call yet', $sim->api->calls === [], json_encode($sim->api->calls));
+
+// A number that fails the check digit never reaches the API.
+$xml = $sim->dtmf('4242424242424241');
+eq('a bad check digit stays on the number screen', 'card_number', nextStep($xml));
+check('a bad check digit is refused out loud', str_contains(strtolower(said($xml)), 'not accepted'), said($xml));
+check('nothing was sent for a bad number', $sim->api->calls === []);
+check('a bad number is not kept in call state', !isset($sim->state()['card_entry']['number']));
+
+$xml = $sim->dtmf('4242424242424242');
+eq('a valid number moves on to the expiration date', 'card_expiry', nextStep($xml));
+check('the number is not read back', !str_contains(said($xml), '4242'), said($xml));
+check('the expiration gather is four digits', str_contains($xml, 'numDigits="4"'), $xml);
+eq('the number is held for the next screen', '4242424242424242', (string)($sim->state()['card_entry']['number'] ?? ''));
+
+$xml = $sim->dtmf('1329');
+eq('month 13 is refused', 'card_expiry', nextStep($xml));
+$xml = $sim->dtmf('0120');
+eq('an expired date is refused', 'card_expiry', nextStep($xml));
+check('a refused date says so', str_contains(strtolower(said($xml)), 'not accepted'), said($xml));
+
+$expiry = futureExpiry();
+$offset = ivr_log_size();
+$sim->api->queue('customers/12345/cards', StubApi::ok(['id' => 4242, 'last_four' => '4242', 'type' => 'visa']));
+$xml = $sim->dtmf($expiry);
+$cardCalls = $sim->api->callsTo('customers/12345/cards');
+eq('one card request is made', 1, count($cardCalls));
+$cardCall = (array)$cardCalls[0];
+eq('the card is a POST', 'POST', (string)($cardCall['method'] ?? ''));
+eq('the card path carries the customer', 'customers/12345/cards', (string)($cardCall['path'] ?? ''));
+check('the card request sends an Idempotency-Key', trim((string)($cardCall['headers']['Idempotency-Key'] ?? '')) !== '', json_encode($cardCall['headers'] ?? []));
+eq('the card request uses the session token', 'tok-test', (string)($cardCall['token'] ?? ''));
+$cardBody = (array)($cardCall['body']['card'] ?? []);
+eq('the card number is sent as keyed', '4242424242424242', (string)($cardBody['number'] ?? ''));
+eq('the month is sent as two digits', '12', (string)($cardBody['exp_month'] ?? ''));
+eq('the year is sent in full', '20' . substr($expiry, -2), (string)($cardBody['exp_year'] ?? ''));
+check('no security code is sent when the API does not need one', !array_key_exists('cvv', $cardBody), json_encode($cardBody));
+check('an unknown customer name is not sent', !array_key_exists('name', $cardBody), json_encode($cardBody));
+
+eq('a stored card returns to the main menu', 'main_menu', nextStep($xml));
+check('the caller hears the card was added', str_contains(said($xml), 'has been added'), said($xml));
+check('the caller hears the last four, not the number', str_contains(said($xml), '4242'), said($xml));
+check('the card add is logged by last four', str_contains(ivr_log_since($offset), '"last_four":"4242"'), ivr_log_since($offset));
+check('the card number is never logged', !str_contains(ivr_log_since($offset), '4242424242424242'), ivr_log_since($offset));
+check('the card number is dropped from call state', !isset($sim->state()['card_entry']));
+check('the main menu now offers the card option', str_contains(said($xml), 'press 7'), said($xml));
+
+// The customer's name goes with the card when the account gave one.
+$sim = cardSim();
+$state = $sim->state();
+$state['customer_name'] = 'Test Caller';
+$sim->store->save($sim->key, $state);
+$sim->dtmf('7');
+$sim->dtmf('4242424242424242');
+$sim->api->queue('customers/12345/cards', StubApi::ok(['id' => 4243]));
+$sim->dtmf(futureExpiry());
+$cardBody = (array)($sim->api->lastCall('customers/12345/cards')['body']['card'] ?? []);
+eq('the account holder name is sent with the card', 'Test Caller', (string)($cardBody['name'] ?? ''));
+
+// The add flow offers to take a card instead of handing the caller over.
+$sim = cardSim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => []]));
+$sim->dtmf('5');
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('1312 50th street');
+$xml = $sim->speech('skip');
+eq('no card on file offers to add one', 'card_offer', nextStep($xml));
+check('the offer says there is no card', str_contains(strtolower(said($xml)), 'no card'), said($xml));
+check('the offer does not transfer yet', !hasForward($xml), $xml);
+
+$xml = $sim->dtmf('1');
+eq('the offer leads to the card number', 'card_number', nextStep($xml));
+$sim->dtmf('4242424242424242');
+$sim->api->queue('customers/12345/cards', StubApi::ok(['id' => 4242, 'last_four' => '4242']));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 4242, 'last_four' => '4242', 'expired' => false]]]));
+$xml = $sim->dtmf(futureExpiry());
+eq('a card added mid-flow returns to the confirm screen', 'add_confirm', nextStep($xml));
+check('the new card is the one named', str_contains(said($xml), '4242'), said($xml));
+eq('the new card is held for the charge', 4242, (int)($sim->state()['add_card']['id'] ?? 0));
+$words = said($xml);
+check('the caller hears the card was added', str_contains($words, 'has been added'), $words);
+
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(['complete' => true, 'subscriptions' => [['id' => 999]]]));
+$sim->dtmf('1');
+$create = (array)$sim->api->lastCall('customers/12345/subscriptions');
+eq('the subscription charges the card just added', 4242, (int)($create['body']['card']['card_id'] ?? 0));
+
+// A refused card is a definite "no": key it again, nothing was stored.
+$sim = cardSim();
+$sim->dtmf('7');
+$sim->dtmf('4242424242424242');
+$sim->api->queue('customers/12345/cards', StubApi::fail(422, 'card_invalid', 'That card was declined.'));
+$xml = $sim->dtmf(futureExpiry());
+eq('a refused card goes back to the number screen', 'card_number', nextStep($xml));
+check('a refused card says why', str_contains(said($xml), 'declined'), said($xml));
+check('a refused card does not transfer', !hasForward($xml), $xml);
+check('a refused card leaves no digits in call state', !isset($sim->state()['card_entry']['number']));
+
+// An unknown outcome is never re-sent: the card may already be on the account.
+$sim = cardSim();
+$sim->dtmf('7');
+$sim->dtmf('4242424242424242');
+$sim->api->queue('customers/12345/cards', StubApi::fail(0, 'timeout', 'timed out'));
+$xml = $sim->dtmf(futureExpiry());
+eq('an unknown card outcome is sent once', 1, count($sim->api->callsTo('customers/12345/cards')));
+check('an unknown card outcome transfers', hasForward($xml), $xml);
+check('an unknown card outcome says it is unconfirmed', str_contains(strtolower(said($xml)), 'confirm'), said($xml));
+check('an unknown card outcome keeps no digits', !isset($sim->state()['card_entry']));
+
+// A session that is refused re-verifies instead of blaming the card.
+$sim = cardSim();
+$sim->dtmf('7');
+$sim->dtmf('4242424242424242');
+$sim->api->queue('customers/12345/cards', StubApi::fail(403, 'not_your_account'));
+$sim->api->queue('lookup', StubApi::ok(['is_customer' => true, 'has_email_on_file' => true]));
+$xml = $sim->dtmf(futureExpiry());
+check('a refused session re-verifies during card entry', str_contains(strtolower(said($xml)), 'session'), said($xml));
+eq('a refused session drops the token', '', (string)($sim->state()['session_token'] ?? ''));
+
+// Too many wrong entries: the office takes the call.
+$sim = cardSim(['cards' => ['max_attempts' => 2]]);
+$sim->dtmf('7');
+$sim->dtmf('1234');
+$xml = $sim->dtmf('1234');
+check('repeated bad entries transfer', hasForward($xml), $xml);
+check('repeated bad entries never send a card', $sim->api->callsTo('customers/12345') === []);
+
+// The security code, when the API needs one.
+$sim = cardSim(['cards' => ['require_cvv' => true]]);
+$sim->dtmf('7');
+$sim->dtmf('4242424242424242');
+$xml = $sim->dtmf(futureExpiry());
+eq('the security code is asked when required', 'card_cvv', nextStep($xml));
+$xml = $sim->dtmf('12');
+eq('a two digit security code is refused', 'card_cvv', nextStep($xml));
+$sim->api->queue('customers/12345/cards', StubApi::ok(['id' => 4244]));
+$sim->dtmf('123');
+$cardBody = (array)($sim->api->lastCall('customers/12345/cards')['body']['card'] ?? []);
+eq('the security code is sent when required', '123', (string)($cardBody['cvv'] ?? ''));
+
+// American Express: 15 digits and a 4 digit code.
+$sim = cardSim(['cards' => ['require_cvv' => true]]);
+$sim->dtmf('7');
+$xml = $sim->dtmf('378282246310005');
+eq('an American Express number is accepted', 'card_expiry', nextStep($xml));
+$xml = $sim->dtmf(futureExpiry());
+eq('American Express reaches the security code', 'card_cvv', nextStep($xml));
+$xml = $sim->dtmf('123');
+eq('American Express needs a four digit code', 'card_cvv', nextStep($xml));
+$sim->api->queue('customers/12345/cards', StubApi::ok(['id' => 4245]));
+$sim->dtmf('1234');
+$cardBody = (array)($sim->api->lastCall('customers/12345/cards')['body']['card'] ?? []);
+eq('the four digit code is sent for American Express', '1234', (string)($cardBody['cvv'] ?? ''));
+
+// Card entry needs encrypted state (or an explicit local-only override).
+$sim = new Sim(['features' => ['card_taking_enabled' => true]]);
+$xml = $sim->dtmf('7');
+eq('without encrypted state, 7 is not a card screen', 'main_menu', nextStep($xml));
+check('without encrypted state nothing is collected', !isset($sim->state()['card_entry']));
+
+// And with the feature off, 7 is not a menu option at all.
+$sim = new Sim();
+$xml = $sim->dtmf('7');
+eq('with card entry off, 7 stays on the main menu', 'main_menu', nextStep($xml));
+check('with card entry off, no card line is read', !str_contains(said($xml), 'press 7'), said($xml));
+
+// ===========================================================================
 // 14. Switching the feature off still hands the caller over
 // ===========================================================================
 $sim = new Sim(['features' => ['add_subscription_enabled' => false]]);

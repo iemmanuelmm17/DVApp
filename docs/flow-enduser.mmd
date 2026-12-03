@@ -69,6 +69,16 @@ flowchart TD
     S -- "0" --> AB
     X -- "0" --> AB
     Q2 -- "0" --> AB
+    P -- "7 (card entry on)" --> AC0["Hears: Please key in the card number on your keypad,<br/>then press the pound key. Please do not say it out loud."]
+    AC0 -- "a card number" --> AC1["Hears: Please key in the expiration date: two digits for the month,<br/>then two digits for the year. For example, 0 4 2 9 for April 2029."]
+    AC1 -- "a valid date" --> AC2["Hears: The card ending in 4242 has been added to your account.<br/>→ main menu (or straight back to the subscription being added)"]
+    AC0 -. "asked for the security code" .-> AC4b["Hears: Please key in the 3 digit security code from the back<br/>of the card. For American Express, the 4 digits on the front."]
+    AC4b --> AC2
+    AC0 -. "not a card number" .-> AC3["Hears: That card number was not accepted. Please key it in again ...<br/>You have 2 tries left. → key it again"]
+    AC1 -. "bad month / expired card" .-> AC4["Hears: That expiration date was not accepted ... → key it again"]
+    AC0 -. "no answer from the bank" .-> AC5["Hears: We could not confirm whether the card was added,<br/>so our office will finish it. Nothing has been charged twice. → Office"]
+    AC3 -. "3 wrong tries" .-> AC6["Hears: We could not take the card details on this call. → Office"]
+
     AB --> AC(["Call ends<br/>Thank you for calling Dee Voch. Goodbye."])
 
     P -- "5" --> A0["Hears: To add another subscription, please enter the 5 digit zip code<br/>for the delivery address. Press 0 for our office."]
@@ -91,6 +101,7 @@ flowchart TD
     A3 -. "price went up since the quote" .-> A5["Hears: The price for this subscription has just changed,<br/>so nothing has been charged. The new total is 49.00 USD.<br/>Then the new price is read and confirmed again."]
     A5 --> A3
     A3 -. "card declined" .-> A6["Hears: The card on file could not be charged,<br/>so the subscription was not added. → Office"]
-    A3 -. "no card / expired card" .-> A7["Hears: There is no card on this account ... → Office"]
+    A3 -. "no card / expired card, card entry on" .-> A7a["Hears: There is no card on this account yet.<br/>To add a card now, press 1. To speak with our office, press 0.<br/>Then the card is keyed in and the confirm screen comes back."]
+    A3 -. "no card / expired card, card entry off" .-> A7["Hears: There is no card on this account ... → Office"]
     A3 -. "charged but not saved /<br/>create incomplete" .-> A8["Hears: The payment went through, but the subscription could not<br/>be finished, so the office will finish it. Nothing is charged twice.<br/>→ Office"]
     A3 -. "session expired" .-> A9["Hears: Your session has expired. We need to verify you again.<br/>→ verification code, then the main menu (nothing was charged)"]

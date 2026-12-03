@@ -6,16 +6,56 @@ online account, via a NetSapiens Web Responder. It talks to the
 NetSapiens XML verbs (`Response` / `Say` / `Play` / `Gather` / `Forward` /
 `Hangup`).
 
-**Scope: existing customers only. No new card entry — but renewals do work.**
-The IVR never asks for a card number; it can only charge the card that is
-already on the account (`features.renewal_charge_enabled`). Adding a second
-subscription is built on the documented shape (zone → quote → create with a
-delivery address and a saved card id) but is **off by default** in 1.8.0 until
-the quote/create response fields are confirmed on dev
-(`features.add_subscription_enabled`). Card entry stays off
-(`features.card_taking_enabled = false`) and new-customer signup is not
-implemented, so those callers are transferred to the office — see **Signup and
-additional subscriptions** below.
+**Scope: existing customers only.** Renewals charge the card already on file
+(`features.renewal_charge_enabled`), and an existing customer can buy one more
+subscription (zone → quote → create with a delivery address and a saved card
+id, `features.add_subscription_enabled`, off in the tracked sample until it has
+been run on dev). Since 1.8.5 a verified caller can also **add a card** to their
+own account from the keypad — *keyed, never spoken* — behind
+`features.card_taking_enabled`, which stays `false` in the tracked sample
+because the API endpoint that stores a card has not been confirmed on dev yet;
+read **Adding a card** below before switching it on. New-customer signup is not
+implemented, so those callers are transferred to the office.
+
+## What changed in 1.8.5 (an existing customer can add a card)
+
+Until now the IVR could only charge the card already on file: a caller with no
+card, an expired card, or a brand-new card in their hand was transferred. That
+is now a real flow — **main menu 7**, or automatically offered when the
+add-a-subscription flow finds no usable card — gated by
+`features.card_taking_enabled` (still `false` in the tracked sample).
+
+- **The number is keyed, never spoken.** *"Please key in the card number on your
+  keypad, then press the pound key. Please do not say it out loud."* DTMF keeps
+  it out of the call recording; a spoken card number would not.
+- **Checked before it is sent.** No `numDigits` (a card is 15 digits for
+  American Express, 16 for the rest), then a brand check and a Luhn check digit.
+  A number that fails never reaches the API and never leaves the call.
+- **Expiry and, only if the API demands it, the security code.** Expiry is
+  `MMYY`, must be a real month and must not be in the past. `cards.require_cvv`
+  is `false` by default: PCI DSS forbids storing the security code even briefly,
+  so it is only collected when the endpoint refuses a card without it.
+- **Digits live in one place for two screens.** Call state, encrypted at rest; the
+  card number is dropped from state *before* the API's answer is looked at, it is
+  never in a prompt, and `ivr.log` records the brand and the **last four** only.
+  Card entry refuses to run at all when state cannot be encrypted
+  (`state.encryption_key`) unless `cards.allow_unencrypted_state` says otherwise
+  for local testing — the admin page carries a red banner for either case.
+- **Every outcome is named.** Stored → *"The card ending in 4242 has been added to
+  your account."* then back to the menu (or straight to the confirm screen when
+  the caller was mid-subscription). A `4xx` is a definite "no" (nothing was
+  stored) → the number screen again, up to `cards.max_attempts`. A timeout or
+  `5xx` has an **unknown** outcome → the caller is told the office will finish
+  it; the request is never re-sent. A refused session re-verifies.
+- **The card also fixes the dead end in the add flow**: no card on file no longer
+  means "speak to the office". The caller hears *"There is no card on this
+  account yet. To add a card now, press 1…"*, keys one, and lands back on the
+  confirm screen with the new card named.
+- **Configurable end to end** (`cards.path`, `method`, `nested`, one field name
+  per value, `body`, `expiry_year_format`), because the phone API docs we have do
+  not describe storing a card. Probe it with
+  `php tools/test-api.php card-add --customer … --session-file … --number … --exp 12/29 --confirm`
+  (dev only, dry run without `--confirm`, prints the card list before and after).
 
 ## What changed in 1.8.4 (which card, which week, and saying it out loud)
 
@@ -433,12 +473,14 @@ still hold old response bodies), and optionally set `state.encryption_key`.
 | Turn auto-renew on/off | `PATCH .../{sid}` |
 | Hear renewal price/dates for an ended subscription | `GET .../{sid}/renewal` |
 | **Renew now, charging the card on file** (with amount confirmation) | `POST .../{sid}/renew` (configurable, `Idempotency-Key`) |
-| **Buy an additional subscription** (main menu 5), charging the card on file | `GET /plans`, `POST /quote`, `POST /customers/{id}/subscriptions` (configurable, `Idempotency-Key`) |
+| **Buy an additional subscription** (main menu 5), charging the card on file | `GET /zones/{zip}`, `POST /quote`, `POST /customers/{id}/subscriptions` (configurable, `Idempotency-Key`) |
+| **Add a card to the account** (main menu 7, or when there is no usable card) — number, expiry and (if required) the security code, all by keypad | `POST /customers/{id}/cards` (configurable `cards.*`, `Idempotency-Key`) |
 | **Cancel a subscription** (main menu 6) — explains it and transfers: the phone API has no cancel call | — (`<Forward>`) |
 | Talk to the office / hang up | `<Forward>` / `<Hangup>` |
 
 Still transfer to office: refunds/pauses, plan changes, paying by check/cash,
-entering a new card, new-customer signup, missed/damaged issues.
+new-customer signup, missed/damaged issues — and card entry too, unless
+`features.card_taking_enabled` is on (see **Adding a card**).
 
 Subscription statuses are spoken exactly as the API names them — `active`,
 `upcoming`, `paused`, `inactive`, `canceled` — and what the IVR offers comes from
@@ -453,9 +495,9 @@ so an option is only offered when it will actually work.
 3. It asks: *"To renew now and charge the card on file ending in 4242, press 1."*
 4. Before the prompt is played, the card is checked (`data.card.expired`, plus
    `GET /customers/{id}` once per call). Expired or missing card → the caller
-   hears why and is transferred; the IVR never takes a new card, so there is no
-   point in a guaranteed decline. Quote `warnings` (from `data.warnings`) are
-   read out too.
+   hears why and is offered to add one first when card entry is on
+   (`features.card_taking_enabled`), otherwise transferred; a guaranteed decline
+   is never offered. Quote `warnings` (from `data.warnings`) are read out too.
 5. On `1` the IVR **re-reads the quote** and compares it with what the caller
    just heard (price, currency, start, end, quote id). If anything moved,
    nothing is charged: the caller hears the new price and confirms again.
@@ -476,7 +518,9 @@ so an option is only offered when it will actually work.
    - declined / no card / expired card → say why + transfer;
    - `429` → one short wait (`Retry-After`, capped), then the busy message.
 
-Nothing is ever captured by keystroke; card numbers never reach this server.
+Nothing is ever captured by keystroke while renewing: the renewal charges the
+card already on file. (A caller who wants a *new* card added does key it — see
+**Adding a card**, which is off by default.)
 
 Endpoint and body are config, not code — check them against the Dee Voch docs
 before going live:
@@ -539,7 +583,7 @@ flowchart TD
     J -- Yes --> M["Hears: Thank you, you are verified."]
     M --> N{More than one<br/>person on this number?}
     N -- Yes --> O["Hears: This phone number has more than one account.<br/>Press 1 for name 1 · Press 2 for name 2"]
-    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices<br/>5 Add a subscription · 6 Cancel (office) · 0 Office"]
+    N -- No --> P["Hears the main menu:<br/>1 Subscriptions · 2 Change address<br/>3 Auto-renew · 4 Renewal prices<br/>5 Add a subscription · 6 Cancel (office)<br/>7 Add a card (only when card entry is on) · 0 Office"]
     O --> P
 
     P -- "1" --> Q["Hears: You have 2 subscriptions on your account. Here they are.<br/>Subscription 1: 1 Year plan. It is active. It ends on January 1, 2027.<br/>Subscription 2: 6 Month plan. It is expired. It ends on March 3, 2026."]
@@ -593,6 +637,13 @@ flowchart TD
     A1 --> A2["Hears: Press the number of the plan you would like.<br/>Press 9 to go back to the main menu, or 0 to speak with our office."]
     A2 -- "1, 2 or 3" --> A3["Hears: You are adding Monthly for 45.00 USD.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>To add this subscription and charge the card on file ending in 4242, press 1.<br/>To choose a different plan, press 2. For our office, press 0."]
     A3 -- "1" --> A4["Hears: Your Monthly subscription has been added.<br/>It runs from December 1, 2026 to January 1, 2027.<br/>Press 1 for the main menu, 0 for our office."]
+    A3 -. "no card / expired card, card entry on" .-> A10["Hears: There is no card on this account yet.<br/>To add a card now, press 1. To speak with our office, press 0."]
+    P -- "7 (card entry on)" --> AC0["Hears: Please key in the card number on your keypad,<br/>then press the pound key. Please do not say it out loud."]
+    AC0 -- "a card number" --> AC1["Hears: Please key in the expiration date: two digits for the month,<br/>then two digits for the year. For example, 0 4 2 9 for April 2029."]
+    AC1 -- "a valid date" --> AC2["Hears: The card ending in 4242 has been added to your account.<br/>Then the main menu (or the confirm screen it was needed for)."]
+    AC0 -. "not a card number" .-> AC3["Hears: That card number was not accepted ... a few tries left.<br/>Then it is keyed again."]
+    AC1 -. "bad or expired date" .-> AC4["Hears: That expiration date was not accepted ... Then it is keyed again."]
+    AC0 -. "no answer from the bank" .-> AC5["Hears: We could not confirm whether the card was added,<br/>so our office will finish it. → Office"]
     A3 -- "2" --> A1
     A3 -. "price went up since the quote" .-> A5["Hears: The price for this subscription has just changed,<br/>so nothing has been charged. The new total is 49.00 USD.<br/>Then the new price is read and confirmed again."]
     A5 --> A3
@@ -743,7 +794,12 @@ php tests/regression.php
   key that is not on the menu), an auto-renewing cycle's disclosure, a quote
   refused with `not_your_account`, the `ask_start` menu and the `start` it
   sends, a create that answers `complete: false`, a `total_charged` that differs
-  from the quote, and the feature switch. 157 checks.
+  from the quote, and the feature switch. 223 checks, including adding a card:
+  keypad-only capture, Luhn and brand refusal before any request, expiry
+  validation, the request shape, the last-four-only log, the number being gone
+  from state, a refused card (retry), an unknown outcome (never retried), a
+  refused session, the attempt cap, the security code (3 digits, and 4 for
+  American Express), the offer inside the add flow and the encrypting requirement.
 - `tests/regression.php` — address change, renewal, cancel handoff, the
   `subscription.*` config switches (including `start`), promo notes, a card-free
   quote, and that a call keeps its state across screens. 43 checks.
@@ -847,6 +903,10 @@ Everything is configurable — no code edits needed for normal changes:
   default `voice`), `tts_default_language`, upload dir/size, target format
   (8000 Hz, mono, 16-bit, encoding), `ffmpeg_path`.
 - `gather.*` — DTMF timeout, speech model / smartFormat / numerals.
+- `features.card_taking_enabled` — lets a verified caller **add a card** (main
+  menu 7, and the offer when the add flow finds no usable card). Off in the
+  tracked sample: confirm `cards.*` on dev first. It also needs encrypted call
+  state (see `cards.allow_unencrypted_state`).
 - `flow.*` — transfer number, code length, `max_verification_attempts` (counted
   across resends), `max_codes_per_call`, `code_gather_timeout` /
   `code_digit_end_timeout` (how long the code screen waits for a slow typist),
@@ -868,6 +928,14 @@ Everything is configurable — no code edits needed for normal changes:
   start week; `''` = API decides; or a literal date),
   `auto_renew` (`true`/`false` forces it, `null` = on when the cycle requires
   it), retry timings.
+- `cards.*` — adding a card to an existing account (`features.card_taking_enabled`):
+  `path` (`customers/{customer_id}/cards`) + `method`, `nested` (`'card'` = wrap
+  the fields in `{"card": {...}}`, `''` = flat body), one field name per value
+  (`number_field`, `expiry_month_field`, `expiry_year_field`, `cvv_field`,
+  `name_field` — set one to `''` to leave it out), `expiry_year_format`
+  (`full` 2029 / `short` 29), `body` (extra JSON), `require_cvv` (off — PCI),
+  `min_digits`/`max_digits`, `max_attempts`, `timeout`/`digit_end_timeout`,
+  `allow_unencrypted_state` (local testing only), `idempotency_key_prefix`.
 - `netsapiens.*` — `http_secret` (set it), `allowed_ips` (IPs/CIDR),
   `trust_forwarded_for`, `secret_warning_interval`, `require_call_id` (refuse
   requests with no `OrigCallID`/`TermCallID`; off only for local testing),
@@ -908,6 +976,15 @@ Placeholders replaced at runtime: `{name} {phone} {email} {count} {options}
 {price} {currency} {purpose} {warnings} {attempts_left} {message} {zip} {city}
 {state} {weeks} {issues} {percent_saved} {label} {date} {order}`. Missing
 translations fall back to English.
+
+Prompts added in 1.8.5 (adding a card): `main_menu_cards_line` (the extra menu
+line), `card_offer_none` / `card_offer_expired` / `card_offer_prompt` (the offer
+when the add flow needs a card), `card_number_prompt` / `card_number_invalid`,
+`card_expiry_prompt` / `card_expiry_invalid`, `card_cvv_prompt` /
+`card_cvv_invalid` (only used with `cards.require_cvv`), `card_added` (`{card}` =
+last four), `card_rejected` (`{message}` from the API), `card_entry_failed`,
+`card_unconfirmed` and `card_not_ready`. None of them ever contains a card
+number: the only value passed to a spoken prompt is the last four.
 
 Prompts added in 1.8.4: `add_plan_item_weeks` and `add_plan_item_saved` (a plan
 line that states the term / the saving), `add_start_header`, `add_start_item`,
@@ -995,9 +1072,11 @@ in a renewal, and the delivery address is captured by voice. The flow is
    but not saved (the office finishes it), busy, not allowed — and an unknown
    outcome is handed to the office with the key in the log, never re-offered.
 
-The card is a **saved card id**: the IVR never asks for, sends or stores a card
-number, expiry or CVC. If the account has no usable card, the caller hears why
-and is transferred *before* the confirm prompt.
+The card charged here is always a **saved card id** — the subscription flow
+never asks for a card number. If the account has no usable card, the caller hears
+why and is transferred *before* the confirm prompt, unless card entry is on
+(`features.card_taking_enabled`), in which case they are offered the chance to
+add one and come straight back to the confirm screen (see **Adding a card**).
 
 Which card is charged: `subscription.card_id` when pinned, otherwise the card
 the caller picks when the account has more than one (`subscription.ask_card`,
@@ -1021,6 +1100,73 @@ before charging), and how a `complete: false` looks in practice (handled as
 "charged, office finishes it" — see 1.8.3). Keep
 `features.add_subscription_enabled` `false` in the tracked sample and switch it
 on per install after one live call.
+
+### Adding a card — **built, off by default (main menu 7)**
+
+An existing, verified customer can put a new card on their own account from the
+phone. Two ways in:
+
+- **main menu 7** (the menu gains *"To add a payment card to your account, press
+  7."* — a separate prompt, `main_menu_cards_line`, so an install that never takes
+  cards hears the old menu unchanged);
+- **automatically**, when the add-a-subscription flow reaches the confirm screen
+  and finds no card on file or only expired ones: *"There is no card on this
+  account yet. To add a card now, press 1…"*
+
+The screens:
+
+1. **`card_number`** — *"Please key in the card number on your keypad, then press
+   the pound key. Please do not say it out loud."* No `numDigits` is set (15
+   digits for American Express, 16 for the rest); `#` or a pause ends the entry.
+   The gather is more patient than a menu (`cards.timeout`,
+   `cards.digit_end_timeout`).
+2. **`card_expiry`** — four digits, `MMYY`; the month must be 01–12 and the card
+   must not already have expired.
+3. **`card_cvv`** — only when `cards.require_cvv` is on. 3 digits, or 4 for
+   American Express. Off by default: PCI DSS forbids storing the security code,
+   even for one screen.
+4. **`POST /customers/{id}/cards`** (path, method, wrapping and every field name
+   come from `cards.*`), with the session header and an `Idempotency-Key`.
+
+What keeps a card number out of trouble:
+
+- **Never spoken, never read back, never logged.** Only the brand and the last
+  four appear in `ivr.log` (`Card added {"card_id":…,"brand":"visa","last_four":"…"}`)
+  and in API logs only *field names* are recorded.
+- **Never kept longer than the screens need it.** The digits sit in call state
+  between the number/expiry/(code) steps; the card number is unset before the API
+  answer is even judged, and the whole state file is deleted on `Forward`/`Hangup`
+  and by the TTL/sweep.
+- **State must be encrypted** (`state.encryption_key`, sodium). Without it card
+  entry does not run at all — the caller is transferred and the admin dashboard
+  says why. `cards.allow_unencrypted_state = true` exists for local testing only
+  and raises a red banner.
+- **Luhn + brand check before any request**, and the number is refused at the
+  keypad (never sent) if it fails.
+- **No retry on an unknown outcome.** A `4xx` is a definite "no" and the caller
+  may key the card again (nothing was stored); a timeout or `5xx` is never
+  re-sent — the caller hears that the office will finish it, and the log carries
+  the idempotency key.
+- **At most `cards.max_attempts` wrong entries** (3) before the office takes the
+  call.
+
+Probe the endpoint on dev before switching it on:
+
+```bat
+php tools/test-api.php session 7185550199 --save-session storage/session-token
+php tools/test-api.php card-add --customer 5691 --session-file storage/session-token ^
+    --number 4242424242424242 --exp 12/29
+php tools/test-api.php card-add --customer 5691 --session-file storage/session-token ^
+    --number 4242424242424242 --exp 12/29 --confirm
+```
+
+The first run is a dry run: it prints the path and the body (number redacted to
+the last four). `--confirm` actually sends it, then reads the account back so you
+can see whether the card appeared. Use a processor **test** card: a card number
+does reach the API here. The command refuses to run against a non-dev base URL.
+
+Then, once the shape is confirmed: set `cards.path` / field names to what the API
+wants, set `state.encryption_key`, and turn on `features.card_taking_enabled`.
 
 ### A brand-new customer signing up without a card — **not implemented**
 
@@ -1080,8 +1226,11 @@ a loop.
 
 Caller-ID based sessions (`/sessions/caller-id`) are deliberately unused: a
 spoofed caller ID would be an account takeover. Every caller verifies with a
-one-time code, and card entry (`PUT .../card`, `POST /cards`, signup) stays off
-so no card data ever passes through this server.
+one-time code. Card entry (`POST /customers/{id}/cards`) is the one route by
+which card data passes through this server, and it is off unless an operator
+switches `features.card_taking_enabled` on: the number is keyed rather than
+spoken, held in encrypted call state for two screens, never logged, and refused
+outright when state cannot be encrypted. See **Adding a card**.
 
 ## Logging
 
@@ -1132,7 +1281,14 @@ dashboard button.
   limited to HTTPS on the configured host (the default, `deevoch_zones`, calls
   nobody but Dee Voch).
 - Call state: short TTL, encrypted when a key is set, deleted on every
-  Hangup/Forward, plus a scheduled sweep (`tools/cleanup.php`).
+  Hangup/Forward, plus a scheduled sweep (`tools/cleanup.php`). Card entry
+  *requires* that encryption: it refuses to run on plain-text state.
+- Card entry (1.8.5) is the one flow that handles a card number. It is keyed
+  (never spoken, so never recorded), Luhn-checked before anything is sent, never
+  written to a log (brand + last four only), erased from state before the API's
+  answer is judged, never retried when the outcome is unknown, and capped at
+  `cards.max_attempts` wrong entries. `cards.require_cvv` is off because PCI DSS
+  forbids storing the security code.
 - The admin UI shows status only — no PHP version, file paths, endpoint URLs
   or other environment details.
 - `users.txt` is git-ignored — never commit it.
@@ -1156,6 +1312,12 @@ dashboard button.
    another attribute, set `audio.voice_attribute`.
 3. **Landline callers**: SMS fails on landlines — DVApp offers email
    verification when an email is on file, else transfers to the office.
+3a. **Storing a card**: `cards.path` and the field names default to
+   `POST customers/{id}/cards` with `{"card": {number, exp_month, exp_year}}` —
+   that is a best guess, not documentation. `php tools/test-api.php card-add`
+   settles it on dev in one command; until then `features.card_taking_enabled`
+   stays `false`. Whether the API wants the security code (`cards.require_cvv`)
+   is part of the same question, and PCI DSS says leave it off unless it does.
 4. **Dev API**: card charges always decline on dev and SMS is not sent
    (ask Dee Voch for test codes). All read-only flows work on dev. Confirm the
    exact `409`/`500` error bodies (`price_changed`, `request_in_progress`,

@@ -65,10 +65,14 @@ return [
 
     // ------------------------------------------------------------------
     // Feature flags.
-    //   card_taking_enabled  — accepting NEW card numbers. Stays false: we
-    //                          never ask for a card number on the phone.
+    //   card_taking_enabled  — an existing customer can ADD a card from the
+    //                          keypad (main menu 7, or when the add flow finds
+    //                          no usable card). OFF by default: the API
+    //                          endpoint for storing a card is not in the docs
+    //                          we have, so confirm it on dev first and read the
+    //                          security notes in the README.
     //   renewal_charge_enabled — renew an existing subscription by charging
-    //                          the card already on file. No card entry.
+    //                          the card already on file.
     //   new_customer_signup_enabled — create a brand-new customer. Not
     //                          implemented: see the subscription block below
     //                          for adding a subscription to an EXISTING one.
@@ -76,6 +80,10 @@ return [
     //                          customer, charging the card on file.
     // ------------------------------------------------------------------
     'features' => [
+        // Add a card to an existing account (keypad, never voice). Needs
+        // state.encryption_key (or cards.allow_unencrypted_state for local
+        // testing) and a confirmed cards.path/shape on dev. See the `cards`
+        // block below.
         'card_taking_enabled' => false,
         'new_customer_signup_enabled' => false, // not implemented; office handles signup
         'renewal_charge_enabled' => true, // charge the card already on file
@@ -231,6 +239,56 @@ return [
         'timeout_retry_wait_seconds' => 1,
         // 409 request_in_progress: wait, then retry with the same key.
         'in_progress_wait_seconds' => 2,
+    ],
+
+    // ------------------------------------------------------------------
+    // Cards on file (features.card_taking_enabled)
+    //
+    // The ONE place a card number is taken. The phone API docs we have do not
+    // describe storing a card, so every piece is config — confirm it on dev
+    // with `php tools/test-api.php card-add` before switching the feature on.
+    //
+    // Digits are keyed, never spoken: a card number in a recording is a PCI
+    // incident. They are held in call state only between the number, expiry and
+    // (optional) security-code screens, never logged, and erased the moment the
+    // API answers. State must be encrypted at rest (state.encryption_key) unless
+    // cards.allow_unencrypted_state says otherwise.
+    // ------------------------------------------------------------------
+    'cards' => [
+        'method' => 'POST',
+        'path' => 'customers/{customer_id}/cards',
+        // Wrap the fields: 'card' = {"card": {...}}, '' = flat body. Change to
+        // whatever the API wants (e.g. 'payment_method').
+        'nested' => 'card',
+        // One entry per value we send. Set a name to '' to leave that field out
+        // of the body entirely (e.g. 'cvv_field' => '' when the API mints the
+        // security code itself).
+        'number_field' => 'number',
+        'expiry_month_field' => 'exp_month',
+        'expiry_year_field' => 'exp_year',
+        'cvv_field' => 'cvv',
+        'name_field' => 'name',
+        // Expiry year as sent: 'full' = 2029, 'short' = 29.
+        'expiry_year_format' => 'full',
+        // Extra JSON sent with the card (leave empty if none).
+        'body' => [],
+        // Ask for the 3–4 digit security code. Off by default: PCI DSS forbids
+        // storing it, even briefly, so only switch this on if the API refuses a
+        // card without it (and keep state encryption on).
+        'require_cvv' => false,
+        // A card number is 13–19 digits; the brand decides the exact length.
+        'min_digits' => 13,
+        'max_digits' => 19,
+        // Wrong entries in a row before the office takes the call.
+        'max_attempts' => 3,
+        // The keypad holds a card number for a while: longer than a menu.
+        'timeout' => 6,
+        'digit_end_timeout' => 5,
+        // Allow card entry while state files are NOT encrypted. Local testing
+        // only — it puts card numbers on disk in the clear.
+        'allow_unencrypted_state' => false,
+        // Idempotency-Key prefix; a fresh UUID per entered card.
+        'idempotency_key_prefix' => 'ivr-card',
     ],
 
     // ------------------------------------------------------------------

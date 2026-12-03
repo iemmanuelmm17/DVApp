@@ -101,8 +101,24 @@ final class Admin
                 . 'Two calls from one number then share one state file: turn it back on outside local testing.';
         }
         if ((bool)$this->config->get('features.card_taking_enabled', false)) {
-            $warnings[] = 'New card entry is ENABLED. This IVR is meant for renewals on the card '
-                . 'on file only; set features.card_taking_enabled to false unless that is intended.';
+            $warnings[] = 'Card entry is ENABLED (features.card_taking_enabled): callers can key a new '
+                . 'card number into the IVR. Confirm the endpoint on dev, keep TLS verification on, and '
+                . 'have the office understand that card data now passes through this server.';
+            if (!(bool)$this->config->get('cards.allow_unencrypted_state', false) && !$this->state->encryptionUsable()) {
+                $warnings[] = 'Card entry is enabled but call state is NOT encrypted '
+                    . '(state.encryption_key, and the sodium extension): the card screens are refused, '
+                    . 'so every caller is transferred to the office. Set a key with '
+                    . '"php tools/cleanup.php --gen-key".';
+            }
+            if ((bool)$this->config->get('cards.allow_unencrypted_state', false) && !$this->state->encryptionUsable()) {
+                $warnings[] = 'cards.allow_unencrypted_state is ON: card numbers are written to plain-text '
+                    . 'call-state files between screens. Local testing only.';
+            }
+            if ((bool)$this->config->get('cards.require_cvv', false)) {
+                $warnings[] = 'cards.require_cvv is ON: the card security code is collected (and held in '
+                    . 'call state for one step). PCI DSS forbids storing it, even briefly — leave this off '
+                    . 'unless the API refuses a card without it.';
+            }
         }
         if ($warnings === []) {
             return '';
@@ -221,7 +237,11 @@ final class Admin
         $body = '<div class="card"><h2>Status</h2><table>'
             . '<tr><th>Build</th><td>' . $this->esc($this->version()) . '</td></tr>'
             . '<tr><th>API key</th><td>' . ($apiKeySet ? 'set' : '<strong>NOT SET — edit config/config.php</strong>') . '</td></tr>'
-            . '<tr><th>Card taking (new cards)</th><td>' . ((bool)$this->config->get('features.card_taking_enabled', false) ? 'ENABLED' : 'disabled') . '</td></tr>'
+            . '<tr><th>Card entry (add a card)</th><td>' . ((bool)$this->config->get('features.card_taking_enabled', false)
+                ? 'ENABLED' . ($this->state->encryptionUsable() || (bool)$this->config->get('cards.allow_unencrypted_state', false)
+                    ? ''
+                    : ' — but call state is not encrypted, so it is refused')
+                : 'disabled') . '</td></tr>'
             . '<tr><th>Renewal charge (card on file)</th><td>' . ((bool)$this->config->get('features.renewal_charge_enabled', true) ? 'enabled' : 'disabled') . '</td></tr>'
             . '<tr><th>Address ZIP lookup</th><td>' . ((string)$this->config->get('address.zip_lookup', 'auto') === 'none' ? 'off' : 'on') . '</td></tr>'
             . '<tr><th>Responder secret</th><td>' . ($secretSet ? 'set' : '<strong style="color:#c00">NOT SET — open to anyone who finds the URL</strong>') . '</td></tr>'

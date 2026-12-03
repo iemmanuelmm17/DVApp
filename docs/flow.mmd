@@ -20,7 +20,7 @@ flowchart TD
     Resend --> EnterCode
     CodeOK -- OK --> Multi{"More than<br/>one customer?"}
     Multi -- Yes --> PickCustomer["Choose customer<br/>1..N"]
-    Multi -- No --> MainMenu["Main menu<br/>1 Subscriptions · 2 Address · 3 Auto-renew<br/>4 Renewal · 5 Add a subscription<br/>6 Cancel (office) · 0 Office"]
+    Multi -- No --> MainMenu["Main menu<br/>1 Subscriptions · 2 Address · 3 Auto-renew<br/>4 Renewal · 5 Add a subscription<br/>6 Cancel (office) · 7 Add a card (when enabled) · 0 Office"]
     PickCustomer --> MainMenu
 
     MainMenu -- "1" --> ListSubs["GET /customers/{id}/subscriptions"]
@@ -115,6 +115,28 @@ flowchart TD
     AddCreate -- "charged_not_saved" --> AddNotSaved["Payment taken<br/>Office finishes → Transfer"]
     AddCreate -- "declined / no card /<br/>other 4xx" --> AddDeclined["Say why<br/>→ Office"]
     AddCreate -- "429" --> Busy["Busy<br/>→ Office"]
+
+    MainMenu -- "7 (card entry on)" --> CardNum["Ask for the card number<br/>keypad, never spoken, never read back<br/>no numDigits: 15-16 digits, # or a pause ends it"]
+    AddCardQ -. "no card / only expired cards<br/>and card entry on" .-> CardOffer["Say what is missing<br/>1 Add a card · 0 Office"]
+    CardOffer -- "1" --> CardNum
+    CardOffer -- "0" --> Transfer
+    CardNum -- "length + brand + Luhn ok" --> CardExp["Ask the expiration date<br/>MMYY, a real month, not in the past"]
+    CardNum -- "bad number" --> CardRetry["Say what was wrong<br/>count an attempt"]
+    CardNum -- "0" --> Transfer
+    CardExp -- "bad month / past date" --> CardRetry
+    CardExp -- "ok" --> CardCvvQ{"cards.require_cvv?"}
+    CardCvvQ -- "no" --> CardPost["POST /customers/{id}/cards<br/>session + Idempotency-Key<br/>number, expiry, (cvv), name<br/>digits dropped from state first"]
+    CardCvvQ -- "yes" --> CardCvv["Ask the security code<br/>3 digits, 4 for American Express"] --> CardPost
+    CardCvv -- "wrong length" --> CardRetry
+    CardRetry -- "attempts left" --> CardNum
+    CardRetry -- "cards.max_attempts used up" --> CardFailed["Say so<br/>→ Office"]
+    CardPost -- "2xx" --> CardDone["Card added<br/>log: brand + last four only"]
+    CardDone -- "started from the add flow" --> AddConfirm
+    CardDone -- "started from the menu" --> MainMenu
+    CardPost -- "4xx (nothing stored)" --> CardRetry
+    CardPost -- "timeout / 5xx (unknown)" --> CardUnknown["Say it is unconfirmed<br/>→ Office (never re-sent)"]
+    CardPost -- "401 / 403 / session_required" --> SessionAgain
+    CardPost -- "429" --> Busy
 
     SubMenu -- "5" --> MainMenu
     AddrDone --> Back["Back menu<br/>1 Main menu · 0 Office"]
