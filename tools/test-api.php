@@ -714,9 +714,25 @@ switch ($cmd) {
             ? 'features.new_customer_signup_enabled and signup.enabled'
             : ($flag ? 'features.new_customer_signup_enabled' : 'signup.enabled');
         $cards = (bool)$cfg->get('features.card_taking_enabled', false);
-        $encrypted = (new StateStore($cfg))->encryptionUsable()
-            || (bool)$cfg->get('cards.allow_unencrypted_state', false);
-        $cardReady = $cards && $encrypted;
+        $store = new StateStore($cfg);
+        $keySet = trim((string)$cfg->get('state.encryption_key', '')) !== '';
+        $sodium = function_exists('sodium_crypto_secretbox');
+        $plainOk = (bool)$cfg->get('cards.allow_unencrypted_state', false);
+        $cardReady = $cards && ($store->encryptionUsable() || $plainOk);
+        $cardWhy = '';
+        if (!$cards) {
+            $cardWhy = 'off (features.card_taking_enabled)';
+        } elseif ($cardReady) {
+            $cardWhy = $plainOk && !$store->encryptionUsable()
+                ? 'usable, but call state is NOT encrypted (cards.allow_unencrypted_state is on)'
+                : 'usable (call state is encrypted)';
+        } elseif (!$keySet) {
+            $cardWhy = 'switched on, but state.encryption_key is empty, so every card screen is refused';
+        } elseif (!$sodium) {
+            $cardWhy = 'switched on with a key, but this PHP has no sodium extension, so every card screen is refused';
+        } else {
+            $cardWhy = 'switched on, but call state cannot be encrypted';
+        }
         $lang = 'en';
         $line = static function (array $scripts, string $key, string $lang): string {
             $text = (string)($scripts[$key][$lang]['text'] ?? '');
@@ -728,9 +744,8 @@ switch ($cmd) {
         echo 'Prompt scripts:   ' . (is_file($scriptsFile) ? 'config/scripts.json' : 'config/scripts.sample.json (no scripts.json yet)')
             . ', ' . count($scripts) . " prompts\n";
         echo 'Signup:           ' . ($signup ? 'ON (' . $switch . ')' : 'off (neither switch is set)') . "\n";
-        echo 'Card entry:       ' . ($cards
-            ? ($encrypted ? 'usable' : 'switched on, but call state is not encrypted, so it is refused')
-            : 'off (features.card_taking_enabled)') . "\n";
+        echo 'Card entry:       ' . $cardWhy . "\n";
+        echo 'Sodium (libsodium):' . ($sodium ? ' available' : ' MISSING - php.ini needs extension=sodium') . "\n";
         // A prompt that is an empty TTS text and has no WAV is silence, and a
         // silent screen is indistinguishable from a broken gather to a caller:
         // they press nothing, twice, and the call is transferred.
@@ -785,6 +800,13 @@ switch ($cmd) {
             echo '  1. ' . $line($scripts, 'lookup_not_found', $lang) . "\n";
         }
         echo "\n";
+        if ($cards && !$cardReady) {
+            echo "Card verdict: the feature is ON but card screens cannot run, so a caller hears\n";
+            echo "\"We cannot take card details on this call\" and is transferred. ";
+            echo !$keySet
+                ? "Run:\n  php tools/cleanup.php --gen-key\nand paste the key into config/config.php as state.encryption_key.\n"
+                : "Enable the sodium extension in php.ini (extension=sodium), then restart PHP.\n";
+        }
         if (!$signup) {
             echo "Verdict: sign up is NOT offered — the caller is transferred.\n";
             echo "To offer it, set features.new_customer_signup_enabled = true (or signup.enabled = true)\n";

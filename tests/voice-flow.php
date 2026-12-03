@@ -541,4 +541,58 @@ $sim->api->queue('callers/lookup', StubApi::ok(['is_customer' => true, 'has_emai
 $xml = $sim->speech('one');
 eq('a spoken answer is still a menu answer', 'verify_channel', nextStep($xml));
 
+
+// ===========================================================================
+// 16. Card entry needs encrypted call state, not just the feature flag
+// ===========================================================================
+// features.card_taking_enabled on, state.encryption_key empty (the default):
+// the card screens must refuse rather than hold a card number in plain JSON,
+// and say so in one sentence instead of collecting an order first.
+$sim = new Sim(['features' => ['card_taking_enabled' => true, 'new_customer_signup_enabled' => true]]);
+$xml = $sim->dtmf('7');
+check('card entry on with unencrypted state hands the signup over', hasForward($xml), $xml);
+check('and says the card cannot be taken', str_contains(said($xml), 'cannot take card details'), said($xml));
+check('no card prompt is offered on that path', nextStep($xml) !== 'card_number', nextStep($xml));
+
+// The explicit exemption (local testing only) is what opens it without a key.
+$sim = new Sim([
+    'features' => ['card_taking_enabled' => true, 'new_customer_signup_enabled' => true],
+    'cards' => ['allow_unencrypted_state' => true],
+]);
+$xml = $sim->dtmf('7');
+eq('cards.allow_unencrypted_state lets the card screens run', 'signup_zip', nextStep($xml));
+
+
+// ===========================================================================
+// 17. The card list never offers a key that cannot work
+// ===========================================================================
+// Card entry switched on but state not encrypted (the gate in section 16):
+// menu 2 still lists saved cards, but must not say "press 8 to add a new card".
+$sim = new Sim(['features' => ['card_taking_enabled' => true, 'card_on_file_enabled' => true]]);
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(oneSub()));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 11, 'last_four' => '4242', 'brand' => 'visa']]]));
+$sim->dtmf('2');
+$xml = $sim->dtmf('1');
+check('the saved card is offered by number', str_contains(said($xml), 'ending in 4242'), said($xml));
+check('but 8 is not promised when it cannot work', !str_contains(said($xml), '8'), said($xml));
+eq('and 9 still goes back', 'main_menu', nextStep($sim->dtmf('9')));
+
+// No cards at all and no way to take one: say so and offer the office.
+$sim = new Sim(['features' => ['card_taking_enabled' => true, 'card_on_file_enabled' => true]]);
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(oneSub()));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => []]));
+$sim->dtmf('2');
+$xml = $sim->dtmf('1');
+check('an empty card list says there is no card on file', str_contains(said($xml), 'no card on file'), said($xml));
+check('and offers the office instead of a dead end', str_contains(said($xml), '0 for our office'), said($xml));
+check('with no "press 8" anywhere on it', !str_contains(said($xml), '8'), said($xml));
+
+// With card entry usable, the stock wording (and the 8) is back.
+$sim = cardSim(['features' => ['card_on_file_enabled' => true]]);
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(oneSub()));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 11, 'last_four' => '4242', 'brand' => 'visa']]]));
+$sim->dtmf('2');
+$xml = $sim->dtmf('1');
+check('a usable install still offers 8 to add a card', str_contains(said($xml), '8'), said($xml));
+
 done();

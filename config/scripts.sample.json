@@ -2708,5 +2708,17 @@
       "type": "tts",
       "text": "הכרטיס נדחה, ולא חויב דבר. ננסה כרטיס אחר."
     }
+  },
+  "card_choose_prompt_no_add": {
+    "en": {
+      "type": "tts",
+      "text": "Press the number of the card you want, or 9 to go back."
+    }
+  },
+  "card_choose_prompt_none": {
+    "en": {
+      "type": "tts",
+      "text": "There is no card on file yet, and I cannot take a new one on this call. Press 9 to go back, or 0 for our office."
+    }
   }
 }

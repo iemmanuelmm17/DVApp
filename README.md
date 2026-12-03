@@ -33,6 +33,49 @@ Cancelling, pausing, refunding, plan changes and delivery-name changes are *not*
 IVR actions: saying "cancel" hands the caller to the office with a sentence that
 says so, and no cancel call exists to make.
 
+## What changed in 1.9.3 (card entry now says *why* it can't run)
+
+`features.card_taking_enabled => true` is **not** enough on its own: the card
+screens only run when a card number can be held in an encrypted state file, so
+the gate is `state.encryption_key` (plus the `sodium` extension) or an explicit
+`cards.allow_unencrypted_state`. When that is missing, every card screen is
+refused and the caller hears the same sentence — *"We cannot take card details on
+this call."* — which is true for three different reasons and tells an operator
+nothing. Now:
+
+- **Admin → Status, "Card entry"** names the half that is missing: *"ENABLED, but
+  `state.encryption_key` is empty, so every card screen is refused"*, *"…but the
+  sodium extension is missing…"*, or *"ENABLED but call state is NOT encrypted
+  (`cards.allow_unencrypted_state` is on: local testing only)"*, or plain
+  *"ENABLED (call state is encrypted)"*.
+- **The warning banner** says which of the two to fix and gives the command.
+- **`php tools/test-api.php check`** prints the same thing, the sodium state of
+  the running PHP, and a verdict with the exact next command.
+- **`ivr.log`** gets one line per refused screen: `Card entry refused on this
+  call {"reason":"state.encryption_key is empty"}` — the caller's sentence is
+  unchanged, the log is not silent.
+- **The card list stops offering a key it cannot honour.** Menu 2 used to read
+  *"…8 to add a new card…"* even when 8 was refused, so a caller pressed it and
+  looped. When card entry is not usable the list now uses
+  `card_choose_prompt_no_add` (*"Press the number of the card you want, or 9 to
+  go back."*), and with no card on file `card_choose_prompt_none` says so and
+  offers the office. Two prompts to add to `config/scripts.json` (copy them from
+  `scripts.sample.json`, or re-upload the sample).
+
+To actually take cards:
+
+```bat
+php tools/cleanup.php --gen-key
+rem paste the printed key into config/config.php as state.encryption_key,
+rem then re-write the state files written before the key existed:
+php tools/cleanup.php --rewrite
+php tools/test-api.php check     rem Card entry: usable (call state is encrypted)
+```
+
+`cards.allow_unencrypted_state => true` bypasses the gate for local testing; on a
+live line it means card digits sit in plain JSON between screens, which is the
+thing the gate exists to prevent.
+
 ## What changed in 1.9.2 (the call that died on the language menu)
 
 **Symptom.** A live call never got past the language menu:
@@ -1058,8 +1101,9 @@ php tests/regression.php
   retry with a new key, `customer_exists` → verify), and the card screens
   (saved cards by brand + last four, `PUT .../card`, removal off/on and
   `card_in_use`, an expired session re-verifying, either signup switch, a
-  signup with no card entry, a silent speech menu healing to the keypad).
-  148 checks.
+  signup with no card entry, a silent speech menu healing to the keypad, the
+  encryption gate on card entry, a card list that offers no dead key). 159
+  checks.
 - `tests/regression.php` — address change, renewal, the cancel handoff, the
   `subscription.*` config switches (including `start`), promo notes, a card-free
   quote, the silence cap, and that a call keeps its state across screens.
@@ -1280,7 +1324,9 @@ Prompts added in 1.9.0: `greeting` (the opening sentence), `didnt_catch`,
 (`main_menu_intro`, `main_menu_1` … `main_menu_8`, `main_menu_more_line`,
 `main_menu_page2`, `main_menu_back_line`), the anything-else ending (`back_menu`
 now asks it), the card screens (`card_list_header`, `card_list_item`,
-`card_none_on_file`, `card_choose_prompt`, `card_changed`,
+`card_none_on_file`, `card_choose_prompt`, `card_choose_prompt_no_add` /
+`card_choose_prompt_none` (1.9.3: the list without a "press 8" it cannot honour),
+`card_changed`,
 `card_change_failed`, `card_in_use`, `card_zip_prompt`, `card_zip_invalid`,
 `card_remove_header`, `card_remove_prompt`, `card_remove_off`, `card_removed`,
 `card_remove_failed`), contact details (`contact_menu`, `contact_email_*`,
@@ -1426,6 +1472,17 @@ phone. Two ways in:
 - **automatically**, when the add-a-subscription flow reaches the confirm screen
   and finds no card on file or only expired ones: *"There is no card on this
   account yet. To add a card now, press 1…"*
+
+**"It says card taking is not available" — check these three, in order:**
+
+| What Admin → Status says | What to do |
+|---|---|
+| `disabled` | `features.card_taking_enabled => true` |
+| `ENABLED, but state.encryption_key is empty` | `php tools/cleanup.php --gen-key`, paste the key into `config/config.php`, then `php tools/cleanup.php --rewrite` |
+| `ENABLED, but the sodium extension is missing` | `extension=sodium` in `php.ini`, restart PHP (it ships with PHP 7.2+; some Windows builds leave it off) |
+| `ENABLED — but call state is NOT encrypted` | `cards.allow_unencrypted_state` is on: local testing only, turn it off on a live line |
+
+`php tools/test-api.php check` prints the same verdict, with the command to run.
 
 The screens:
 

@@ -37,6 +37,32 @@ final class Admin
      * Build marker only — no paths, timestamps or environment details.
      * Enough to tell which release is live, nothing useful to an attacker.
      */
+    /**
+     * The card-entry row an operator reads after setting
+     * features.card_taking_enabled: whether the screens can run at all, and if
+     * they cannot, which half is missing. The caller only ever hears "we cannot
+     * take card details", so this is the only place the reason is visible.
+     */
+    private function cardEntryStatus(): string
+    {
+        if (!(bool)$this->config->get('features.card_taking_enabled', false)) {
+            return 'disabled';
+        }
+        if ($this->state->encryptionUsable()) {
+            return 'ENABLED (call state is encrypted)';
+        }
+        if ((bool)$this->config->get('cards.allow_unencrypted_state', false)) {
+            return 'ENABLED — <strong style="color:#c00">but call state is NOT encrypted</strong> '
+                . '(cards.allow_unencrypted_state is on: local testing only)';
+        }
+        if ($this->state->isEncrypted()) {
+            return 'ENABLED, but <strong style="color:#c00">the sodium extension is missing</strong>, '
+                . 'so every card screen is refused';
+        }
+        return 'ENABLED, but <strong style="color:#c00">state.encryption_key is empty</strong>, '
+            . 'so every card screen is refused';
+    }
+
     /** Is new-customer signup switched on? Either switch does it (Flow::signupEnabled). */
     private function signupOn(): bool
     {
@@ -152,10 +178,15 @@ final class Admin
                 . 'card number into the IVR. Confirm the endpoint on dev, keep TLS verification on, and '
                 . 'have the office understand that card data now passes through this server.';
             if (!(bool)$this->config->get('cards.allow_unencrypted_state', false) && !$this->state->encryptionUsable()) {
-                $warnings[] = 'Card entry is enabled but call state is NOT encrypted '
-                    . '(state.encryption_key, and the sodium extension): the card screens are refused, '
-                    . 'so every caller is transferred to the office. Set a key with '
-                    . '"php tools/cleanup.php --gen-key".';
+                $warnings[] = $this->state->isEncrypted()
+                    ? 'Card entry is enabled and state.encryption_key is set, but this PHP has no sodium '
+                        . 'extension: the card screens are refused, so a caller who wants to add a card is '
+                        . 'told it cannot be done and transferred. Enable extension=sodium in php.ini and '
+                        . 'restart PHP.'
+                    : 'Card entry is enabled but state.encryption_key is EMPTY: the card screens are refused, '
+                        . 'so a caller who wants to add a card is told it cannot be done and transferred. '
+                        . 'Run "php tools/cleanup.php --gen-key" and paste the key into config/config.php '
+                        . 'as state.encryption_key (then "php tools/cleanup.php --rewrite").';
             }
             if ((bool)$this->config->get('cards.allow_unencrypted_state', false) && !$this->state->encryptionUsable()) {
                 $warnings[] = 'cards.allow_unencrypted_state is ON: card numbers are written to plain-text '
@@ -313,11 +344,7 @@ final class Admin
         $body = '<div class="card"><h2>Status</h2><table>'
             . '<tr><th>Build</th><td>' . $this->esc($this->version()) . '</td></tr>'
             . '<tr><th>API key</th><td>' . ($apiKeySet ? 'set' : '<strong>NOT SET — edit config/config.php</strong>') . '</td></tr>'
-            . '<tr><th>Card entry (add a card)</th><td>' . ((bool)$this->config->get('features.card_taking_enabled', false)
-                ? 'ENABLED' . ($this->state->encryptionUsable() || (bool)$this->config->get('cards.allow_unencrypted_state', false)
-                    ? ''
-                    : ' — but call state is not encrypted, so it is refused')
-                : 'disabled') . '</td></tr>'
+            . '<tr><th>Card entry (add a card)</th><td>' . $this->cardEntryStatus() . '</td></tr>'
             . '<tr><th>Menu input</th><td>' . $this->esc((string)$this->config->get('gather.menu_input', 'dtmf'))
             . ' (keypad always works)</td></tr>'
             . '<tr><th>New-customer signup</th><td>' . $this->signupStatus() . '</td></tr>'

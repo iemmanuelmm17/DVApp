@@ -2893,18 +2893,46 @@ private function stepSubAction(array $state, string $digits, string $key): strin
     // features.card_taking_enabled is on, and (unless explicitly allowed) only
     // when the state file is encrypted at rest.
 
+    /**
+     * Why card entry cannot run on this call: '' when it can, else one of
+     * 'off' (the feature is not switched on), 'no_key' (state.encryption_key is
+     * empty), 'no_sodium' (a key is set but the sodium extension is missing).
+     *
+     * The distinction matters because "we cannot take card details" is the one
+     * thing a caller hears for all three, and an operator who has just set
+     * features.card_taking_enabled = true needs to know which half is missing.
+     * Card numbers are never held in a state file that is not encrypted, unless
+     * cards.allow_unencrypted_state says so out loud (local testing only).
+     */
+    private function cardEntryBlocker(): string
+    {
+        if (!(bool)$this->config->get('features.card_taking_enabled', false)) {
+            return 'off';
+        }
+        if ($this->state->encryptionUsable()) {
+            return '';
+        }
+        if ((bool)$this->config->get('cards.allow_unencrypted_state', false)) {
+            return '';
+        }
+        return $this->state->isEncrypted() ? 'no_sodium' : 'no_key';
+    }
+
     /** Is card entry switched on, and can the digits be held safely? */
     private function cardEntryReady(): bool
     {
-        if (!(bool)$this->config->get('features.card_taking_enabled', false)) {
-            return false;
+        $blocker = $this->cardEntryBlocker();
+        if ($blocker !== '' && $blocker !== 'off') {
+            // Say it in the log once per screen: the caller only ever hears
+            // "we cannot take card details", which is true for three very
+            // different reasons.
+            $this->logger->info($this->cardLog(), 'Card entry refused on this call', [
+                'reason' => $blocker === 'no_key'
+                    ? 'state.encryption_key is empty'
+                    : 'state.encryption_key is set but the sodium extension is missing',
+            ]);
         }
-        if ($this->state->encryptionUsable()) {
-            return true;
-        }
-        // Plain-text state is allowed only when an operator has said so out
-        // loud (local testing). The admin page warns about it.
-        return (bool)$this->config->get('cards.allow_unencrypted_state', false);
+        return $blocker === '';
     }
 
     /** @param array<string,mixed> $state */
@@ -4740,7 +4768,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         $state['card_options'] = $choices['cards'];
         $this->save($state, 'card_choose', $key);
-        $verbs[] = $this->gatherDtmf('card_choose', '1', 'card_choose_prompt', $lang, [
+        $verbs[] = $this->gatherDtmf('card_choose', '1', $this->cardChoosePrompt($choices['cards'] !== []), $lang, [
             'last' => (string)max(1, count($choices['cards'])),
         ]);
         return $this->xml->response($verbs);
@@ -4755,6 +4783,21 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     {
         $usable = $this->usableCards($state);
         return ['cards' => $usable['cards'], 'reason' => $usable['reason']];
+    }
+
+    /**
+     * Which wording the card list uses. The stock prompt offers "8 to add a new
+     * card"; offering a key that cannot work is worse than not mentioning it, so
+     * an install that cannot take cards (off, or state not encrypted) uses a
+     * prompt without the 8 — and with no cards at all it says so, and offers the
+     * office instead of leading the caller round a loop.
+     */
+    private function cardChoosePrompt(bool $hasCards): string
+    {
+        if ($this->cardEntryReady()) {
+            return 'card_choose_prompt';
+        }
+        return $hasCards ? 'card_choose_prompt_no_add' : 'card_choose_prompt_none';
     }
 
     /** "Visa" / "Mastercard" / "American Express" / "card" */
@@ -4798,7 +4841,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $this->save($state, 'card_choose', $key);
             return $this->xml->response([
                 $this->say('invalid_input', $lang),
-                $this->gatherDtmf('card_choose', '1', 'card_choose_prompt', $lang, ['last' => (string)max(1, count($cards))]),
+                $this->gatherDtmf('card_choose', '1', $this->cardChoosePrompt($cards !== []), $lang, ['last' => (string)max(1, count($cards))]),
             ]);
         }
         $card = $cards[$index];
