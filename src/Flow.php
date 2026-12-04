@@ -6465,7 +6465,8 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     private function stepSignupPlan(array $state, string $digits, string $key): string
     {
         $lang = (string)$state['language'];
-        $plans = is_array($state['add_plans'] ?? null) ? $state['add_plans'] : [];
+        $plans = array_values(is_array($state['add_plans'] ?? null) ? $state['add_plans'] : []);
+        $digits = trim($digits);
         if ($digits === '0') {
             return $this->transfer($state, $key);
         }
@@ -6475,7 +6476,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($digits === '') {
             return $this->showSignupPlans($state, $key);
         }
-        $index = (int)$digits - 1;
+        $index = ctype_digit($digits) ? ((int)$digits - 1) : -1;
         if (!isset($plans[$index])) {
             $this->save($state, 'signup_plan', $key);
             return $this->xml->response([
@@ -6538,11 +6539,21 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($plans === []) {
             return $this->startSignup($state, $key);
         }
-        $verbs = [$this->say('signup_plans_header', $lang)];
+        $gatherVerbs = [$this->say('signup_plans_header', $lang)];
         foreach ($plans as $index => $plan) {
-            $verbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
+            $gatherVerbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
         }
-        $verbs[] = $this->gatherDtmf('signup_plan', '1', 'signup_plan_prompt', $lang);
+        $gatherVerbs[] = $this->say('signup_plan_prompt', $lang);
+        $verbs[] = $this->xml->gather(
+            $this->xml->actionUrl('signup_plan'),
+            [
+                'numDigits' => '1',
+                'input' => $this->menuInput(),
+                'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+                'digitEndTimeout' => $this->digitEndTimeout('1'),
+            ],
+            implode('', $gatherVerbs)
+        );
         $this->save($state, 'signup_plan', $key);
         return $this->xml->response($verbs);
     }
