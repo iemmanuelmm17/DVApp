@@ -1,18 +1,4 @@
 {
-  "welcome": {
-    "en": {
-      "type": "tts",
-      "text": "Thank you for calling Dee Voch."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "א דאנק אייך פארן רופן צו דעם פֿאָליטישן."
-    },
-    "he": {
-      "type": "tts",
-      "text": "תודה שקראתם לדע וואך."
-    }
-  },
   "language_menu": {
     "en": {
       "type": "tts",
@@ -41,20 +27,6 @@
       "text": "נא ללחוץ 1 לעברית, 2 לאנגלית, או 3 ליידיש."
     }
   },
-  "lookup_checking": {
-    "en": {
-      "type": "tts",
-      "text": "One moment, please."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "א מאמענט ביטע."
-    },
-    "he": {
-      "type": "tts",
-      "text": "רגע אחד, בבקשה."
-    }
-  },
   "lookup_not_found": {
     "en": {
       "type": "tts",
@@ -69,44 +41,16 @@
       "text": "אין לנו חשבון עבור מספר טלפון זה. אעביר אותך למשרד שלנו."
     }
   },
-  "lookup_found": {
-    "en": {
-      "type": "tts",
-      "text": "Thank you. I found your account. Let us verify you first."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "א דאנק. איך האב געפונען אייער קאנטא. לאמיר אייך ערשט פאריפיצירן."
-    },
-    "he": {
-      "type": "tts",
-      "text": "תודה. מצאתי את החשבון שלך. בוא נאמת אותך קודם."
-    }
-  },
-  "verification_choose_channel": {
-    "en": {
-      "type": "tts",
-      "text": "To verify you, we will send a 6 digit code. For a text message, press 1. For email, press 2."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "צו פאריפיצירן וועלן מיר שיקן א 6 שטעליגן קאוד. פאר א טעקסט מעסעדזש דריקט 1. פאר אימעיל דריקט 2."
-    },
-    "he": {
-      "type": "tts",
-      "text": "כדי לאמת אותך, נשלח קוד בן 6 ספרות. להודעת טקסט לחץ 1. לאימייל לחץ 2."
-    }
-  },
   "verification_sent_sms": {
     "en": {
       "type": "tts",
-      "text": "We sent a 6 digit code by text message to the number you are calling from. Please enter it on your keypad, then press pound."
+      "text": "We have found your account and sent a code through text. Please enter the code, then press pound when finished."
     }
   },
   "verification_sent_email": {
     "en": {
       "type": "tts",
-      "text": "We sent a 6 digit code to the email on your account. Please enter it on your keypad, then press pound."
+      "text": "We have found your account and sent a code to the email we have on file. Please enter the code, then press pound when finished."
     }
   },
   "verification_failed": {
@@ -1776,7 +1720,7 @@
   "not_customer": {
     "en": {
       "type": "tts",
-      "text": "I don't see an account for this number."
+      "text": "We don't find an account with the number you're calling from. Are you calling for a different number? Press 1 for yes, 2 to sign up."
     },
     "yi": {
       "type": "tts",
@@ -1786,7 +1730,7 @@
   "not_customer_no_number": {
     "en": {
       "type": "tts",
-      "text": "I don't have a number for you on this call."
+      "text": "We don't have a number for this call. Are you calling for a different number?"
     },
     "yi": {
       "type": "tts",
@@ -1796,7 +1740,7 @@
   "not_customer_prompt": {
     "en": {
       "type": "tts",
-      "text": "Press 1 if you are already a Dee Voch subscriber, or 2 to sign up as a new customer."
+      "text": "Press 1 if you are calling for a different number, or 2 to sign up."
     },
     "yi": {
       "type": "tts",
@@ -1810,7 +1754,7 @@
   "other_phone_prompt": {
     "en": {
       "type": "tts",
-      "text": "What is the phone number on your account? Please key in the ten digits."
+      "text": "Please enter the 10 digit phone number. Press pound when you are finished."
     },
     "yi": {
       "type": "tts",
@@ -2657,16 +2601,10 @@
       "text": "There is no card on file yet, and I cannot take a new one on this call. Press 9 to go back, or 0 for our office."
     }
   },
-  "repeat_hint": {
-    "en": {
-      "type": "tts",
-      "text": "At any time, press star to hear that again."
-    }
-  },
   "not_customer_prompt_office": {
     "en": {
       "type": "tts",
-      "text": "Press 1 if you are already a Dee Voch subscriber, or 2 to speak with our office."
+      "text": "Press 1 if you are calling for a different number, or 0 for our office."
     }
   },
   "renew_declined_retry": {
@@ -3009,18 +2947,6 @@
     "en": {
       "type": "tts",
       "text": "I cannot take an address change on this line. Let me put you through to our office."
-    }
-  },
-  "caller_number_confirm_prompt": {
-    "en": {
-      "type": "tts",
-      "text": "Is the number you are calling from, ending in {last_four}, the number on your account? Press 1 if it is not, or 2 to continue."
-    }
-  },
-  "caller_number_other_lead": {
-    "en": {
-      "type": "tts",
-      "text": "No problem. Let us find your account another way."
     }
   },
   "after_hours_intro": {

@@ -1,43 +1,25 @@
 flowchart TD
-    Start(["Caller arrives<br/>NmsAni = caller ID"]) --> Lang["Language menu<br/>1 English · 2 Yiddish · 3 Hebrew"]
-    Lang --> Greet["Greeting<br/>'Thank you for calling Dee Voch...'<br/>played while the lookup runs"]
-    Greet --> Lookup["POST /callers/lookup"]
+    Start(["Caller arrives<br/>NmsAni = caller ID"]) --> Lang["Language menu<br/>1 English · 2 Yiddish · 3 Hebrew<br/>(the first and only thing said)"]
+    Lang -- "any language" --> Lookup["POST /callers/lookup<br/>on the caller ID"]
     Lookup --> IsCustomer{"is_customer?"}
-    IsCustomer -- "Yes" --> Found["'I found your account'<br/>(said once)"]
-    IsCustomer -- "No" --> CallerQ{"Caller ID known?"}
-    CallerQ -- "yes, once per call" --> CallerConfirm["Is this your number?<br/>last four only · 1 No · 2 Continue · 0 Office"]
-    CallerConfirm -- "1 (not my number)" --> OtherPhone
-    CallerConfirm -- "2" --> SubQ
-    CallerConfirm -- "0" --> Office
-    CallerQ -- "no" --> SubQ{"Signup switched on?"}
-    SubQ -- "no" --> OfficeUnknown["Say so<br/>→ Office"]
-    SubQ -- "yes" --> Which["Subscriber, or signing up?<br/>1 Subscriber · 2 Sign up · 0 Office"]
-    Which -- "1" --> OtherPhone["Ask the account phone number<br/>keypad, 10 digits"]
-    OtherPhone --> PhoneLookup["POST /callers/lookup<br/>on that number"]
-    PhoneLookup -- "not an account" --> OtherPhoneRetry["Say so<br/>ask once more, then → Office"]
-    OtherPhoneRetry --> OtherPhone
-    PhoneLookup -- "is_customer" --> HasEmail
-    Which -- "2" --> SignupZip
-    Found --> HasEmail{"Email on file?"}
-    HasEmail -- "yes" --> Channel["1 Text me · 2 Email"]
-    HasEmail -- "no" --> SendCode
-    Channel --> SendCode["POST /verifications<br/>type=phone or email<br/>to the caller ID or the account number<br/>(one retry on timeout/5xx)"]
-    SendCode --> SendOK{"Sent?"}
-    SendOK -- "no: sms_failed + email on file" --> Channel
-    SendOK -- "no: other" --> SendRetry["Say it could not be sent<br/>1 try again · 0 Office"]
-    SendRetry -- "1" --> SendCode
-    SendOK -- "yes" --> EnterCode["Enter 6-digit code<br/>DTMF · patience 6s<br/>partial entries are completed"]
+    IsCustomer -- "Yes" --> Found["'We have found your account<br/>and sent a code through text'"]
+    IsCustomer -- "No" --> NotCust{"One screen:<br/>different number, or sign up?"}
+    NotCust -- "1 (different number)" --> OtherPhone["Please enter the 10 digit<br/>phone number"]
+    OtherPhone --> PhoneLookup["POST /callers/lookup"]
+    PhoneLookup -- "found" --> Found
+    PhoneLookup -- "not found" --> PhoneRetry["'I don't see an account<br/>for that number either'<br/>ask again, then → Office"]
+    PhoneRetry --> OtherPhone
+    NotCust -- "2 (sign up)" --> SignupZip
+    NotCust -- "0" --> Office
+    Found --> SendCode["POST /verifications<br/>type=phone, to the caller ID<br/>or the number they gave"]
+    SendCode --> EnterCode["Enter the code<br/>DTMF · press pound<br/>* sends a new one"]
     EnterCode --> Check["POST /verifications/{id}/check"]
     Check --> CodeOK{"Code OK?"}
-    CodeOK -- "wrong" --> Wrong["attempts_left → re-enter"]
-    Wrong --> EnterCode
-    CodeOK -- "expired" --> Resend["Send a new code"]
-    Resend --> EnterCode
+    CodeOK -- "wrong" --> Wrong["attempts left → re-enter"] --> EnterCode
+    CodeOK -- "expired" --> Resend["Send a new code"] --> EnterCode
     CodeOK -- "OK" --> Multi{"More than<br/>one customer?"}
-    Multi -- "yes" --> PickCustomer["Choose customer 1..N"]
+    Multi -- "yes" --> PickCustomer["Choose customer 1..N"] --> MainMenu
     Multi -- "no" --> MainMenu
-    PickCustomer --> MainMenu
-
     MainMenu["Main menu (page 1)<br/>1 Address · 2 Card · 3 Auto-renew<br/>9 More options · 0 Office<br/>say 'delivery problem' for a missed delivery<br/>(keys or words)"] -- "9" --> Menu2["Page 2<br/>4 Renew · 5 Contact details · 6 New subscription<br/>7 Sign up · 8 My subscriptions<br/>9 Back · 0 Office"]
     Menu2 -- "9" --> MainMenu
     Menu2 -- "4" --> RenList

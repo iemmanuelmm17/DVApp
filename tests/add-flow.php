@@ -450,7 +450,7 @@ $sim->dtmf('2');
 $sim->speech('1312 50th street');
 $xml = $sim->speech('skip');
 check('not_your_account does not return to the address', nextStep($xml) !== 'addr_line1', nextStep($xml));
-check('the caller is told the session ended', str_contains(strtolower(said($xml)), 'session'), said($xml));
+check('the caller is told the session ended', str_contains(strtolower($sim->turn), 'session'), $sim->turn);
 eq('the session token is dropped', '', (string)($sim->state()['session_token'] ?? ''));
 check('no card from the old session is kept', !isset($sim->state()['cards_cache']));
 check('a refused quote makes no create call', $sim->api->callsTo('subscriptions') === []);
@@ -667,7 +667,7 @@ $sim->dtmf(futureExpiry());
 $sim->api->queue('customers/12345/cards', StubApi::fail(403, 'not_your_account'));
 $sim->api->queue('lookup', StubApi::ok(['is_customer' => true, 'has_email_on_file' => true]));
 $xml = $sim->dtmf('11219');
-check('a refused session re-verifies during card entry', str_contains(strtolower(said($xml)), 'session'), said($xml));
+check('a refused session re-verifies during card entry', str_contains(strtolower($sim->turn), 'session'), $sim->turn);
 eq('a refused session drops the token', '', (string)($sim->state()['session_token'] ?? ''));
 
 // Too many wrong entries: the office takes the call.

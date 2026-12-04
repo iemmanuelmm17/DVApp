@@ -79,7 +79,6 @@ final class Flow
         return [
             'language' => '1. Language menu (start of call)',
             'lookup' => '2. Lookup caller (NmsAni)',
-            'verify_channel' => '3. Verification channel (1 text / 2 email)',
             'verify_email' => '3a. Verification: spell the email address',
             'verify_email_confirm' => '3b. Verification: read the email back',
             'enter_code' => '4. Enter the verification code',
@@ -109,7 +108,6 @@ final class Flow
             'card_number' => '26. Add a card: card number (keypad, never voice)',
             'card_expiry' => '27. Add a card: expiration date',
             'card_cvv' => '28. Add a card: security code (only if cards.require_cvv)',
-            'caller_number_confirm' => '28a. Unknown caller: is this your number?',
             'send_code' => '27a. Sending the code (the wait, said out loud)',
             'delivery_issue' => '28b. Delivery problem: missed, damaged, address?',
             'after_hours' => '60. Office closed: message, callback or hold?',
@@ -132,6 +130,7 @@ final class Flow
             'card_remove' => '40b. Cards: which card to remove',
             'card_zip' => '41. Add a card: billing ZIP',
             'signup_zip' => '42. Sign up: delivery ZIP',
+            'signup_zip_unavailable' => '42a. Sign up: we do not deliver to that ZIP',
             'signup_zip_unavailable' => '42a. Sign up: zone has no plans (try another ZIP)',
             'signup_plan' => '43. Sign up: choose a plan',
             'signup_start' => '44. Sign up: choose the start week',
@@ -832,7 +831,6 @@ final class Flow
         $xml = match ($step) {
             'language' => $this->stepLanguage($state, $digits, $key),
             'lookup' => $this->stepLookup($state, $key),
-            'verify_channel' => $this->stepVerifyChannel($state, $digits, $key),
             'verify_email' => $this->stepVerifyEmail($state, $speech, $key),
             'verify_email_confirm' => $this->stepVerifyEmailConfirm($state, $digits, $key),
             'enter_code' => $this->stepEnterCode($state, $digits, $key),
@@ -866,7 +864,6 @@ final class Flow
             'card_choose' => $this->stepCardChoose($state, $digits, $key),
             'card_change_confirm' => $this->stepCardChangeConfirm($state, $digits, $key),
             'card_remove' => $this->stepCardRemove($state, $digits, $key),
-            'caller_number_confirm' => $this->stepCallerNumberConfirm($state, $digits, $key),
             'send_code' => $this->stepSendCode($state, $key),
             'delivery_issue' => $this->stepDeliveryIssue($state, $digits, $key),
             'after_hours' => $this->stepAfterHours($state, $digits, $key),
@@ -1092,56 +1089,35 @@ final class Flow
         $verbs = [];
         if (trim($digits) !== '') {
             // A key that is not on the language menu: say so instead of
-            // silently replaying the welcome message (which also hides the
-            // loop from the no-progress guard).
+            // silently replaying the question (which also hides the loop from
+            // the no-progress guard).
             $verbs[] = $this->say('invalid_input', $lang);
         }
-        $verbs[] = $this->say('welcome', $lang);
-        // Taught once, on the opening screen, so a caller never has to guess
-        // that star works everywhere (prompt_count is 0 only on the first one).
-        if ((int)($state['prompt_count'] ?? 0) === 0 && $this->scriptEntry('repeat_hint', $lang) !== null) {
-            $verbs[] = $this->say('repeat_hint', $lang);
-        }
+        // The opening screen is the language question and nothing else. A
+        // greeting used to be stacked in front of it and a star hint after it:
+        // four seconds of sentences before the caller could press anything.
+        // (An install that wants a greeting at the top of the call can add it
+        // back in the admin's script editor; this flow does not play one.)
         $verbs[] = $this->gatherDtmf('language', '1', 'language_menu', $lang, ['options' => $this->languageMenuOptions()]);
         return $this->xml->response($verbs);
     }
 
     /**
-     * The greeting, then the caller-ID lookup.
+     * The caller-ID lookup, the moment the language is chosen.
      *
-     * A known number goes straight into verification. An unknown one is asked
-     * whether it is an existing subscriber ringing from another phone, or a
-     * new customer — the IVR never tells an unverified caller anything about
-     * an account, and never guesses that "not in the database" means "new".
+     * A known number goes straight to a text message — no greeting, no "let me
+     * verify you first", no channel question: one lookup, one code, one screen.
+     * An unknown number is asked, once, whether it is ringing about a different
+     * number, and gets signup as its second option.
      * @param array<string,mixed> $state
      */
     private function stepLookup(array $state, string $key): string
     {
         $lang = (string)$state['language'];
-        $verbs = [];
-        if ($this->scriptEntry('greeting', $lang) !== null) {
-            $verbs[] = $this->say('greeting', $lang);
-        }
         $ani = (string)($state['ani'] ?? '');
-        // The greeting and the lookup used to happen in one turn, so the caller
-        // heard the greeting only after the API had answered. Instead, play the
-        // greeting now and do the lookup on the turn it causes: the words cover
-        // the wait. flow.lookup_after_greeting = false restores one turn.
-        if ($ani !== '' && (bool)$this->config->get('flow.lookup_after_greeting', true)
-            && !(bool)($state['lookup_audio_played'] ?? false)) {
-            $state['lookup_audio_played'] = true;
-            $this->save($state, 'lookup', $key);
-            // The greeting is followed by a Gather so the platform calls us
-            // back; the caller only has to stay on the line.
-            $verbs[] = $this->gatherDtmf('lookup', '1', 'lookup_checking', $lang, [], [], [
-                'timeout' => '2',
-                'bargein' => 'false',
-            ]);
-            return $this->xml->response($verbs);
-        }
         if ($ani === '') {
             // No caller ID at all: nothing to look up, so ask.
-            return $this->notCustomer($state, $key, $verbs, false, '');
+            return $this->startCallerLookup($state, $key, '');
         }
         $res = $this->api->lookup($ani);
         if (!$res['ok']) {
@@ -1152,74 +1128,39 @@ final class Flow
             if ($this->isRateLimited($res)) {
                 return $this->blockedResponse($state, $key, 'system_busy');
             }
-            return $this->notCustomer($state, $key, $verbs, false, 'lookup_failed');
+            return $this->startCallerLookup($state, $key, 'lookup_failed');
         }
         $data = is_array($res['data']) ? $res['data'] : [];
         $state['has_email_on_file'] = (bool)($data['has_email_on_file'] ?? false);
         if (!($data['is_customer'] ?? false)) {
-            return $this->notCustomer($state, $key, $verbs);
+            return $this->startCallerLookup($state, $key, '');
         }
-        return $this->beginVerification($state, $key, $verbs);
+        // A known number goes straight to the text message. A code is the only
+        // proof of identity this flow asks for; a channel question spent a
+        // whole turn on a choice almost nobody needs.
+        return $this->sendCode($state, 'phone', $key, '', [], 'deferred');
     }
 
     /**
-     * "I found your account, let me verify you": the channel question, or a
-     * code straight away when there is no email to offer.
+     * "We don't find an account with the number you're calling from. Are you
+     * calling for a different number? Press 1 for yes, 2 to sign up."
+     *
+     * The number is named, once, before the question: "no account for this
+     * number" without the number is the sentence callers argue with.
      * @param array<string,mixed> $state
-     * @param list<string> $verbs
      */
-    private function beginVerification(array $state, string $key, array $verbs): string
+    private function startCallerLookup(array $state, string $key, string $leadKey = '', array $lead = []): string
     {
         $lang = (string)$state['language'];
-        // Said once, on the turn the lookup succeeded: "I found your account"
-        // is the one reassurance a stranger needs before being asked for a code.
-        if (!(bool)($state['lookup_found_said'] ?? false) && $this->scriptEntry('lookup_found', $lang) !== null) {
-            $state['lookup_found_said'] = true;
-            $verbs[] = $this->say('lookup_found', $lang);
-        }
-        if ((bool)($state['has_email_on_file'] ?? false)
-            && (bool)$this->config->get('flow.offer_email_verification', true)) {
-            $this->save($state, 'verify_channel', $key);
-            $verbs[] = $this->gatherDtmf('verify_channel', '1', 'verification_choose_channel', $lang);
-            return $this->xml->response($verbs);
-        }
-        return $this->sendCode($state, 'phone', $key, '', $verbs, 'deferred');
-    }
-
-    /**
-     * The caller ID is not an account. Say what was already said, then ask:
-     * already a subscriber, or here to sign up?
-     * @param array<string,mixed> $state
-     * @param list<string> $verbs what this response has said so far
-     */
-    private function notCustomer(array $state, string $key, array $verbs, bool $noNumber = false, string $leadKey = ''): string
-    {
-        $lang = (string)$state['language'];
+        $verbs = $lead;
         if ($leadKey !== '') {
             $verbs[] = $this->say($leadKey, $lang);
         }
-        // Never a dead end: an unknown number is asked a question, never told
-        // "we have no account" and handed to a person. signupEnabled() is the
-        // one answer to "can this line sign people up" (the feature flag OR the
-        // `signup` block); when it is off, option 2 is the office instead.
-        $verbs[] = $this->say($noNumber ? 'not_customer_no_number' : 'not_customer', $lang);
-        // The number we could not find is the caller ID, which may be a work
-        // phone, a landline, or a switchboard. Say it, and let the caller tell
-        // us so instead of silently asking them to choose between "subscriber"
-        // and "sign up" when they are neither.
-        $ani = (string)($state['ani'] ?? '');
-        if (!$noNumber && $ani !== '' && $this->lastFour($ani) !== '' && empty($state['caller_number_asked'])) {
-            $state['caller_number_asked'] = true;
-            $this->save($state, 'caller_number_confirm', $key);
-            return $this->xml->response(array_merge($verbs, [
-                $this->gatherDtmf('caller_number_confirm', '1', 'caller_number_confirm_prompt', $lang, [
-                    'last_four' => $this->speakDigits($this->lastFour($ani)),
-                ]),
-            ]));
-        }
+        $verbs[] = $this->say('not_customer', $lang);
         $this->save($state, 'not_customer', $key);
         $prompt = $this->signupEnabled() ? 'not_customer_prompt' : 'not_customer_prompt_office';
         $verbs[] = $this->gatherDtmf('not_customer', '1', $prompt, $lang);
+
         return $this->xml->response($verbs);
     }
 
@@ -1383,47 +1324,6 @@ final class Flow
         ]);
     }
 
-    /**
-     * "I don't see an account for this number, ending in 0199 — is that the
-     * number on your account?" 1 continues as the person ringing from another
-     * phone (their account number is asked for next), 2 carries on to the
-     * subscriber / sign-up question, 0 is the office. Nothing is looked up
-     * again and no code is sent until the caller has said what they are.
-     * @param array<string,mixed> $state
-     */
-    private function stepCallerNumberConfirm(array $state, string $digits, string $key): string
-    {
-        $lang = (string)$state['language'];
-        if ($digits === '0') {
-            return $this->transfer($state, $key);
-        }
-        if ($digits === '1') {
-            // The caller says this is not the number on their account: ask for
-            // the account number, exactly as the "subscriber" path does.
-            $state['has_email_on_file'] = false;
-            $state['verify_phone'] = '';
-            $state['other_phone_tries'] = 0;
-            $state['other_phone_partial'] = '';
-            $this->save($state, 'other_phone', $key);
-            return $this->xml->response([
-                $this->say('caller_number_other_lead', $lang),
-                $this->gatherPhone('other_phone_prompt', $lang),
-            ]);
-        }
-        if ($digits === '2') {
-            // Asked once per call: carry on to the subscriber / sign-up question.
-            $state['caller_number_asked'] = true;
-            return $this->notCustomer($state, $key, []);
-        }
-        $this->save($state, 'caller_number_confirm', $key);
-        return $this->xml->response([
-            $this->say('invalid_input', $lang),
-            $this->gatherDtmf('caller_number_confirm', '1', 'caller_number_confirm_prompt', $lang, [
-                'last_four' => $this->speakDigits($this->lastFour((string)($state['ani'] ?? ''))),
-            ]),
-        ]);
-    }
-
     /** @param array<string,mixed> $state */
     private function stepNotCustomer(array $state, string $digits, string $key): string
     {
@@ -1432,8 +1332,9 @@ final class Flow
             return $this->transfer($state, $key);
         }
         if ($digits === '1') {
-            // Ringing from another phone: the code goes to the account number,
-            // not to the phone they are holding.
+            // "Yes, I am calling for a different number": ask for the ten digits
+            // and look that number up. The code goes to the account number, not
+            // to the phone in their hand.
             $state['has_email_on_file'] = false;
             $state['verify_phone'] = '';
             $state['other_phone_tries'] = 0;
@@ -1444,7 +1345,8 @@ final class Flow
             ]);
         }
         if ($digits === '2') {
-            // With signup switched off this is the office, said once, not a
+            // "No, I want to sign up" — the next question is the delivery ZIP.
+            // With signup switched off it is the office, said once, not a
             // silent "we have no account for you".
             return $this->signupEnabled() ? $this->startSignup($state, $key) : $this->transfer($state, $key);
         }
@@ -1522,32 +1424,14 @@ final class Flow
         }
         $state['verify_phone'] = $number;
         $state['has_email_on_file'] = (bool)($data['has_email_on_file'] ?? false);
-        return $this->beginVerification($state, $key, []);
+        // Verified account found: the text goes out at once.
+        return $this->sendCode($state, 'phone', $key, '', [], 'deferred');
     }
 
     private function transferNumberVerb(): string
     {
         $number = trim((string)$this->config->get('flow.transfer_number', ''));
         return $number !== '' ? $this->xml->forward($number) : $this->xml->hangup();
-    }
-
-    /** @param array<string,mixed> $state */
-    private function stepVerifyChannel(array $state, string $digits, string $key): string
-    {
-        $lang = (string)$state['language'];
-        if ($digits === '1') {
-            return $this->sendCode($state, 'phone', $key, '', [], 'deferred');
-        }
-        if ($digits === '2' && (bool)($state['has_email_on_file'] ?? false)) {
-            // POST /verifications wants the address itself, not just "there is
-            // one on file": ask the caller to spell it, read it back, then send.
-            return $this->beginEmailVerification($state, $key, []);
-        }
-        $this->save($state, 'verify_channel', $key);
-        return $this->xml->response([
-            $this->say('invalid_input', $lang),
-            $this->gatherDtmf('verify_channel', '1', 'verification_choose_channel', $lang),
-        ]);
     }
 
     /**
@@ -2523,7 +2407,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             $ani = (string)($state['ani'] ?? '');
         }
         if ($ani === '') {
-            return $this->notCustomer($state, $key, $verbs, true);
+            return $this->startCallerLookup($state, $key, 'not_customer_no_number', $verbs);
         }
         $res = $this->api->lookup($ani);
         if (!$res['ok']) {
@@ -2535,9 +2419,9 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         $data = is_array($res['data']) ? $res['data'] : [];
         $state['has_email_on_file'] = (bool)($data['has_email_on_file'] ?? false);
         if (!($data['is_customer'] ?? false)) {
-            return $this->notCustomer($state, $key, $verbs);
+            return $this->startCallerLookup($state, $key, '', $verbs);
         }
-        return $this->beginVerification($state, $key, $verbs);
+        return $this->sendCode($state, 'phone', $key, '', $verbs, 'deferred');
     }
 
     /**
@@ -8116,7 +8000,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $state['signup_card'] = [];
         $state['signup_quote'] = [];
         $state['signup_key'] = '';
-        return $this->beginVerification($state, $key, [$this->say('signup_customer_exists', $lang)]);
+        return $this->sendCode($state, 'phone', $key, '', [$this->say('signup_customer_exists', $lang)], 'deferred');
     }
 
     /**

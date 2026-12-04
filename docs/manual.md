@@ -38,22 +38,34 @@ says so, and no cancel call exists to make.
 Every finding in `docs/flow-review.md` is applied; that document carries the
 evidence for each one, and this section is the operator's summary.
 
-### The first ten seconds
+### The first ten seconds — 1.13.1 revision
 
-- **The greeting now covers the caller-ID lookup.** The lookup used to run
-  *before* the response, so a slow API meant seconds of silence and then
-  "Thank you for calling". The greeting is played on its own turn and the lookup
-  runs on the turn it causes. `flow.lookup_after_greeting = false` restores the
-  old single turn for an API that must not be called while a response is still
-  being returned.
-- **"I found your account" is said, once.** `lookup_found` existed and was never
-  used; it is now spoken on the turn the lookup succeeds.
-- **An unknown caller is asked about the number before being asked who they
-  are.** New screen `caller_number_confirm`: *"Is the number you are calling
-  from, ending in 0199, the number on your account? Press 1 if it is not, or 2 to
-  continue."* It is asked once per call, only when there is a caller ID, and 1
-  goes straight to the account-number screen. This is the commonest reason a
-  subscriber hears "I don't see an account for this number".
+- **A new call hears the language menu, and nothing else.** The greeting
+  ("Thank you for calling Dee Voch…") and the star hint are no longer played on
+  the opening screen: the menu is the first thing said, so the caller can press
+  something immediately. Both prompts are still in `scripts.sample.json` for an
+  install that wants them played from the admin.
+- **Verification is one step, by text.** The number is looked up the moment a
+  language is chosen, and a known account goes straight to *"We have found your
+  account and sent a code through text. Please enter the code, then press pound
+  when finished."* There is no greeting and no text-or-email question any more;
+  the email path still exists for an install whose SMS fails and has an address
+  on file.
+- **An unknown number gets one screen, not two:** *"We don't find an account with
+  the number you're calling from. Are you calling for a different number? Press 1
+  for yes, 2 to sign up."* 1 asks for the ten-digit account number (the code goes
+  to *that* number); 2 goes straight to the delivery ZIP. The separate "is this
+  the number on your account?" screen from 1.13.0 is gone — the same question is
+  now inside the one sentence.
+
+### The first ten seconds (1.13.0)
+
+- ~~The greeting covered the caller-ID lookup~~ — superseded in 1.13.1: the
+  greeting is no longer played at all, and the lookup runs on the language turn.
+- ~~"I found your account" is said, once~~ — that sentence is now part of the code
+  screen's own line.
+- ~~`caller_number_confirm`~~ — superseded in 1.13.1 by the one-screen question
+  ("Are you calling for a different number? Press 1 for yes, 2 to sign up.").
 
 ### The office
 
@@ -1185,20 +1197,17 @@ config keys and the outcome of every request.
 
 ```mermaid
 flowchart TD
-    A(["Caller rings"]) --> B["Hears: Thank you for calling Dee Voch.<br/>Press 1 for English · 2 for Yiddish · 3 for Hebrew"]
+    A(["Caller rings"]) --> B["Hears: Press 1 for English · 2 for Yiddish · 3 for Hebrew<br/>(nothing else: no greeting, no star hint)"]
     B --> C{"Do we know<br/>this number?"}
-    C -- No --> D{"Is signup switched on?"}
-    D -- No --> D0["Hears: I don't see an account for this number.<br/>I will transfer you to our office."]
-    D -- Yes --> D1["Hears: I don't see an account for this number.<br/>Press 1 if you are already a Dee Voch subscriber,<br/>or 2 to sign up as a new customer."]
-    D1 -- "1" --> D2["Hears: What is the phone number on your account?<br/>Please key in the ten digits.<br/>→ the code is texted to THAT number"]
-    D2 --> H
+    C -- Yes --> H["Hears: We have found your account and sent a code through text.<br/>Please enter the code, then press pound when finished."]
+    C -- No --> D1["Hears: We don't find an account with the number you're calling from.<br/>Are you calling for a different number?<br/>Press 1 for yes, 2 to sign up."]
+    D1 -- "1" --> D2["Hears: Please enter the 10 digit phone number.<br/>Press pound when you are finished."]
+    D2 --> D3{"Is that number<br/>an account?"}
+    D3 -- "yes" --> H
+    D3 -- "no" --> D4["Hears: I don't see an account for that number either.<br/>(asks again; after two tries, the office)"]
+    D4 --> D2
     D1 -- "2" --> SIG0
-    C -- Yes --> E["Hears: Thank you for calling Dee Voch. I can help with your<br/>subscription or sign you up as a new customer."]
-    E --> F{"Email on file?"}
-    F -- Yes --> G["Hears: To verify you, we will send a 6 digit code.<br/>For a text message, press 1. For email, press 2."]
-    F -- No --> H["Hears: We sent a code by text message. Please read it to me."]
-    G --> H
-    H --> I["Hears: Please enter the 6 digit code now."]
+    H --> I["Hears: Please enter the 6 digit code now, then press pound."]
     H -. "we could not send it" .-> H2["Hears: I could not send a code just now.<br/>Press 1 to try again, or 0 for our office."]
     H2 -- "1" --> H
     I --> I2{"Did all<br/>6 digits arrive?"}

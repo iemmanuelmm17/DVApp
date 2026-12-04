@@ -1,20 +1,14 @@
 flowchart TD
-    A(["Caller rings"]) --> B["Hears: Thank you for calling Dee Voch.<br/>Press 1 for English · 2 for Yiddish · 3 for Hebrew"]
+    A(["Caller rings"]) --> B["Hears: Press 1 for English · 2 for Yiddish · 3 for Hebrew<br/>(nothing else: no greeting, no star hint)"]
     B --> C{"Do we know<br/>this number?"}
-    C -- No --> D{"Is signup switched on?"}
-    D -- No --> D0["Hears: I don't see an account for this number.<br/>I will transfer you to our office."]
-    D -- Yes --> D1["Hears: I don't see an account for this number.<br/>Press 1 if you are already a Dee Voch subscriber,<br/>or 2 to sign up as a new customer."]
-    D1 -- "1" --> D2["Hears: What is the phone number on your account?<br/>Please key in the ten digits.<br/>→ the code is texted to THAT number"]
-    D2 --> H
+    C -- Yes --> H["Hears: We have found your account and sent a code through text.<br/>Please enter the code, then press pound when finished."]
+    C -- No --> D1["Hears: We don't find an account with the number you're calling from.<br/>Are you calling for a different number?<br/>Press 1 for yes, 2 to sign up."]
+    D1 -- "1" --> D2["Hears: Please enter the 10 digit phone number.<br/>Press pound when you are finished."]
+    D2 --> D3{"Is that number<br/>an account?"}
+    D3 -- "yes" --> H
+    D3 -- "no" --> D4["Hears: I don't see an account for that number either.<br/>(asks again; after two tries, the office)"]
+    D4 --> D2
     D1 -- "2" --> SIG0
-    C -- Yes --> E["Hears: Thank you for calling Dee Voch. I can help with your<br/>subscription or sign you up as a new customer."]
-    E --> F{"Email on file?"}
-    F -- Yes --> G["Hears: To verify you, we will send a 6 digit code.<br/>For a text message, press 1. For email, press 2."]
-    F -- No --> H["Hears: We sent a code by text message. Please read it to me."]
-    G --> H
-    H --> I["Hears: Please enter the 6 digit code now."]
-    H -. "we could not send it" .-> H2["Hears: I could not send a code just now.<br/>Press 1 to try again, or 0 for our office."]
-    H2 -- "1" --> H
     I --> I2{"Did all<br/>6 digits arrive?"}
     I2 -. "only some (typed slowly)" .-> I3["Hears: I have 3 of 6 digits.<br/>Please enter the rest of the code now.<br/>(keeps what arrived and waits)"]
     I3 --> I

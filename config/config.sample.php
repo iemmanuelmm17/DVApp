@@ -462,11 +462,6 @@ return [
             '1' => ['message', 'leave a message', 'voicemail'],
             '2' => ['callback', 'call me back', 'call back', 'phone me'],
         ],
-        // "Is this the number on your account?" — 1 means it is NOT.
-        'caller_number_confirm' => [
-            '1' => ['no', 'different number', 'not my number', 'another number', 'work phone'],
-            '2' => ['yes', 'that is my number', 'correct', 'carry on', 'continue'],
-        ],
         'main_menu' => [
             '1' => ['address', 'delivery address', 'change address', 'change my address', 'move'],
             '2' => ['card', 'credit card', 'payment', 'payment card', 'update my card'],
@@ -726,14 +721,6 @@ return [
         'offer_email_verification' => true,
         // End the Dee Voch session when the call ends (DELETE /session).
         'close_session_on_hangup' => true,
-        // The caller-ID lookup is the one slow thing that happens before the
-        // caller has been told anything. With this on, the greeting is played
-        // in the same response as the lookup, so the words cover the wait
-        // instead of four seconds of silence followed by them. Turn it off on
-        // an API that must not be called before a response has gone back (some
-        // proxies time out a request that does both): the greeting then plays
-        // alone and the lookup happens on the next turn.
-        'lookup_after_greeting' => true,
         // Reuse a subscription read for this many seconds instead of asking the
         // API again on every menu hop (0 = always fetch).
         'subscription_cache_seconds' => 60,

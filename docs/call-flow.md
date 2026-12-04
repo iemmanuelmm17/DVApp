@@ -15,24 +15,20 @@ unless it says otherwise. `*` replays what the caller just heard.
 
 | # | The caller hears | They press | What happens |
 |---|---|---|---|
-| 1 | *"Press 1 for English…"* | `1` | Language is kept for the whole call. |
-| 2 | *"Thank you for calling Dee Voch. I can help with your subscription or sign you up as a new customer. How can I help you today?"* | — | The greeting is played **while** `POST /callers/lookup` runs, so the words cover the wait instead of following four seconds of silence. |
-| 3 | *(known number)* *"I found your account. Let me verify you first."* + *"Press 1 to get a code by text, 2 by email."* | `1` / `2` | Said once, on the turn the lookup succeeds. |
-| 4 | *"One moment, I am sending that now."* | — | The send runs on the turn that sentence causes, with a 6-second budget instead of 15. |
-| 5 | *"We sent a 6 digit code to the number you are calling from… if you did not get it, press `*`."* | code | `*` sends a new code (up to 3 codes a call). |
+| 1 | *"Press 1 for English. Press 2 for Yiddish. Press 3 for Hebrew."* | `1` | Language is kept for the whole call. This is the **first and only** thing said on a new call: no greeting, no "press star" hint. |
+| 2 | *(known number)* *"We have found your account and sent a code through text. Please enter the code, then press pound when finished."* | the code | The caller-ID lookup runs on the language turn, and the text goes out at once. There is no channel question. |
+| 3 | *(wrong code)* *"That code did not match…"* — `*` sends a new one (3 a call) | code / `*` | Five wrong codes hands the call to the office. |
 
-**If the number is not on an account** (the step that used to be a dead end):
+**If the number is not on an account** — one screen, two options:
 
 | # | The caller hears | They press |
 |---|---|---|
-| 3a | *"I don't see an account for this number. Is the number you are calling from, ending in 0 1 9 9, the number on your account? Press 1 if it is not, or 2 to continue."* | `1` → *"No problem, let us find your account another way"*, then key the account number · `2` → the question below · `0` → office |
-| 3b | *"Are you already a Dee Voch subscriber, or would you like to sign up?"* | `1` subscriber (key the account number) · `2` sign up · `0` office |
+| 2a | *"We don't find an account with the number you're calling from. Are you calling for a different number? Press 1 for yes, 2 to sign up."* | `1` / `2` / `0` |
+| 2b | *(1)* *"Please enter the 10 digit phone number. Press pound when you are finished."* | the number |
+| 2c | *(found)* *"We have found your account and sent a code through text…"* → the code screen. *(not found)* *"I don't see an account for that number either"* and the number is asked for again; after two tries, the office. |
+| 2d | *(2)* *"What is the ZIP code we would deliver to? Please key in five digits."* → §4 signup | five digits |
 
-That screen is asked **once per call**, only when there is a caller ID. It exists
-because "I'm on my company phone" is the commonest reason a real subscriber
-hears "I don't see an account for this number".
-
----
+With signup switched off, 2 is the office instead, and the prompt says so.
 
 ## 2. The main menu
 
@@ -173,6 +169,9 @@ screen and `flow.max_call_minutes` (20) for the call.
 | a transfer with no words and no log | a reason, a log line, an alert if it cannot connect |
 | a caller forwarded into a closed office | the after-hours menu |
 | a 30-second silence while a code is sent | *"One moment, I am sending that now"* |
+| a greeting and a star hint before the language menu | the menu is the first thing heard |
+| a channel question before the code | the lookup goes straight to a text message |
+| *"is this the number on your account?"* as a separate screen | one question: different number, or sign up |
 | a card changed the moment it was chosen | `1` use that card · `2` back, nothing charged |
 
 ---
