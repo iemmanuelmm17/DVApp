@@ -1352,47 +1352,96 @@ check('and the start time is only set once', (int)($sim->state()['call_started']
 // flow builds therefore has to put all of its words in one <Say> (or one
 // <Play>) per Gather.
 // ===========================================================================
-function gatherBodies(string $xml): array
-{
-    preg_match_all('#<Gather[^>]*>(.*?)</Gather>#s', $xml, $m);
-    return $m[1];
-}
-
-function verbCount(string $body): int
-{
-    preg_match_all('#<(?:Say|Play)\b#', $body, $m);
-    return count($m[0]);
-}
-
-/** No Gather in this response says its piece in more than one verb. */
+/** The screen says everything it says inside the one Gather it listens on. */
 function oneVoicePerGather(string $name, string $xml): void
 {
-    $bodies = gatherBodies($xml);
-    $worst = 0;
-    $worstBody = '';
-    foreach ($bodies as $body) {
-        $n = verbCount($body);
-        if ($n > $worst) {
-            $worst = $n;
-            $worstBody = $body;
-        }
-    }
-    check($name, $bodies !== [] && $worst === 1, $worst . ' verbs: ' . substr($worstBody, 0, 200));
+    $shape = gatherShape($xml);
+    check($name, $shape['gathers'] === 1 && $shape['outside'] === 0, json_encode($shape) . ' :: ' . substr($xml, 0, 300));
 }
 
 $sim = signupSim();
 $sim->dtmf('7');
 $sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('David Klein');
+$sim->dtmf('1');
+$sim->dtmf('7185550100');
+$sim->dtmf('1');
+$sim->speech('david at example dot com');
+$sim->dtmf('1');                       // the read-back is right
+$sim->speech('1312 50th street');
+$sim->speech('skip');
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD', 'start' => '2026-12-07']));
+$xml = $sim->speech('skip');           // no promo code
+eq('the promo answer leads to the terms', 'signup_terms', nextStep($xml));
+check('the terms name where the confirmation goes', str_contains($sim->turn, 'confirmation will go to'), $sim->turn);
+check('and the address is spelled, not run together', str_contains($sim->turn, 'd a v i d'), $sim->turn);
+check('the terms are still said', str_contains(strtolower($sim->turn), 'canceled'), $sim->turn);
+
+// With no email there is no line to say, and the screen is unchanged.
+$sim = signupSim();
+$sim->dtmf('7');
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('David Klein');
+$sim->dtmf('1');
+$sim->dtmf('7185550100');
+$sim->dtmf('1');
+$sim->speech('skip');
+$sim->speech('1312 50th street');
+$sim->speech('skip');
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD', 'start' => '2026-12-07']));
+$sim->speech('skip');
+check('with no email nothing is promised to one', !str_contains($sim->turn, 'confirmation will go to'), $sim->turn);
+
+
+// ===========================================================================
+// 26. A call that has gone on long enough is finished by a person
+// ===========================================================================
+$sim = new Sim(['flow' => ['max_call_minutes' => 5]]);
+$sim->store->save($sim->key, [
+    'step' => 'main_menu', 'language' => 'en', 'ani' => '7185550199',
+    'customer_id' => 12345, 'call_started' => time() - 400,   // 6m 40s
+]);
+$xml = $sim->dtmf('9');   // page two: no API call, so the budget is the only reason to hand over
+check('past the budget the call is handed over', hasForward($xml), $xml);
+check('and the caller is told why', str_contains(said($xml), 'been on the line a while'), said($xml));
+check('the office line is still played', str_contains(said($xml), 'office'), said($xml));
+
+// Inside the budget nothing changes.
+$sim = new Sim(['flow' => ['max_call_minutes' => 5]]);
+$sim->store->save($sim->key, [
+    'step' => 'main_menu', 'language' => 'en', 'ani' => '7185550199',
+    'customer_id' => 12345, 'call_started' => time() - 60,
+]);
+$xml = $sim->dtmf('9');
+check('inside the budget the menu still works', !hasForward($xml), $xml);
+check('and the start time is only set once', (int)($sim->state()['call_started'] ?? 0) <= time());
+
+
+// ===========================================================================
+// 27. One Gather, one thing said
+// A Gather whose body is several <Say> verbs is unplayable on a platform that
+// plays only the first verb of a Gather: the caller hears "These are the plans
+// in your area." and then nothing, and the plans never come. Every screen this
+// flow builds therefore has to put all of its words in one <Say> (or one
+// <Play>) per Gather.
+// ===========================================================================
+$sim = signupSim();
+$sim->dtmf('7');
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
 // The plans screen: header, four plans and the prompt, all in one Gather.
 $xml = $sim->dtmf('11219');
-oneVoicePerGather('the plan list is said as one sentence, not four', $xml);
+oneVoicePerGather('the plan list is said inside the Gather that answers it', $xml);
 check('and it still names every plan', substr_count(said($xml), 'dollars') === 4, said($xml));
 check('and ends with the question', str_ends_with(said($xml), 'Press the number of the plan you would like.'), said($xml));
 
 // The name read-back: read-back plus question in one Gather.
 $xml = $sim->dtmf('2');
 $xml = $sim->speech('David Klein');
-oneVoicePerGather('the name read-back and its question are said as one', $xml);
+oneVoicePerGather('the name read-back and its question are inside the Gather', $xml);
 check('the read-back is actually spoken, not just the question', str_contains(said($xml), 'David Klein'), said($xml));
 
 // The start-week list, when the install asks which week: same shape.
@@ -1401,13 +1450,13 @@ $sim->dtmf('7');
 $sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
 $sim->dtmf('11219');
 $xml = $sim->dtmf('2');
-oneVoicePerGather('the start-week list is said as one sentence, not four', $xml);
+oneVoicePerGather('the start-week list is said inside the Gather', $xml);
 check('and it names a week with its date', str_contains(said($xml), 'week of'), said($xml));
 check('and it ends with the week question', str_contains(said($xml), 'Press the number of the week'), said($xml));
 
 // And going back to the plans (9) rebuilds the same single sentence.
 $xml = $sim->dtmf('9');
-oneVoicePerGather('re-reading the plans is still one sentence', $xml);
+oneVoicePerGather('re-reading the plans is still inside the Gather', $xml);
 check('the re-read list is not empty', str_contains(said($xml), 'These are the plans in your area'), said($xml));
 
 // "Add a subscription" reads its list the same way.
@@ -1415,7 +1464,7 @@ $sim = new Sim();
 $sim->dtmf('6');
 $sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
 $xml = $sim->dtmf('11219');
-oneVoicePerGather('the add-a-subscription plan list is one sentence too', $xml);
+oneVoicePerGather('the add-a-subscription plan list is inside the Gather too', $xml);
 check('and it names the plans', str_contains(said($xml), 'dollars'), said($xml));
 
 // A script row with no text must never be played as silence.
@@ -1441,7 +1490,7 @@ $store->save($key, ['step' => 'signup_zip', 'language' => 'en', 'ani' => '718555
 $api->queue('zones/11219', StubApi::ok(zonePayload()));
 $xml = $flow->handle(['OrigCallID' => 'test-missing-keys', 'NmsAni' => '7185550199', 'Digits' => '11219']);
 check('a missing prompt key is read out, not dropped', str_contains(said($xml), 'signup_plans_header'), said($xml));
-oneVoicePerGather('and a screen of missing keys is still one verb', $xml);
+oneVoicePerGather('and a screen of missing keys is still answerable', $xml);
 
 // A row with no text at all used to play an empty <Say>: nothing heard. The
 // caller must still hear the question, so the blank row falls back to the
@@ -1466,7 +1515,7 @@ $store2->save($key2, ['step' => 'signup_zip', 'language' => 'yi', 'ani' => '7185
 $api2->queue('zones/11219', StubApi::ok(zonePayload()));
 $xml = $flow2->handle(['OrigCallID' => 'test-blank-row', 'NmsAni' => '7185550199', 'Digits' => '11219']);
 check('a blank prompt row still asks the question', str_contains(said($xml), 'Press the number of the plan you would like.'), said($xml));
-oneVoicePerGather('and a screen with one blank row is still one verb', $xml);
+oneVoicePerGather('and a screen with one blank row is still answerable', $xml);
 
 // ===========================================================================
 // 28. The multi-account screen is one sentence
@@ -1495,9 +1544,46 @@ $sim->api->queue('verifications/v-1/check', StubApi::ok([
 $xml = $sim->dtmf('1');
 $xml = $sim->dtmf('123456');
 eq('a phone with two accounts is asked which one', 'choose_customer', nextStep($xml));
-oneVoicePerGather('the two-account screen is one sentence', $xml);
+oneVoicePerGather('the two-account screen is answerable', $xml);
 check('and it says both accounts in that one sentence', str_contains(said($xml), 'David Klein') && str_contains(said($xml), 'Sarah Klein'), said($xml));
 check('and it still thanks the caller', str_contains(said($xml), 'verified'), said($xml));
 check('the options are offered after the question, not before', strpos(said($xml), 'more than one account') < strpos(said($xml), 'David Klein'), said($xml));
+
+// ===========================================================================
+// 29. A re-ask must be answerable while it is being said
+// The report: "name has been confirmed, pressed # but it didn't recognize it;
+// then it repeated the name and press 1 to confirm, but it didn't recognize it
+// either." The re-ask was said BEFORE the <Gather>, so the apology and the
+// read-back played as their own turn and the key pressed during them never
+// reached us (the log shows digits_len 0 twice).
+// ===========================================================================
+$sim = signupSim();
+$sim->dtmf('7');
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$xml = $sim->speech('Peter Thompson');
+$xml = $sim->dtmf('5');   // not 1, not 2: the screen re-asks
+eq('an unknown key re-asks the name', 'signup_name_confirm', nextStep($xml));
+oneVoicePerGather('the re-ask is inside the Gather, so the answer is heard', $xml);
+check('and the apology is said there too', str_contains(said($xml), 'did not understand'), said($xml));
+check('and the name is read back again', str_contains(said($xml), 'Peter Thompson'), said($xml));
+check('and the question is the last thing said', str_ends_with(said($xml), 'Press 1 if that is right, or 2 to say it again.'), said($xml));
+// The key that answers the re-ask now works, first press.
+$xml = $sim->dtmf('1');
+eq('one press answers the re-ask', 'signup_phone', nextStep($xml));
+
+// The same shape on the language screen, the very first thing a caller hears.
+$sim = new Sim();
+$sim->store->save($sim->key, ['step' => 'language', 'language' => '', 'ani' => '7185550199']);
+$xml = $sim->dtmf('7');   // no such language
+oneVoicePerGather('an unknown language is re-asked inside the Gather', $xml);
+check('and it says why', str_contains(said($xml), 'did not understand'), said($xml));
+check('and the menu itself follows', str_contains(said($xml), 'Press 1 for English'), said($xml));
+
+// A hand-over has no Gather to answer, so its lines may stand in front.
+$sim = new Sim();
+$xml = $sim->dtmf('0');
+check('a hand-over still says what it says', str_contains(said($xml), 'office'), said($xml));
 
 done();

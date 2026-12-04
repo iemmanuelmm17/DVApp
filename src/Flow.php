@@ -829,7 +829,7 @@ final class Flow
         }
         // State is closed and removed centrally in handle() as soon as the
         // response contains <Forward> or <Hangup>.
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -852,7 +852,7 @@ final class Flow
         $lang = (string)($state['language'] ?? $this->config->defaultLanguageKey());
         $verbs = [$this->say('goodbye', $lang), $this->xml->hangup()];
         // State is closed and removed centrally in handle().
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -865,7 +865,7 @@ final class Flow
         $logFile = (string)$this->config->get('logging.ivr_log', 'ivr.log');
         $state = $this->state->load($key) ?? [];
         if ($state === []) {
-            return $this->xml->response([$this->xml->hangup()]);
+            return $this->respond([$this->xml->hangup()]);
         }
         $record = is_array($state['charge_in_flight'] ?? null) ? $state['charge_in_flight'] : [];
         if ($record !== []) {
@@ -875,7 +875,7 @@ final class Flow
             $this->closeSession($state);
         }
         $this->state->delete($key);
-        return $this->xml->response([$this->xml->hangup()]);
+        return $this->respond([$this->xml->hangup()]);
     }
 
     /** @param array<string,mixed> $state */
@@ -1244,6 +1244,17 @@ final class Flow
         return $xml;
     }
 
+    /**
+     * The one way a response leaves this class: the screen is rearranged into
+     * the shape every caller can answer -- a single <Gather> holding all of the
+     * screen's talk -- before it is rendered.
+     * @param list<string> $verbs
+     */
+    private function respond(array $verbs): string
+    {
+        return $this->xml->response($this->xml->insideGather($verbs));
+    }
+
     /** @param array<string,mixed> $state */
     private function save(array $state, string $step, string $key): void
     {
@@ -1287,7 +1298,7 @@ final class Flow
         // (An install that wants a greeting at the top of the call can add it
         // back in the admin's script editor; this flow does not play one.)
         $verbs[] = $this->gatherDtmf('language', '1', 'language_menu', $lang, ['options' => $this->languageMenuOptions()]);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -1349,7 +1360,7 @@ final class Flow
         $prompt = $this->signupEnabled() ? 'not_customer_prompt' : 'not_customer_prompt_office';
         $verbs[] = $this->gatherDtmf('not_customer', '1', $prompt, $lang);
 
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -1373,7 +1384,7 @@ final class Flow
         $this->save($state, 'after_hours', $key);
         $verbs[] = $this->gatherDtmf('after_hours', '1', 'after_hours_prompt', $lang);
 
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -1383,7 +1394,7 @@ final class Flow
         if ($digits === '1') {
             $state['after_hours_mode'] = 'message';
             $this->save($state, 'after_hours_message', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('after_hours_message_intro', $lang),
                 $this->gatherSpeech('after_hours_message', 'after_hours_message_prompt', $lang),
             ]);
@@ -1398,7 +1409,7 @@ final class Flow
             return $this->transfer($state, $key, 'after hours: caller asked for the office', true);
         }
         $this->save($state, 'after_hours', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('invalid_input', $lang),
             $this->gatherDtmf('after_hours', '1', 'after_hours_prompt', $lang),
         ]);
@@ -1416,7 +1427,7 @@ final class Flow
         $message = trim($speech);
         if ($message === '') {
             $this->save($state, 'after_hours_message', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('after_hours_message_empty', $lang),
                 $this->gatherSpeech('after_hours_message', 'after_hours_message_prompt', $lang),
             ]);
@@ -1435,7 +1446,7 @@ final class Flow
             ],
             'info'
         );
-        return $this->xml->response([
+        return $this->respond([
             $this->say('after_hours_message_thanks', $lang),
             $this->xml->hangup(),
         ]);
@@ -1450,7 +1461,7 @@ final class Flow
     {
         $lang = (string)$state['language'];
         $this->save($state, 'after_hours_callback', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('after_hours_callback_intro', $lang),
             $this->say('after_hours_callback_prompt', $lang),
             $this->gatherDtmf('after_hours_callback', '10', 'after_hours_callback_key', $lang),
@@ -1467,7 +1478,7 @@ final class Flow
         }
         $state['callback_number'] = $number;
         $this->save($state, 'after_hours_callback_confirm', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('after_hours_callback_confirm', '1', 'after_hours_callback_readback', $lang, [
                 'number' => $this->speakDigits($number),
             ]),
@@ -1484,7 +1495,7 @@ final class Flow
         }
         if ($digits !== '1') {
             $this->save($state, 'after_hours_callback_confirm', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('after_hours_callback_confirm', '1', 'after_hours_callback_readback', $lang, [
                     'number' => $this->speakDigits((string)($state['callback_number'] ?? '')),
@@ -1506,7 +1517,7 @@ final class Flow
             ],
             'info'
         );
-        return $this->xml->response([
+        return $this->respond([
             $this->say('after_hours_callback_thanks', $lang),
             $this->xml->hangup(),
         ]);
@@ -1528,7 +1539,7 @@ final class Flow
             $state['other_phone_tries'] = 0;
             $state['other_phone_partial'] = '';
             $this->save($state, 'other_phone', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherPhone('other_phone_prompt', $lang),
             ]);
         }
@@ -1539,7 +1550,7 @@ final class Flow
             return $this->signupEnabled() ? $this->startSignup($state, $key) : $this->transfer($state, $key);
         }
         $this->save($state, 'not_customer', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('invalid_input', $lang),
             $this->gatherDtmf('not_customer', '1', $this->signupEnabled() ? 'not_customer_prompt' : 'not_customer_prompt_office', $lang),
         ]);
@@ -1570,7 +1581,7 @@ final class Flow
             $state['other_phone_partial'] = $combined;
             $remaining = (string)(10 - strlen($combined));
             $this->save($state, 'other_phone', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherPhone('other_phone_prompt', $lang, $remaining),
             ]);
         }
@@ -1578,7 +1589,7 @@ final class Flow
         $state['other_phone_partial'] = '';
         if (!preg_match('/^\d{10}$/', $number)) {
             $this->save($state, 'other_phone', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherPhone('other_phone_prompt', $lang),
             ]);
@@ -1597,7 +1608,7 @@ final class Flow
             }
             if ($tries >= max(1, (int)$this->config->get('flow.max_phone_tries', 2))) {
                 $this->save($state, 'transfer', $key);
-                return $this->xml->response([
+                return $this->respond([
                     $this->say('other_phone_not_found', $lang),
                     $this->xml->wait('1'),
                     $this->say('transfer_to_office', $lang),
@@ -1605,7 +1616,7 @@ final class Flow
                 ]);
             }
             $this->save($state, 'other_phone', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('other_phone_not_found', $lang),
                 $this->gatherPhone('other_phone_prompt', $lang),
             ]);
@@ -1640,7 +1651,7 @@ final class Flow
         $state['verify_email'] = '';
         $this->save($state, 'verify_email', $key);
         $lead[] = $this->gatherSpeech('verify_email', 'verify_email_prompt', $lang);
-        return $this->xml->response($lead);
+        return $this->respond($lead);
     }
 
     /** @param array<string,mixed> $state */
@@ -1649,7 +1660,7 @@ final class Flow
         $lang = (string)$state['language'];
         if (trim($speech) === '') {
             $this->save($state, 'verify_email', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('didnt_catch', $lang),
                 $this->gatherSpeech('verify_email', 'verify_email_prompt', $lang),
             ]);
@@ -1665,7 +1676,7 @@ final class Flow
         $email = $this->normaliseEmail($speech);
         if ($email === '') {
             $this->save($state, 'verify_email', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('contact_email_invalid', $lang),
                 $this->gatherSpeech('verify_email', 'verify_email_prompt', $lang),
             ]);
@@ -1674,7 +1685,7 @@ final class Flow
         // sent to it: it is dropped as soon as the code is out.
         $state['verify_email'] = $email;
         $this->save($state, 'verify_email_confirm', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('verify_email_confirm', '1', 'verify_email_readback', $lang, [
                 'email' => $this->spellOut($email),
             ]),
@@ -1699,7 +1710,7 @@ final class Flow
         }
         if ($digits !== '1') {
             $this->save($state, 'verify_email_confirm', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('verify_email_confirm', '1', 'verify_email_readback', $lang, [
                     'email' => $this->spellOut($email),
@@ -1735,7 +1746,7 @@ final class Flow
                 'timeout' => '3',
                 'bargein' => 'false',
             ]);
-            return $this->xml->response($verbs);
+            return $this->respond($verbs);
         }
 
         // A verification code is only sent a few times per call. The API also
@@ -1833,7 +1844,7 @@ final class Flow
             // call on one bad request.
             $state['verification_channel'] = $channel;
             $this->save($state, 'verify_retry', $key);
-            return $this->xml->response(array_merge($lead, [
+            return $this->respond(array_merge($lead, [
                 $this->say('verification_retry', $lang),
                 $this->gatherDtmf('verify_retry', '1', 'verification_retry_prompt', $lang),
             ]));
@@ -1852,7 +1863,7 @@ final class Flow
         // Wrong-code attempts are counted across resends (see stepEnterCode).
         $this->save($state, 'enter_code', $key);
         $prompt = $channel === 'email' ? 'verification_sent_email' : 'verification_sent_sms';
-        return $this->xml->response(array_merge($lead, [
+        return $this->respond(array_merge($lead, [
             $this->say($prompt, $lang),
             $this->gatherCode((string)$this->config->get('flow.verification_code_length', 6), 'enter_code', $lang),
         ]));
@@ -1897,7 +1908,7 @@ final class Flow
         }
         if (!isset($kinds[$digits])) {
             $this->save($state, 'delivery_issue', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('delivery_issue', '1', 'delivery_issue_prompt', $lang),
             ]);
@@ -1937,7 +1948,7 @@ final class Flow
             return $this->sendCode($state, (string)($state['verification_channel'] ?? 'phone'), $key, '', [], 'deferred');
         }
         $this->save($state, 'verify_retry', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('invalid_input', $lang),
             $this->gatherDtmf('verify_retry', '1', 'verification_retry_prompt', $lang),
         ]);
@@ -1987,7 +1998,7 @@ final class Flow
                 return $this->blockedResponse($state, $key, 'verification_too_many');
             }
             $this->save($state, 'transfer', $key);
-            return $this->xml->response(array_merge($lead, [
+            return $this->respond(array_merge($lead, [
                 $this->say('verification_failed', $lang),
                 $this->officeTransferVerb($lang),
                 $this->transferNumberVerb(),
@@ -2000,7 +2011,7 @@ final class Flow
         $state['code_buffer'] = '';
         $this->save($state, 'enter_code', $key);
         $prompt = $channel === 'email' ? 'verification_sent_email' : 'verification_sent_sms';
-        return $this->xml->response(array_merge($lead, [
+        return $this->respond(array_merge($lead, [
             $this->say($prompt, $lang),
             $this->gatherCode($codeLength, 'enter_code', $lang),
         ]));
@@ -2026,7 +2037,7 @@ final class Flow
         if ($typed === '') {
             $codeLength = (string)$this->config->get('flow.verification_code_length', 6);
             $this->save($state, 'code_retry', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherDtmf('code_retry', $codeLength, 'code_resend_offer', $lang),
             ]);
         }
@@ -2056,7 +2067,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             // would loop forever, so offer a real way forward.
             $state['verification_channel'] = (string)($state['verification_channel'] ?? 'phone');
             $this->save($state, 'verify_retry', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('enter_code_missing', $lang),
                 $this->gatherDtmf('verify_retry', '1', 'verification_retry_prompt', $lang),
             ]);
@@ -2072,13 +2083,13 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             // Silence at the code screen is not a wrong code: ask again, and
             // say that 1 sends a new one (only here, with no digits buffered).
             $this->save($state, 'code_retry', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherDtmf('code_retry', $codeLength, 'code_resend_offer', $lang),
             ]);
         }
         if (!preg_match('/^\d+$/', $typed)) {
             $this->save($state, 'enter_code', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherCode($codeLength, 'enter_code', $lang),
             ]);
@@ -2101,7 +2112,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                     'digits' => strlen($code),
                     'needed' => $needed,
                 ]);
-                return $this->xml->response([
+                return $this->respond([
                     $this->say('enter_code_partial', $lang, [
                         'count' => (string)strlen($code),
                         'length' => (string)$needed,
@@ -2133,7 +2144,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                 $this->save($state, 'choose_customer', $key);
                 // One screen, one sentence: the thanks and the list are said
                 // by the same <Say>, in the order the caller answers them.
-                return $this->xml->response([
+                return $this->respond([
                     $this->xml->gather(
                         $this->xml->actionUrl('choose_customer'),
                         $this->gatherAttrs('choose_customer', '1', $lang),
@@ -2169,7 +2180,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             // One key to a new code, offered only here — never during entry,
             // where any digit would collide with the code itself.
             $this->save($state, 'code_retry', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('wrong_code', $lang, ['attempts_left' => $left]),
                 $this->gatherDtmf('code_retry', $codeLength, 'code_resend_offer', $lang),
             ]);
@@ -2201,7 +2212,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             $options[] = ($i + 1) . ', ' . (string)($customer['name'] ?? '');
         }
         $this->save($state, 'choose_customer', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('invalid_input', $lang),
             $this->gatherDtmf('choose_customer', '1', 'choose_customer', $lang, ['options' => implode('. ', $options)]),
         ]);
@@ -2281,7 +2292,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         }
         $this->save($state, 'main_menu', $key);
         $verbs[] = $this->gatherDtmf('main_menu', '1', 'main_menu_more_line', $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -2294,7 +2305,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         }
         $this->save($state, 'menu_more', $key);
         $verbs[] = $this->gatherDtmf('menu_more', '1', 'main_menu_back_line', $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -2375,7 +2386,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             // exactly that. Previously the line invited the office, which
             // arrived there with no record of what had gone wrong.
             $this->save($state, 'delivery_issue', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherDtmf('delivery_issue', '1', 'delivery_issue_prompt', $lang),
             ]);
         }
@@ -2386,7 +2397,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             return $this->transfer($state, $key);
         }
         $this->save($state, 'main_menu', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('invalid_input', $lang),
             $this->gatherDtmf('main_menu', '1', 'main_menu_more_line', $lang),
         ]);
@@ -2403,7 +2414,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
     {
         $lang = (string)$state['language'];
         $this->save($state, 'goodbye', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('cancel_office', $lang),
             $this->xml->wait('1'),
             $this->say('transfer_to_office', $lang),
@@ -2452,7 +2463,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             // The gather below answers to `back`, so that is the saved step:
             // the step in the state is what runs, not the URL.
             $this->save($state, 'back', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('no_subscriptions', $lang),
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);
@@ -2477,7 +2488,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         $numDigits = count($subs) > 9 ? '2' : '1';
         $verbs[] = $this->gatherDtmf('sub_select', $numDigits, $hasEnded ? 'subscription_select_ended' : 'subscription_select', $lang);
         $this->save($state, 'sub_select', $key);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** Plan name from a subscription (defensive: API shape may vary). */
@@ -2610,7 +2621,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             $verbs[] = $this->say('transfer_to_office', $lang);
             $verbs[] = $this->transferNumberVerb();
             $this->save($state, 'transfer', $key);
-            return $this->xml->response($verbs);
+            return $this->respond($verbs);
         }
         $data = is_array($res['data']) ? $res['data'] : [];
         $state['has_email_on_file'] = (bool)($data['has_email_on_file'] ?? false);
@@ -2670,7 +2681,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         $ended = array_slice($subs, $from);
         if ($ended === []) {
             $this->save($state, 'sub_select', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('no_subscriptions', $lang),
                 $this->gatherDtmf('sub_select', '1', 'subscription_select', $lang),
             ]);
@@ -2686,7 +2697,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         }
         $verbs[] = $this->gatherDtmf('sub_select', '1', 'subscription_select', $lang);
         $this->save($state, 'sub_select', $key);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -2703,7 +2714,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         $index = (int)$digits - 1;
         if (!isset($subs[$index])) {
             $this->save($state, 'sub_select', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('subscription_not_found', $lang),
                 $this->gatherDtmf('sub_select', count($subs) > 9 ? '2' : '1', 'subscription_select', $lang),
             ]);
@@ -2714,7 +2725,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             $state['address_draft'] = [];
             $state['address_mode'] = 'change';
             $this->save($state, 'addr_zip', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('address_start', $lang),
                 $this->gatherDtmf('addr_zip', '5', 'address_zip_prompt', $lang),
             ]);
@@ -2919,7 +2930,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         // instead of dropping the caller back to the main menu.
         if ($this->needsRenewalFirst($sub)) {
             $this->save($state, 'renew_now', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say($detailKey, $lang, $vars),
                 $this->gatherDtmf('renew_now', '1', 'renew_now_prompt', $lang, $vars),
             ]);
@@ -2935,7 +2946,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             $verbs[] = $renewLine;
         }
         $verbs[] = $this->gatherDtmf('sub_action', '1', $this->subActionMenuKey($sub), $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -2996,10 +3007,10 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                 $verbs[] = $renewLine;
             }
             $verbs[] = $this->gatherDtmf('sub_action', '1', $this->subActionMenuKey($sub), $lang);
-            return $this->xml->response($verbs);
+            return $this->respond($verbs);
         }
         $this->save($state, 'renew_now', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('invalid_input', $lang),
             $this->gatherDtmf('renew_now', '1', 'renew_now_prompt', $lang),
         ]);
@@ -3038,7 +3049,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         $this->save($state, 'goodbye', $key);
         // Only quote a price when the API gave us one.
         $prompt = ($vars['price'] !== '') ? 'renew_now_transfer' : 'renew_now_transfer_simple';
-        return $this->xml->response([
+        return $this->respond([
             $this->say($prompt, $lang, $vars),
             $this->transferNumberVerb(),
         ]);
@@ -3067,7 +3078,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         }
         // Replay the menu after the description so the caller isn't stranded.
         $verbs[] = $this->gatherDtmf('sub_action', '1', $this->subActionMenuKey($sub), $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -3091,7 +3102,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $state['address_draft'] = [];
             $state['address_mode'] = 'change';
             $this->save($state, 'addr_zip', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('address_start', $lang),
                 $this->gatherDtmf('addr_zip', '5', 'address_zip_prompt', $lang),
             ]);
@@ -3115,7 +3126,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
                     $verbs[] = $this->say('renewal_not_allowed', $lang);
                 }
                 $verbs[] = $this->gatherDtmf('sub_action', '1', $this->subActionMenuKey($sub), $lang);
-                return $this->xml->response($verbs);
+                return $this->respond($verbs);
             }
             return $this->showRenewal($state, $key);
         }
@@ -3124,7 +3135,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         }
         if ($digits !== '5' && $digits !== '') {
             $this->save($state, 'sub_action', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('sub_action', '1', $this->subActionMenuKey($sub), $lang),
             ]);
@@ -3166,7 +3177,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $verbs[] = $this->say('add_gift_line', $lang);
         }
         $verbs[] = $this->gatherDtmf('add_zip', '5', 'add_zip_prompt', $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -3179,7 +3190,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         }
         if (!preg_match('/^\d{5}$/', $digits)) {
             $this->save($state, 'add_zip', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('add_zip', '5', 'add_zip_prompt', $lang),
             ]);
@@ -3252,7 +3263,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $this->planLines($plans, 'add_plans_header', 'add_plan_prompt', $lang)
         );
         $this->save($state, 'add_plan', $key);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -3359,7 +3370,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $index = (int)$digits - 1;
         if (!isset($plans[$index])) {
             $this->save($state, 'add_plan', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('add_plan', '1', 'add_plan_prompt', $lang),
             ]);
@@ -3371,7 +3382,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if ($this->shouldAskStart($state)) {
             return $this->showAddStart($state, $key);
         }
-        return $this->xml->response($this->beginAddAddress($state, $key));
+        return $this->respond($this->beginAddAddress($state, $key));
     }
 
     /**
@@ -3433,7 +3444,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $this->startWeekLines($weeks, $lang, 'add_start_header', 'add_start_prompt')
         )];
         $this->save($state, 'add_start', $key);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -3456,7 +3467,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $index = (int)$digits - 1;
         if (!isset($weeks[$index])) {
             $this->save($state, 'add_start', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('add_start', '1', 'add_start_prompt', $lang),
             ]);
@@ -3467,7 +3478,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $verbs[] = $verb;
         }
         $this->save($state, 'addr_line1', $key);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -3511,7 +3522,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $this->planLines($plans, 'add_plans_header', 'add_plan_prompt', $lang)
         )];
         $this->save($state, 'add_plan', $key);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -3555,7 +3566,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             // The address is the part the caller can fix, so ask for it again
             // instead of ending the call.
             $this->save($state, 'addr_line1', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('add_quote_failed', $lang, ['message' => (string)($res['error']['message'] ?? '')]),
                 $this->gatherSpeech('addr_line1', 'address_line1_prompt', $lang),
             ]);
@@ -3824,7 +3835,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $prompt = $quote['card'] === '' ? 'add_confirm_prompt_generic' : 'add_confirm_prompt';
         $verbs[] = $this->gatherDtmf('add_confirm', '1', $prompt, $lang, ['card' => (string)$quote['card']]);
         $this->save($state, 'add_confirm', $key);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @return array<string,string> */
@@ -3994,7 +4005,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         }
         $verbs[] = $this->gatherDtmf('add_card', '1', 'add_card_menu', $lang);
         $this->save($state, 'add_card', $key);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -4027,7 +4038,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $index = (int)$digits - 1;
         if (!isset($options[$index])) {
             $this->save($state, 'add_card', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('add_card', '1', 'add_card_menu', $lang),
             ]);
@@ -4114,7 +4125,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $state['card_after'] = $after;
         $this->save($state, 'card_number', $key);
         $verbs[] = $this->gatherCardDigits('card_number', 'card_number_prompt', $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -4149,7 +4160,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         }
         $vars['attempts_left'] = (string)max(0, $max - $attempts);
         $this->save($state, $step, $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say($sayKey, $lang, $vars),
             $this->gatherCardDigits($step, $promptKey, $lang),
         ]);
@@ -4169,7 +4180,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         // The "I cannot take a card on the phone" prompts belong to the transfer
         // path; when the caller can add one, say only what is missing.
         $lead = $reason === 'add_card_expired' ? 'card_offer_expired' : 'card_offer_none';
-        return $this->xml->response([
+        return $this->respond([
             $this->say($lead, $lang),
             $this->gatherDtmf('card_offer', '1', 'card_offer_prompt', $lang),
         ]);
@@ -4188,7 +4199,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if ($digits === '0' || $digits === '9') {
             return $this->transfer($state, $key);
         }
-        return $this->xml->response([
+        return $this->respond([
             $this->say('invalid_input', $lang),
             $this->gatherDtmf('card_offer', '1', 'card_offer_prompt', $lang),
         ]);
@@ -4227,7 +4238,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             ]
         );
         $this->save($state, 'card_expiry', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherCardDigits('card_expiry', 'card_expiry_prompt', $lang, '4'),
         ]);
     }
@@ -4265,7 +4276,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         }
         if ((bool)$this->config->get('cards.require_cvv', false)) {
             $this->save($state, 'card_cvv', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherCardDigits('card_cvv', $this->cvvPromptKey((string)($entry['brand'] ?? '')), $lang, '4', ['brand' => (string)($entry['brand'] ?? '')]),
             ]);
         }
@@ -4599,7 +4610,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $card = (string)($quote['card'] ?? '');
             $prompt = $card === '' ? 'add_confirm_prompt_generic' : 'add_confirm_prompt';
             $this->save($state, 'add_confirm', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('add_confirm', '1', $prompt, $lang, ['card' => $card]),
             ]);
@@ -4646,7 +4657,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
                     'cycle_id' => $cycleId,
                 ]);
                 $this->save($state, 'back', $key);
-                return $this->xml->response([
+                return $this->respond([
                     $this->say('add_failed', $lang, ['message' => (string)($fresh['error']['message'] ?? '')]),
                     $this->gatherDtmf('back', '1', 'back_menu', $lang),
                 ]);
@@ -4783,7 +4794,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             }
             $verbs[] = $this->say($this->addDatesScript('add_success', $done), $lang, $vars);
             $verbs[] = $this->gatherDtmf('back', '1', 'back_menu', $lang);
-            return $this->xml->response($verbs);
+            return $this->respond($verbs);
         }
 
         // A definite answer ends this attempt and uses the key up.
@@ -4825,7 +4836,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
                 'idempotency' => $idempotencyKey,
             ]);
             $this->save($state, 'goodbye', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('add_pending', $lang),
                 $this->officeTransferVerb($lang),
                 $this->transferNumberVerb(),
@@ -4853,7 +4864,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $state['add_plans'] = [];
             $state['add_cycle'] = [];
             $this->save($state, 'goodbye', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('add_unconfirmed', $lang),
                 $this->xml->wait('1'),
                 $this->say('transfer_to_office', $lang),
@@ -4897,7 +4908,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         }
 
         $this->save($state, 'back', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('add_failed', $lang, ['message' => (string)($res['error']['message'] ?? '')]),
             $this->gatherDtmf('back', '1', 'back_menu', $lang),
         ]);
@@ -4972,7 +4983,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $lang = (string)$state['language'];
         if (!preg_match('/^\d{5}$/', $digits)) {
             $this->save($state, 'addr_zip', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('addr_zip', '5', 'address_zip_prompt', $lang),
             ]);
@@ -5021,7 +5032,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $verbs[] = $this->say('address_zip_unknown', $lang);
         }
         $verbs[] = $this->gatherSpeech('addr_line1', 'address_line1_prompt', $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -5030,7 +5041,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $lang = (string)$state['language'];
         if (trim($speech) === '') {
             $this->save($state, 'addr_line1', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherSpeech('addr_line1', 'address_line1_prompt', $lang),
             ]);
@@ -5039,7 +5050,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $draft['address_line_1'] = trim($speech);
         $state['address_draft'] = $draft;
         $this->save($state, 'addr_line2', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherSpeech('addr_line2', 'address_line2_prompt', $lang),
         ]);
     }
@@ -5061,7 +5072,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $lang = (string)$state['language'];
         if (trim($speech) === '') {
             $this->save($state, 'addr_city', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherSpeech('addr_city', 'address_city_prompt', $lang),
             ]);
@@ -5079,7 +5090,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $value = strtoupper(trim($speech));
         if (!preg_match('/^[A-Z]{2}$/', $value)) {
             $this->save($state, 'addr_state', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherSpeech('addr_state', 'address_state_prompt', $lang),
             ]);
@@ -5101,13 +5112,13 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $draft = is_array($state['address_draft'] ?? null) ? $state['address_draft'] : [];
         if (trim((string)($draft['city'] ?? '')) === '') {
             $this->save($state, 'addr_city', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherSpeech('addr_city', 'address_city_prompt', $lang),
             ]);
         }
         if (trim((string)($draft['state'] ?? '')) === '') {
             $this->save($state, 'addr_state', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherSpeech('addr_state', 'address_state_prompt', $lang),
             ]);
         }
@@ -5122,7 +5133,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             return $this->showSignupPromo($state, $key);
         }
         $this->save($state, 'addr_confirm', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('addr_confirm', '1', 'address_confirm', $lang, ['address' => $this->fmtAddress($draft)]),
         ]);
     }
@@ -5136,13 +5147,13 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $state['address_draft'] = [];
             $state['address_zip_known'] = false;
             $this->save($state, 'addr_zip', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherDtmf('addr_zip', '5', 'address_zip_prompt', $lang),
             ]);
         }
         if ($digits !== '1') {
             $this->save($state, 'addr_confirm', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('addr_confirm', '1', 'address_confirm', $lang, ['address' => $this->fmtAddress($draft)]),
             ]);
@@ -5161,14 +5172,14 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if (!$res['ok']) {
             $message = (string)($res['error']['message'] ?? 'Please call our office.');
             $this->save($state, 'back', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('address_failed', $lang, ['message' => $message]),
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);
         }
         $warnings = implode(' ', $res['warnings']);
         $this->save($state, 'back', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('address_done', $lang, ['warnings' => $warnings]),
             $this->gatherDtmf('back', '1', 'back_menu', $lang),
         ]);
@@ -5207,7 +5218,7 @@ private function showAutoMenu(array $state, string $key): string
             $verbs[] = $renewLine;
         }
         $verbs[] = $this->gatherDtmf('auto_menu', '1', 'auto_renew_menu', $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -5233,7 +5244,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         if ($digits !== '1' && $digits !== '2') {
             $this->save($state, 'auto_menu', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('auto_menu', '1', 'auto_renew_menu', $lang),
             ]);
@@ -5262,7 +5273,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 $state['card_attempts'] = 0;
                 $state['card_after'] = 'auto';
                 $this->save($state, 'card_number', $key);
-                return $this->xml->response([
+                return $this->respond([
                     $this->say('auto_renew_card_required', $lang),
                     $this->say('auto_renew_card_lead', $lang),
                     $this->gatherCardDigits('card_number', 'card_number_prompt', $lang),
@@ -5278,14 +5289,14 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 return $this->blockedResponse($state, $key, 'system_busy');
             }
             $this->save($state, 'back', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('auto_renew_failed', $lang, ['message' => $message]),
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);
         }
         $warnings = implode(' ', $res['warnings']);
         $this->save($state, 'back', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('auto_renew_done', $lang, ['status' => $digits === '1' ? 'on' : 'off', 'warnings' => $warnings]),
             $this->gatherDtmf('back', '1', 'back_menu', $lang),
         ]);
@@ -5327,7 +5338,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 return $this->blockedResponse($state, $key, 'system_busy');
             }
             $this->save($state, 'back', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('error_generic', $lang),
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);
@@ -5363,7 +5374,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if (!$canCharge) {
             // Read-only mode: just the quote, caller finishes in the office.
             $this->save($state, 'back', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('renewal_detail', $lang, $vars),
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);
@@ -5376,7 +5387,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $state['renewal_card'] = $card['last_four'];
         $this->save($state, 'renew_confirm', $key);
         $prompt = $card['last_four'] === '' ? 'renew_confirm_prompt_generic' : 'renew_confirm_prompt';
-        return $this->xml->response([
+        return $this->respond([
             $this->say('renewal_detail', $lang, $vars),
             $this->gatherDtmf('renew_confirm', '1', $prompt, $lang, $vars),
         ]);
@@ -5534,7 +5545,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                     return $this->blockedResponse($state, $key, 'system_busy');
                 }
                 $this->save($state, 'back', $key);
-                return $this->xml->response([
+                return $this->respond([
                     $this->say('renew_failed', $lang, ['message' => (string)($fresh['error']['message'] ?? '')]),
                     $this->gatherDtmf('back', '1', 'back_menu', $lang),
                 ]);
@@ -5643,7 +5654,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 'currency' => (string)($quote['currency'] ?? ''),
                 'warnings' => $warnings,
             ]);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('renew_success', $lang, [
                     'plan' => $this->planName($sub) !== 'your plan' ? $this->planName($sub) : (string)($quote['plan'] ?? ''),
                     'start' => $this->fmtDate((string)($sub['start'] ?? $quote['start'] ?? '')),
@@ -5675,7 +5686,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $state['renewal_key'] = '';
             $state['subscription_id'] = 0;
             $this->save($state, 'goodbye', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('renew_charged_not_saved', $lang, ['message' => (string)($res['error']['message'] ?? '')]),
                 $this->xml->wait('1'),
                 $this->say('transfer_to_office', $lang),
@@ -5707,7 +5718,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 'idempotency' => $idempotencyKey,
             ]);
             $this->save($state, 'goodbye', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('renew_pending', $lang),
                 $this->say('transfer_to_office', $lang),
                 $this->transferNumberVerb(),
@@ -5737,7 +5748,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $state['renewal_quote'] = [];
             $state['subscription_id'] = 0;
             $this->save($state, 'goodbye', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('renew_unconfirmed', $lang),
                 $this->xml->wait('1'),
                 $this->say('transfer_to_office', $lang),
@@ -5761,14 +5772,14 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 return $this->startCardEntry($state, $key, 'renew', 'renew_declined_retry');
             }
             $this->save($state, 'goodbye', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('renew_declined', $lang, ['message' => (string)($res['error']['message'] ?? '')]),
                 $this->officeTransferVerb($lang),
                 $this->transferNumberVerb(),
             ]);
         }
         $this->save($state, 'back', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('renew_failed', $lang, ['message' => (string)($res['error']['message'] ?? '')]),
             $this->gatherDtmf('back', '1', 'back_menu', $lang),
         ]);
@@ -5791,7 +5802,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $vars['card'] = $card;
         $vars['warnings'] = implode(' ', is_array($quote['warnings'] ?? null) ? $quote['warnings'] : []);
         $prompt = $card === '' ? 'renew_confirm_prompt_generic' : 'renew_confirm_prompt';
-        return $this->xml->response([
+        return $this->respond([
             $this->say($script, $lang, $vars),
             $this->say('renewal_detail', $lang, $vars),
             $this->gatherDtmf('renew_confirm', '1', $prompt, $lang, $vars),
@@ -5878,7 +5889,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             'has_transfer_number' => trim((string)$this->config->get('flow.transfer_number', '')) !== '',
         ]);
         $this->save($state, 'goodbye', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say($script, $lang, $vars),
             $this->officeTransferVerb($lang),
             $this->transferNumberVerb(),
@@ -5948,7 +5959,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $card = (string)($state['renewal_card'] ?? '');
             $prompt = $card === '' ? 'renew_confirm_prompt_generic' : 'renew_confirm_prompt';
             $this->save($state, 'renew_confirm', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('renew_confirm', '1', $prompt, $lang, ['card' => $card]),
             ]);
@@ -6061,7 +6072,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $verbs[] = $this->gatherDtmf('card_choose', '1', $this->cardChoosePrompt($choices['cards'] !== [], $lang), $lang, [
             'last' => (string)max(1, count($choices['cards'])),
         ]);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -6149,7 +6160,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $index = (int)$digits - 1;
         if (!isset($cards[$index])) {
             $this->save($state, 'card_choose', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('card_choose', '1', $this->cardChoosePrompt($cards !== [], $lang), $lang, ['last' => (string)max(1, count($cards))]),
             ]);
@@ -6163,7 +6174,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         ];
         $state['card_return'] = 'card_choose';
         $this->save($state, 'card_change_confirm', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('card_change_confirm', '1', 'card_change_confirm', $lang, [
                 'last_four' => $this->speakDigits((string)($cards[$index]['last_four'] ?? '')),
                 'card' => $this->speakDigits((string)($cards[$index]['last_four'] ?? '')),
@@ -6189,7 +6200,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         if ($digits !== '1') {
             $this->save($state, 'card_change_confirm', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('card_change_confirm', '1', 'card_change_confirm', $lang, [
                     'last_four' => $this->speakDigits((string)($pending['last_four'] ?? '')),
@@ -6223,7 +6234,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             ]);
             $messageKey = $code === 'card_in_use' ? 'card_in_use' : 'card_change_failed';
             $this->save($state, 'back', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say($messageKey, $lang),
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);
@@ -6264,7 +6275,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         $this->save($state, 'card_remove', $key);
         $verbs[] = $this->gatherDtmf('card_remove', '1', 'card_remove_prompt', $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -6281,7 +6292,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $index = (int)$digits - 1;
         if (!isset($cards[$index])) {
             $this->save($state, 'card_remove', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('card_remove', '1', 'card_remove_prompt', $lang),
             ]);
@@ -6327,7 +6338,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     {
         $lang = (string)$state['language'];
         $this->save($state, 'card_zip', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('card_zip', '5', 'card_zip_prompt', $lang),
         ]);
     }
@@ -6352,7 +6363,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $state['card_entry'] = $entry;
         if ((bool)$this->config->get('cards.require_cvv', false)) {
             $this->save($state, 'card_cvv', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherCardDigits('card_cvv', $this->cvvPromptKey((string)($entry['brand'] ?? '')), $lang, '4', ['brand' => (string)($entry['brand'] ?? '')]),
             ]);
         }
@@ -6375,7 +6386,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         $this->save($state, 'contact_menu', $key);
         $verbs[] = $this->gatherDtmf('contact_menu', '1', 'contact_menu', $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -6390,20 +6401,20 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         if ($digits === '1') {
             $this->save($state, 'contact_email', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('contact_email_prompt', $lang),
                 $this->gatherSpeech('contact_email', 'contact_email_spell', $lang),
             ]);
         }
         if ($digits === '2') {
             $this->save($state, 'contact_phone', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherDtmf('contact_phone', '10', 'contact_phone_prompt', $lang),
             ]);
         }
         if ($digits === '3') {
             $this->save($state, 'contact_second_phone', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('contact_second_phone_prompt', $lang),
                 $this->gatherDtmf('contact_second_phone', '10', 'contact_second_phone_say', $lang),
             ]);
@@ -6412,7 +6423,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             return $this->showNewsletterQuestion($state, $key);
         }
         $this->save($state, 'contact_menu', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('invalid_input', $lang),
             $this->gatherDtmf('contact_menu', '1', 'contact_menu', $lang),
         ]);
@@ -6426,13 +6437,13 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             // Without an address on file the newsletter has nowhere to go: say
             // so, and leave the caller on the menu rather than saving nothing.
             $this->save($state, 'contact_menu', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('contact_newsletter_needs_email', $lang),
                 $this->gatherDtmf('contact_menu', '1', 'contact_menu', $lang),
             ]);
         }
         $this->save($state, 'contact_newsletter', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('contact_newsletter', '1', 'contact_newsletter_prompt', $lang),
         ]);
     }
@@ -6487,7 +6498,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $value = trim($speech);
         if ($value === '') {
             $this->save($state, 'contact_email', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('didnt_catch', $lang),
                 $this->gatherSpeech('contact_email', 'contact_email_spell', $lang),
             ]);
@@ -6498,7 +6509,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $email = $this->normaliseEmail($value);
         if ($email === '') {
             $this->save($state, 'contact_email', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('contact_email_invalid', $lang),
                 $this->gatherSpeech('contact_email', 'contact_email_spell', $lang),
             ]);
@@ -6507,7 +6518,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $draft['email'] = $email;
         $state['contact_draft'] = $draft;
         $this->save($state, 'contact_email_confirm', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('contact_email_confirm', '1', 'contact_email_readback', $lang, [
                 'email' => $this->spellOut($email),
             ]),
@@ -6550,14 +6561,14 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $draft['email'] = '';
             $state['contact_draft'] = $draft;
             $this->save($state, 'contact_email', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('contact_email_spell', $lang),
                 $this->gatherSpeech('contact_email', 'contact_email_spell', $lang),
             ]);
         }
         if ($digits !== '1') {
             $this->save($state, 'contact_email_confirm', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('contact_email_confirm', '1', 'contact_email_readback', $lang, ['email' => $this->spellOut($email)]),
             ]);
@@ -6575,7 +6586,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $number = $this->phoneDigits($digits);
         if ($number === '') {
             $this->save($state, 'contact_phone', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('contact_phone_invalid', $lang),
                 $this->gatherDtmf('contact_phone', '10', 'contact_phone_prompt', $lang),
             ]);
@@ -6584,7 +6595,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $draft['phone'] = $number;
         $state['contact_draft'] = $draft;
         $this->save($state, 'contact_phone_confirm', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('contact_phone_confirm', '1', 'contact_phone_readback', $lang, [
                 'phone' => $this->spellDigits($number),
             ]),
@@ -6619,13 +6630,13 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $draft['phone'] = '';
             $state['contact_draft'] = $draft;
             $this->save($state, 'contact_phone', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherDtmf('contact_phone', '10', 'contact_phone_prompt', $lang),
             ]);
         }
         if ($digits !== '1') {
             $this->save($state, 'contact_phone_confirm', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('contact_phone_confirm', '1', 'contact_phone_readback', $lang, [
                     'phone' => $this->spellDigits((string)($draft['phone'] ?? '')),
@@ -6648,7 +6659,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $number = $this->phoneDigits($digits);
         if ($number === '') {
             $this->save($state, 'contact_second_phone', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('contact_phone_invalid', $lang),
                 $this->gatherDtmf('contact_second_phone', '10', 'contact_second_phone_say', $lang),
             ]);
@@ -6665,7 +6676,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         if ($digits !== '1' && $digits !== '2') {
             $this->save($state, 'contact_newsletter', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('contact_newsletter', '1', 'contact_newsletter_prompt', $lang),
             ]);
@@ -7079,7 +7090,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             // charged, so a signup with no way to take a card would collect
             // eight screens and then stop. Say it now, then hand over.
             $this->save($state, 'transfer', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('card_not_ready', $lang),
                 $this->say('transfer_to_office', $lang),
                 $this->transferNumberVerb(),
@@ -7096,7 +7107,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $state['add_start_weeks'] = [];
         $state['address_draft'] = [];
         $this->save($state, 'signup_zip', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('signup_zip', '5', 'signup_zip_prompt', $lang),
         ]);
     }
@@ -7114,7 +7125,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         if (!preg_match('/^\d{5}$/', $digits)) {
             $this->save($state, 'signup_zip', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('signup_zip', '5', 'signup_zip_prompt', $lang),
             ]);
@@ -7133,7 +7144,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 $this->save($state, 'callback_name', $key);
                 // "We'll call you back" names the number it will call, so the
                 // office never rings a line the caller did not expect.
-                return $this->xml->response([
+                return $this->respond([
                     $this->say('signup_zip_not_served', $lang, ['zip' => $digits]),
                     $this->gatherSpeech('callback_name', 'callback_name_prompt', $lang, [
                         'last_four' => $this->lastFour((string)($state['ani'] ?? '')),
@@ -7146,7 +7157,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 'error_code' => $code,
             ]);
             $this->save($state, 'signup_zip', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('add_zip_failed', $lang),
                 $this->gatherDtmf('signup_zip', '5', 'signup_zip_prompt', $lang),
             ]);
@@ -7158,7 +7169,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             // the caller can try another ZIP, go back, or ask for a person.
             $this->logger->info($logFile, 'Signup refused: zone has no plans this install can sell', ['zip' => $digits]);
             $this->save($state, 'signup_zip_unavailable', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('signup_zip_unavailable', $lang, ['zip' => $digits]),
                 $this->gatherDtmf('signup_zip_unavailable', '1', 'signup_zip_unavailable_prompt', $lang),
             ]);
@@ -7202,7 +7213,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $this->planLines($plans, 'signup_plans_header', 'signup_plan_prompt', $lang)
         );
         $this->save($state, 'signup_plan', $key);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -7217,7 +7228,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $digits = trim($digits);
         if ($digits === '1') {
             $this->save($state, 'signup_zip', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('signup_zip_unavailable_again', $lang),
                 $this->gatherDtmf('signup_zip', '5', 'signup_zip_prompt', $lang),
             ]);
@@ -7229,7 +7240,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             return $this->goMainMenu($state, $key);
         }
         $this->save($state, 'signup_zip_unavailable', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('invalid_input', $lang),
             $this->gatherDtmf('signup_zip_unavailable', '1', 'signup_zip_unavailable_prompt', $lang),
         ]);
@@ -7253,7 +7264,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $index = ctype_digit($digits) ? ((int)$digits - 1) : -1;
         if (!isset($plans[$index])) {
             $this->save($state, 'signup_plan', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('signup_plan', '1', 'signup_plan_prompt', $lang),
             ]);
@@ -7292,7 +7303,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 $this->startWeekLines($weeks, $lang)
             );
             $this->save($state, 'signup_start', $key);
-            return $this->xml->response($verbs);
+            return $this->respond($verbs);
         }
         $plans = is_array($state['add_plans'] ?? null) ? $state['add_plans'] : [];
         if ($plans === []) {
@@ -7306,7 +7317,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $this->planLines($plans, 'signup_plans_header', 'signup_plan_prompt', $lang)
         );
         $this->save($state, 'signup_plan', $key);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     private function showSignupPlans(array $state, string $key): string
@@ -7325,7 +7336,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $this->planLines($plans, 'signup_plans_header', 'signup_plan_prompt', $lang)
         );
         $this->save($state, 'signup_plan', $key);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -7342,7 +7353,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $weeks = array_slice($weeks, 0, min(8, $cap));
         }
         $this->save($state, 'signup_start', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->xml->gather(
                 $this->xml->actionUrl('signup_start'),
                 $this->gatherAttrs('signup_start', '1', $lang, [
@@ -7367,7 +7378,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $index = (int)$digits - 1;
         if (!isset($weeks[$index])) {
             $this->save($state, 'signup_start', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('signup_start', '1', 'signup_start_prompt', $lang),
             ]);
@@ -7381,7 +7392,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     {
         $lang = (string)$state['language'];
         $this->save($state, 'signup_name', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherSpeech('signup_name', 'signup_name_prompt', $lang),
         ]);
     }
@@ -7392,7 +7403,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $lang = (string)$state['language'];
         $name = trim($speech);
         if ($name === '' || mb_strlen($name) < 2) {
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('didnt_catch', $lang),
                 $this->gatherSpeech('signup_name', 'signup_name_prompt', $lang),
             ]);
@@ -7409,7 +7420,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             ['key' => 'signup_name_readback', 'vars' => ['name' => $name]],
             ['key' => 'signup_name_confirm_prompt', 'vars' => []],
         ], $lang);
-        return $this->xml->response([
+        return $this->respond([
             $this->xml->gather(
                 $this->xml->actionUrl('signup_name_confirm'),
                 $this->gatherAttrs('signup_name_confirm', '1', $lang, [
@@ -7430,7 +7441,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         if ($digits === '2') {
             $this->save($state, 'signup_name', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherSpeech('signup_name', 'signup_name_prompt', $lang),
             ]);
         }
@@ -7442,10 +7453,10 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 $verbs[] = $this->say('signup_name_readback', $lang, ['name' => $name]);
             }
             $verbs[] = $this->gatherDtmf('signup_name_confirm', '1', 'signup_name_confirm_prompt', $lang);
-            return $this->xml->response($verbs);
+            return $this->respond($verbs);
         }
         $this->save($state, 'signup_phone', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('signup_phone', '10', 'signup_phone_prompt', $lang),
         ]);
     }
@@ -7467,7 +7478,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $number = $this->phoneDigits($digits);
         if ($number === '') {
             $this->save($state, 'signup_phone', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('contact_phone_invalid', $lang),
                 $this->gatherDtmf('signup_phone', '10', 'signup_phone_prompt', $lang),
             ]);
@@ -7478,7 +7489,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         // This number is the identity for every later call: one wrong digit and
         // the customer can never receive a code. It is read back and confirmed.
         $this->save($state, 'signup_phone_confirm', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('signup_phone_confirm_readback', $lang, ['phone' => $this->spellDigits($number)]),
             $this->gatherDtmf('signup_phone_confirm', '1', 'signup_phone_confirm_prompt', $lang),
         ]);
@@ -7494,20 +7505,20 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         if ($digits === '2') {
             $this->save($state, 'signup_phone', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherDtmf('signup_phone', '10', 'signup_phone_prompt', $lang),
             ]);
         }
         if ($digits !== '1') {
             $this->save($state, 'signup_phone_confirm', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->say('signup_phone_confirm_readback', $lang, ['phone' => $this->spellDigits((string)($signup['phone'] ?? ''))]),
                 $this->gatherDtmf('signup_phone_confirm', '1', 'signup_phone_confirm_prompt', $lang),
             ]);
         }
         $this->save($state, 'signup_email', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('signup_email', '1', 'signup_email_prompt', $lang),
         ]);
     }
@@ -7528,7 +7539,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $email = $this->normaliseEmail($value);
         if ($email === '') {
             $this->save($state, 'signup_email', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('contact_email_invalid', $lang),
                 $this->gatherSpeech('signup_email', 'signup_email_spell', $lang),
             ]);
@@ -7542,7 +7553,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $signup['email_draft'] = $email;
         $state['signup'] = $signup;
         $this->save($state, 'signup_email_confirm', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->gatherDtmf('signup_email_confirm', '1', 'contact_email_readback', $lang, [
                 'email' => $this->spellOut($email),
             ]),
@@ -7559,7 +7570,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $signup['email_draft'] = '';
             $state['signup'] = $signup;
             $this->save($state, 'signup_email', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherSpeech('signup_email', 'signup_email_spell', $lang),
             ]);
         }
@@ -7567,13 +7578,13 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             // The draft was cleared before the answer arrived: ask again rather
             // than spell nothing back.
             $this->save($state, 'signup_email', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherSpeech('signup_email', 'signup_email_spell', $lang),
             ]);
         }
         if ($digits !== '1') {
             $this->save($state, 'signup_email_confirm', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('signup_email_confirm', '1', 'contact_email_readback', $lang, ['email' => $this->spellOut($email)]),
             ]);
@@ -7597,7 +7608,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $draft['zip'] = (string)($state['add_zip'] ?? ($draft['zip'] ?? ''));
         $state['address_draft'] = $draft;
         $this->save($state, 'addr_line1', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('signup_address_start', $lang),
             $this->gatherSpeech('addr_line1', 'address_line1_prompt', $lang),
         ]);
@@ -7618,7 +7629,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         $this->save($state, 'signup_promo', $key);
         $verbs[] = $this->gatherSpeech('signup_promo', 'signup_promo_prompt', $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -7731,7 +7742,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         $this->save($state, 'signup_terms', $key);
         $verbs[] = $this->gatherDtmf('signup_terms', '1', 'signup_terms_prompt', $lang);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -7775,7 +7786,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $name = trim((string)$digits);
         if ($name === '') {
             $this->save($state, 'callback_name', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('didnt_catch', $lang),
                 $this->gatherSpeech('callback_name', 'callback_name_prompt', $lang),
             ]);
@@ -7788,7 +7799,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         ]);
         $state['callback_saved'] = true;
         $this->save($state, 'goodbye', $key);
-        return $this->xml->response([
+        return $this->respond([
             $this->say('callback_saved', $lang, [
                 'name' => $name,
                 'last_four' => $this->lastFour((string)($state['ani'] ?? '')),
@@ -7813,7 +7824,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $this->logger->info($logFile, 'Signup abandoned at the terms', [
                 'zip' => (string)($state['signup']['zip'] ?? ''),
             ]);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('signup_not_charged', $lang),
                 $this->say('goodbye', $lang),
                 $this->xml->hangup(),
@@ -7826,7 +7837,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 return $this->blockedResponse($state, $key, 'signup_terms_transfer');
             }
             $state['terms_reads']++;
-            return $this->xml->response([
+            return $this->respond([
                 $this->termsVerb($lang),
                 $this->gatherDtmf('signup_terms', '1', 'signup_terms_prompt', $lang),
             ]);
@@ -7836,13 +7847,13 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             // than telling the caller they pressed something invalid. The
             // no-progress guard still counts the miss and hands over after two.
             $this->save($state, 'signup_terms', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->gatherDtmf('signup_terms', '1', 'signup_terms_prompt', $lang),
             ]);
         }
         if ($digits !== '1') {
             $this->save($state, 'signup_terms', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('invalid_input', $lang),
                 $this->gatherDtmf('signup_terms', '1', 'signup_terms_prompt', $lang),
             ]);
@@ -7888,7 +7899,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         $this->save($state, 'signup_confirm', $key);
         $verbs[] = $this->gatherDtmf('signup_confirm', '1', 'signup_confirm_prompt', $lang, $vars);
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -7906,7 +7917,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $state['signup_card'] = [];
             $state['signup_quote'] = [];
             $this->save($state, 'goodbye', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('signup_not_charged', $lang),
                 $this->xml->wait('1'),
                 $this->say('goodbye', $lang),
@@ -7996,7 +8007,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 'ani' => (string)($state['ani'] ?? ''),
             ], 'error');
             $this->save($state, 'goodbye', $key);
-            return $this->xml->response($verbs);
+            return $this->respond($verbs);
         }
         if ($res['ok']) {
             $created = $this->listOfArrays($data['subscriptions'] ?? []);
@@ -8062,7 +8073,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $state['card_attempts'] = 0;
             $state['card_after'] = 'signup';
             $this->save($state, 'card_number', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('signup_card_declined', $lang),
                 $this->gatherCardDigits('card_number', 'card_number_prompt', $lang),
             ]);
@@ -8171,7 +8182,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $this->save($state, 'goodbye', $key);
         $verbs[] = $this->say('goodbye', $lang);
         $verbs[] = $this->xml->hangup();
-        return $this->xml->response($verbs);
+        return $this->respond($verbs);
     }
 
     /**
@@ -8217,7 +8228,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         if ($digits === '') {
             $this->save($state, 'back', $key);
-            return $this->xml->response([
+            return $this->respond([
                 $this->say('didnt_catch', $lang),
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);

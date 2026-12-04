@@ -328,48 +328,66 @@ function ivr_log_since(int $offset): string
 $GLOBALS['dv_responses'] = [];
 
 /**
- * The <Say>/<Play> verbs that sit directly inside each <Gather> of a response.
- * @return list<list<string>> one list of verbs per Gather
+ * Every <Say>/<Play> in a response, and whether it sits inside the <Gather>.
+ * @return array{inside:int,outside:int,gathers:int}
  */
-function gatherVerbs(string $xml): array
+function gatherShape(string $xml): array
 {
-    preg_match_all('#<Gather[^>]*>(.*?)</Gather>#s', $xml, $m);
-    $out = [];
-    foreach ($m[1] as $body) {
-        preg_match_all('#<(?:Say|Play)\b#', $body, $v);
-        $out[] = $v[0];
+    preg_match_all('#<Gather[^>]*>(.*?)</Gather>#s', $xml, $g);
+    $inside = 0;
+    foreach ($g[1] as $body) {
+        $inside += preg_match_all('#<(?:Say|Play)\b#', $body);
     }
-    return $out;
+    $total = preg_match_all('#<(?:Say|Play)\b#', $xml);
+    return [
+        'inside' => $inside,
+        'outside' => $total - $inside,
+        'gathers' => count($g[0]),
+    ];
 }
 
-/** Count the <Say>/<Play> verbs of every Gather in every response recorded so far. */
-function checkEveryGatherSaysOneThing(): void
+/**
+ * The rule every screen must follow: one <Gather>, and all of its talk inside
+ * it. A line outside the Gather is a turn of its own, and a key pressed during
+ * it is lost -- the caller presses 1, hears the question again, and reports
+ * "it didn't recognize my press". A response that ends the call (a hand-over,
+ * a hang-up) has no Gather to answer, so its lines may stand alone.
+ */
+function checkEveryScreenIsAnswerable(): void
 {
     $checked = 0;
     foreach ((array)$GLOBALS['dv_responses'] as $xml) {
-        foreach (gatherVerbs((string)$xml) as $verbs) {
-            $checked++;
-            if (count($verbs) <= 1) {
-                continue;
-            }
+        $xml = (string)$xml;
+        $shape = gatherShape($xml);
+        if ($shape['gathers'] === 0) {
+            continue; // nothing to answer on this turn
+        }
+        $checked++;
+        $terminal = str_contains($xml, '<Forward') || str_contains($xml, '<Hangup');
+        if ($shape['gathers'] > 1) {
             $GLOBALS['dv_checks']++;
             $GLOBALS['dv_failures']++;
-            echo 'FAIL a Gather says ' . count($verbs) . ' verbs, not one :: ' . substr((string)$xml, 0, 300) . "\n";
+            echo 'FAIL a response holds ' . $shape['gathers'] . ' gathers, not one :: ' . substr($xml, 0, 300) . "\n";
+            return;
+        }
+        if ($shape['outside'] > 0) {
+            $GLOBALS['dv_checks']++;
+            $GLOBALS['dv_failures']++;
+            echo 'FAIL ' . $shape['outside'] . ' line(s) play outside the Gather '
+                . ($terminal ? '(terminal response)' : '') . ' :: ' . substr($xml, 0, 400) . "\n";
             return;
         }
     }
-    // Suites that never build a response (the flow map, the admin simulator)
-    // have nothing to check: say so instead of passing or failing on nothing.
     if ($checked === 0) {
         return;
     }
-    check('every Gather in the run says one thing, in one verb (' . $checked . ' gathers)', true);
+    check('every screen in the run is one Gather holding all its talk (' . $checked . ' screens)', true);
 }
 
 /** Print the totals; exits non-zero when anything failed. */
 function done(): void
 {
-    checkEveryGatherSaysOneThing();
+    checkEveryScreenIsAnswerable();
     $failed = (int)$GLOBALS['dv_failures'];
     echo "\n" . ($failed === 0 ? 'PASSED' : 'FAILED') . ' — ' . (int)$GLOBALS['dv_checks'] . ' checks, ' . $failed . " failed\n";
     if ($failed !== 0) {

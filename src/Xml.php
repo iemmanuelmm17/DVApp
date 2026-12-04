@@ -131,6 +131,83 @@ final class Xml
         return '<Wait timeout="' . $this->esc($seconds) . '"></Wait>';
     }
 
+    /**
+     * The same response, rearranged into the one shape every screen may use:
+     * a single <Gather> holding all of the screen's talk, with nothing before
+     * it.
+     *
+     * A line played before the <Gather> is a turn of its own -- the caller
+     * hears it, presses a key during it, and the key is gone. That is exactly
+     * "it didn't recognize my press". Here, every <Say>/<Play> ahead of the
+     * Gather is moved inside it, in the order it was said, and a response
+     * that ends in a hand-over or a hang-up keeps its lines in front (there is
+     * no Gather to answer, so nothing can be lost).
+     *
+     * @param list<string> $verbs
+     * @return list<string>
+     */
+    public function insideGather(array $verbs): array
+    {
+        $kinds = [];
+        $gatherAt = -1;
+        foreach ($verbs as $i => $verb) {
+            $verb = trim((string)$verb);
+            if (str_starts_with($verb, '<Gather')) {
+                $kinds[$i] = 'gather';
+                if ($gatherAt < 0) {
+                    $gatherAt = $i;
+                }
+            } elseif (str_starts_with($verb, '<Say') || str_starts_with($verb, '<Play')) {
+                $kinds[$i] = 'talk';
+            } else {
+                $kinds[$i] = 'other';
+            }
+        }
+        if ($gatherAt < 0) {
+            return $verbs;
+        }
+        // Anything that is not talk or the Gather (a <Wait>, another verb the
+        // caller must answer) decides whether moving lines is safe.
+        $lead = [];
+        foreach ($verbs as $i => $verb) {
+            if ($i < $gatherAt && $kinds[$i] === 'talk') {
+                $lead[] = trim((string)$verb);
+            } elseif ($i < $gatherAt && $kinds[$i] !== 'talk') {
+                return $verbs; // a <Wait> or another verb: leave the order alone
+            }
+        }
+        if ($lead === []) {
+            return $verbs;
+        }
+        $gather = trim((string)$verbs[$gatherAt]);
+        // The Gather always ends with </Gather>; splice the lines in front of
+        // whatever it already says.
+        $closing = strrpos($gather, '</Gather>');
+        if ($closing === false) {
+            return $verbs;
+        }
+        $opening = strpos($gather, '>');
+        if ($opening === false) {
+            return $verbs;
+        }
+        $merged = substr($gather, 0, $opening + 1)
+            . implode('', $lead)
+            . substr($gather, $opening + 1);
+
+        $out = [];
+        foreach ($verbs as $i => $verb) {
+            if ($i === $gatherAt) {
+                $out[] = $merged;
+                continue;
+            }
+            if ($i < $gatherAt && $kinds[$i] === 'talk') {
+                continue; // said inside the Gather now
+            }
+            $out[] = $verb;
+        }
+        return $out;
+    }
+
     /** Wrap verbs in <Response> and add the XML declaration. */
     public function response(array $verbs): string
     {

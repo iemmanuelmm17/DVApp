@@ -38,6 +38,40 @@ says so, and no cancel call exists to make.
 Every finding in `docs/flow-review.md` is applied; that document carries the
 evidence for each one, and this section is the operator's summary.
 
+### One screen, one Gather — 1.13.3 revision
+
+- **The bug this fixes:** at the name-confirm screen a caller pressed a key,
+  heard *"Sorry, I did not understand… I have the name Peter Thompson… Press 1
+  if that is right"*, pressed 1, and was transferred with *"trouble hearing
+  you"*. The log showed `digits_len: 0` twice: the re-ask was being said
+  **outside** the `<Gather>`, so the apology and the read-back were their own
+  turn, and every key pressed during them was lost.
+- **The rule now:** one `<Gather>` per response, with everything the screen says
+  **inside** it — `<Say>` after `<Say>` after `<Say>`, in the order they are
+  heard, exactly as the NetSapiens examples show. The caller can answer while
+  the apology is still playing.
+  ```
+  <Gather action="…?step=signup_name_confirm" numDigits="1" …>
+    <Say>Sorry, I did not understand. Please try again.</Say>
+    <Say>I have the name Peter Thompson.</Say>
+    <Say>Press 1 if that is right, or 2 to say it again.</Say>
+  </Gather>
+  ```
+- **It is enforced in one place,** not screen by screen: `Flow::respond()` passes
+  every response through `Xml::insideGather()`, which lifts any `<Say>`/`<Play>`
+  that was queued *ahead of* the `<Gather>` into the top of it. A response that
+  ends the call (`<Forward>`/`<Hangup>`) has no Gather to answer, so its lines
+  stay where they are. A `<Wait>` between the lines and the Gather means the
+  order matters, and that response is left untouched.
+- **A keyed value that arrives as nothing is no longer a mystery:** every request
+  that carries a key or speech now logs `IVR input` with the *shape* of what
+  arrived (`# (len 1)`, `none`, `## (len 12)`) and what the step was given —
+  never the value, so codes, cards and phone numbers stay out of the log. A
+  trailing `#` that never arrives is visible there at once.
+- **Tests:** the harness records every response a suite builds and `done()`
+  fails the run if any screen has more than one Gather or any line outside it
+  (379 screens today), and the name-confirm case above is a test of its own.
+
 ### One screen, one sentence — 1.13.2 revision
 
 - **A list is said in one `<Say>`, not one `<Say>` per line.** The plan list
