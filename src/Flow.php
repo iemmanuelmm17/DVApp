@@ -1033,8 +1033,6 @@ final class Flow
         if ($digits === '9') {
             return $this->goMainMenu($state, $key);
         }
-        $number = (string)preg_replace('/\D/', '', $digits);
-        if (strlen($number) === 11 && str_starts_with($number, '1')) {
         $cleanDigits = preg_replace('/\D/', '', $digits) ?? '';
         $combined = (string)($state['other_phone_partial'] ?? '') . $cleanDigits;
         if (strlen($combined) === 11 && str_starts_with($combined, '1')) {
