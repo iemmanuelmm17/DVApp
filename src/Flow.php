@@ -354,7 +354,13 @@ final class Flow
             'input' => 'speech',
             'timeout' => (string)$this->config->get('gather.default_timeout', '3'),
         ], $this->speechAttrs($lang));
-        return $this->xml->gather($this->xml->actionUrl($step), $attrs, $this->say($promptKey, $lang, $vars));
+        $inner = $this->say($promptKey, $lang, $vars)
+            . $this->xml->say(
+                'Please speak after the beep, and press pound when finished.',
+                $this->config->speechLanguage($lang),
+                $this->config->ttsVoice($lang)
+            );
+        return $this->xml->gather($this->xml->actionUrl($step), $attrs, $inner);
     }
 
     // -- Spoken options ----------------------------------------------------
@@ -6631,9 +6637,15 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         // The account is created under exactly this text, so it is read back
         // before anything else is asked.
         $this->save($state, 'signup_name_confirm', $key);
+        $inner = $this->say('signup_name_readback', $lang, ['name' => $name])
+            . $this->say('signup_name_confirm_prompt', $lang);
         return $this->xml->response([
-            $this->say('signup_name_readback', $lang, ['name' => $name]),
-            $this->gatherDtmf('signup_name_confirm', '1', 'signup_name_confirm_prompt', $lang),
+            $this->xml->gather($this->xml->actionUrl('signup_name_confirm'), [
+                'numDigits' => '1',
+                'input' => $this->menuInput(),
+                'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+                'digitEndTimeout' => $this->digitEndTimeout('1'),
+            ], $inner),
         ]);
     }
 
