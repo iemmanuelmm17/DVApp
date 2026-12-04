@@ -315,6 +315,18 @@ final class Flow
     }
 
     /**
+     * Phone number gather: give callers enough time to type all 10 digits
+     * without being cut off mid-number.
+     */
+    private function gatherPhone(string $promptKey, string $lang, string $numDigits = '10'): string
+    {
+        return $this->gatherDtmf('other_phone', $numDigits, $promptKey, $lang, [], [], [
+            'timeout' => '10',
+            'digitEndTimeout' => '6',
+        ]);
+    }
+
+    /**
      * The recogniser attributes for a language. Shared by free-text gathers
      * and by menus, so a spoken menu answer is recognised the same way a
      * dictated street is.
@@ -987,9 +999,10 @@ final class Flow
             $state['has_email_on_file'] = false;
             $state['verify_phone'] = '';
             $state['other_phone_tries'] = 0;
+            $state['other_phone_partial'] = '';
             $this->save($state, 'other_phone', $key);
             return $this->xml->response([
-                $this->gatherDtmf('other_phone', '10', 'other_phone_prompt', $lang),
+                $this->gatherPhone('other_phone_prompt', $lang),
             ]);
         }
         if ($digits === '2') {
@@ -1022,13 +1035,26 @@ final class Flow
         }
         $number = (string)preg_replace('/\D/', '', $digits);
         if (strlen($number) === 11 && str_starts_with($number, '1')) {
-            $number = substr($number, 1);
+        $cleanDigits = preg_replace('/\D/', '', $digits) ?? '';
+        $combined = (string)($state['other_phone_partial'] ?? '') . $cleanDigits;
+        if (strlen($combined) === 11 && str_starts_with($combined, '1')) {
+            $combined = substr($combined, 1);
         }
+        if ($cleanDigits !== '' && strlen($combined) > 0 && strlen($combined) < 10) {
+            $state['other_phone_partial'] = $combined;
+            $remaining = (string)(10 - strlen($combined));
+            $this->save($state, 'other_phone', $key);
+            return $this->xml->response([
+                $this->gatherPhone('other_phone_prompt', $lang, $remaining),
+            ]);
+        }
+        $number = $combined;
+        $state['other_phone_partial'] = '';
         if (!preg_match('/^\d{10}$/', $number)) {
             $this->save($state, 'other_phone', $key);
             return $this->xml->response([
                 $this->say('invalid_input', $lang),
-                $this->gatherDtmf('other_phone', '10', 'other_phone_prompt', $lang),
+                $this->gatherPhone('other_phone_prompt', $lang),
             ]);
         }
         $res = $this->api->lookup($number);
@@ -1055,7 +1081,7 @@ final class Flow
             $this->save($state, 'other_phone', $key);
             return $this->xml->response([
                 $this->say('other_phone_not_found', $lang),
-                $this->gatherDtmf('other_phone', '10', 'other_phone_prompt', $lang),
+                $this->gatherPhone('other_phone_prompt', $lang),
             ]);
         }
         $state['verify_phone'] = $number;
