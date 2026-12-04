@@ -16,6 +16,7 @@ No Composer install is required. Run the standalone test scripts with PHP 8.5:
 ```bash
 php tests/unit.php
 php tests/regression.php
+php tests/admin-sim.php
 php tests/add-flow.php
 php tests/voice-flow.php
 ```
@@ -24,4 +25,6 @@ php tests/voice-flow.php
 
 - [Full Reference Manual](docs/manual.md) — Complete setup, NetSapiens Dial Translation, security hardening, audio conversion, and API details.
 - [English Scripts](docs/scripts-en.md) — Prompt inventory and wording reference.
+- [The Call, Step by Step](docs/call-flow.md) — what the caller hears and presses, in order, including the after-hours path and the delivery-problem route.
 - [Call Flow Diagram (Technical)](docs/flow.mmd) & [Call Flow Diagram (End-User)](docs/flow-enduser.mmd).
+- [Call-Flow Review](docs/flow-review.md) — findings, evidence and status.
