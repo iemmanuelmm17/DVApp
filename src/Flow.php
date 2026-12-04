@@ -35,6 +35,10 @@ final class Flow
     private Logger $logger;
     private Xml $xml;
     private ?ZipLookup $zipLookup;
+    private Alerts $alerts;
+
+    /** Did this request send a charge? Then its record needs clearing after. */
+    private bool $chargeTouched = false;
     /**
      * What a menu gather announces for THIS call: '' = the configured
      * gather.menu_input, 'dtmf' = keypad only. Set from the call state in
@@ -43,8 +47,16 @@ final class Flow
     private string $menuInputCall = '';
 
     /** @param array<string,mixed> $scripts */
-    public function __construct(Config $config, array $scripts, DeeVochApi $api, StateStore $state, Logger $logger, Xml $xml, ?ZipLookup $zipLookup = null)
-    {
+    public function __construct(
+        Config $config,
+        array $scripts,
+        DeeVochApi $api,
+        StateStore $state,
+        Logger $logger,
+        Xml $xml,
+        ?ZipLookup $zipLookup = null,
+        ?Alerts $alerts = null
+    ) {
         $this->config = $config;
         $this->scripts = $scripts;
         $this->api = $api;
@@ -52,6 +64,7 @@ final class Flow
         $this->logger = $logger;
         $this->xml = $xml;
         $this->zipLookup = $zipLookup;
+        $this->alerts = $alerts ?? new Alerts($config, $logger);
     }
 
     /**
@@ -68,6 +81,7 @@ final class Flow
             'verify_email' => '3a. Verification: spell the email address',
             'verify_email_confirm' => '3b. Verification: read the email back',
             'enter_code' => '4. Enter the verification code',
+            'code_retry' => '4a. Verification: 1 to send a new code',
             'verify_retry' => '4b. Code could not be sent: try again',
             'choose_customer' => '5. Choose which customer account',
             'main_menu' => '6. Main menu',
@@ -113,6 +127,7 @@ final class Flow
             'signup_name' => '45. Sign up: full name',
             'signup_name_confirm' => '45a. Sign up: read the name back',
             'signup_phone' => '46. Sign up: phone number',
+            'signup_phone_confirm' => '46a. Sign up: confirm the phone number',
             'signup_email' => '47. Sign up: email (optional)',
             'signup_email_confirm' => '48. Sign up: read the email back',
             'signup_promo' => '49. Sign up: promo code',
@@ -154,9 +169,41 @@ final class Flow
     {
         $map = [];
         foreach ($vars as $k => $v) {
-            $map['{' . $k . '}'] = $v;
+            $value = (string)$v;
+            // "399 USD" is not speech: a caller should hear "399 dollars".
+            if ($k === 'currency') {
+                $value = $this->spokenCurrency($value);
+            }
+            // A card's last four is a label, not a number: 4242 is "4 2 4 2".
+            if (in_array($k, ['last_four', 'last4'], true) || ($k === 'card' && preg_match('/^\d{2,6}$/', $value) === 1)) {
+                $value = $this->speakDigits($value);
+            }
+            $map['{' . $k . '}'] = $value;
         }
         return strtr($template, $map);
+    }
+
+    /** USD -> "dollars", ILS -> "shekels": what a person says out loud. */
+    private function spokenCurrency(string $code): string
+    {
+        $name = match (strtoupper(trim($code))) {
+            'USD' => 'dollars',
+            'ILS' => 'shekels',
+            'EUR' => 'euros',
+            'GBP' => 'pounds',
+            'CAD' => 'Canadian dollars',
+            'AUD' => 'Australian dollars',
+            'ZAR' => 'rand',
+            default => '',
+        };
+        return $name !== '' ? $name : $code;
+    }
+
+    /** "4242" -> "4 2 4 2" */
+    private function speakDigits(string $value): string
+    {
+        $digits = (string)preg_replace('/\D/', '', $value);
+        return $digits === '' ? $value : implode(' ', str_split($digits));
     }
 
     /**
@@ -251,6 +298,13 @@ final class Flow
             $attrs = array_merge($attrs, $this->speechAttrs($lang));
         }
         $attrs = array_merge($attrs, $attrOverrides);
+        // The terms and the charge confirmation must be heard before they are
+        // answered: a key pressed against the text is a key that was not
+        // listened to.
+        $noBargeIn = $this->config->get('gather.no_barge_in', []);
+        if (is_array($noBargeIn) && in_array($step, array_map('strval', $noBargeIn), true)) {
+            $attrs['bargein'] = 'false';
+        }
         return $this->xml->gather($this->xml->actionUrl($step, $extra), $attrs, $this->say($promptKey, $lang, $vars));
     }
 
@@ -454,7 +508,15 @@ final class Flow
 
     private function fmtMoney(mixed $amount): string
     {
-        return is_numeric($amount) ? number_format((float)$amount, 2) : (string)$amount;
+        if (!is_numeric($amount)) {
+            return (string)$amount;
+        }
+        $value = (float)$amount;
+        // "399" reads as three hundred ninety-nine; "399.00" reads as a
+        // currency code to some engines and as two extra words to the caller.
+        return abs($value - round($value)) < 0.005
+            ? number_format($value, 0)
+            : number_format($value, 2);
     }
 
     private function fmtAddress(array $delivery): string
@@ -522,15 +584,9 @@ final class Flow
         if ($state === []) {
             return $this->xml->response([$this->xml->hangup()]);
         }
-        if (!empty($state['charge_in_flight'])) {
-            $this->logger->error($logFile, 'Call dropped while a charge was in the air', [
-                'step' => (string)($state['step'] ?? ''),
-                'customer_id' => (int)($state['customer_id'] ?? 0),
-                'subscription_id' => (int)($state['subscription_id'] ?? 0),
-                'idempotency' => (string)$state['charge_in_flight'],
-                'ani' => (string)($state['ani'] ?? ''),
-                'at' => gmdate('c'),
-            ]);
+        $record = is_array($state['charge_in_flight'] ?? null) ? $state['charge_in_flight'] : [];
+        if ($record !== []) {
+            $this->resolveDroppedCharge($state, $record);
         }
         if ((bool)$this->config->get('flow.close_session_on_hangup', true)) {
             $this->closeSession($state);
@@ -609,7 +665,7 @@ final class Flow
         // last prompt is replayed verbatim, which means no step runs twice: no
         // second SMS, no second quote, no second charge.
         // At the code screen star means "send it again", not "say that again".
-        if ($this->wantsRepeat($digits, $speech) && !($step === 'enter_code' && trim($digits) === '*')) {
+        if ($this->wantsRepeat($digits, $speech)) {
             $replay = (string)($state['last_prompt'] ?? '');
             $repeats = (int)($state['repeat_count'] ?? 0);
             if ($replay !== '' && $repeats < 8) {
@@ -647,6 +703,7 @@ final class Flow
             'verify_email' => $this->stepVerifyEmail($state, $speech, $key),
             'verify_email_confirm' => $this->stepVerifyEmailConfirm($state, $digits, $key),
             'enter_code' => $this->stepEnterCode($state, $digits, $key),
+            'code_retry' => $this->stepCodeRetry($state, $digits, $key),
             'verify_retry' => $this->stepVerifyRetry($state, $digits, $key),
             'choose_customer' => $this->stepChooseCustomer($state, $digits, $key),
             'main_menu' => $this->stepMainMenu($state, $digits, $key),
@@ -691,6 +748,7 @@ final class Flow
             'signup_name' => $this->stepSignupName($state, $speech, $key),
             'signup_name_confirm' => $this->stepSignupNameConfirm($state, $digits, $key),
             'signup_phone' => $this->stepSignupPhone($state, $digits, $key),
+            'signup_phone_confirm' => $this->stepSignupPhoneConfirm($state, $digits, $key),
             'signup_email' => $this->stepSignupEmail($state, $speech, $key),
             'signup_email_confirm' => $this->stepSignupEmailConfirm($state, $digits, $key),
             'signup_promo' => $this->stepSignupPromo($state, $speech, $key),
@@ -714,6 +772,13 @@ final class Flow
         if (str_contains($xml, '<Hangup') || str_contains($xml, '<Forward')) {
             $this->closeSession($state);
             $this->state->delete($key);
+        } elseif ($this->chargeTouched) {
+            // The charge was answered in this request and the response that
+            // says so is on its way out: the record's job is done. Only a
+            // charge that never got this far is left for disconnect() to
+            // resolve (and to alert about).
+            $this->clearChargeIfAnswered($key);
+            $this->chargeTouched = false;
         }
 
         return $xml;
@@ -1102,6 +1167,14 @@ final class Flow
                 $this->gatherSpeech('verify_email', 'verify_email_prompt', $lang),
             ]);
         }
+        $tries = (int)($state['verify_email_tries'] ?? 0) + 1;
+        $state['verify_email_tries'] = $tries;
+        $maxTries = max(1, (int)$this->config->get('flow.max_email_tries', 2));
+        if ($tries > $maxTries) {
+            // Not a spelling problem any more: stop asking, and never say
+            // whether the address is on file.
+            return $this->blockedResponse($state, $key, 'verification_email_failed');
+        }
         $email = $this->normaliseEmail($speech);
         if ($email === '') {
             $this->save($state, 'verify_email', $key);
@@ -1202,6 +1275,20 @@ private function sendCode(array $state, string $channel, string $key, string $va
                 'status' => $status,
                 'error_code' => $code,
             ]);
+            // Throttling is the caller's business and says nothing about the
+            // account, so it keeps its own answer.
+            if ($code === 'too_many_codes') {
+                return $this->blockedResponse($state, $key, 'verification_too_many');
+            }
+            if ($this->isRateLimited($res)) {
+                return $this->blockedResponse($state, $key, 'system_busy');
+            }
+            // An email that is not on the account answers differently from a
+            // rejected one; the caller hears one neutral sentence either way,
+            // and never learns whether the address exists.
+            if ($channel === 'email') {
+                return $this->blockedResponse($state, $key, 'verification_email_failed');
+            }
             // A text that cannot be delivered is not a retry loop: go to the
             // email on the account, and to the office when there is none.
             if ($code === 'sms_failed' && $channel === 'phone') {
@@ -1328,6 +1415,32 @@ private function sendCode(array $state, string $channel, string $key, string $va
     }
 
     /** @param array<string,mixed> $state */
+    /**
+     * After a wrong code, or silence: 1 sends a new code, anything else is the
+     * code itself. The offer lives here and nowhere else, because during entry
+     * every digit belongs to the code.
+     * @param array<string,mixed> $state
+     */
+    private function stepCodeRetry(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $typed = trim($digits);
+        if ($typed === '1') {
+            return $this->resendCode($state, $key);
+        }
+        if ($typed === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($typed === '') {
+            $codeLength = (string)$this->config->get('flow.verification_code_length', 6);
+            $this->save($state, 'code_retry', $key);
+            return $this->xml->response([
+                $this->gatherDtmf('code_retry', $codeLength, 'code_resend_offer', $lang),
+            ]);
+        }
+        return $this->stepEnterCode($state, $typed, $key);
+    }
+
 private function stepEnterCode(array $state, string $digits, string $key): string
     {
         $lang = (string)$state['language'];
@@ -1342,10 +1455,6 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                 'attempts' => $attempts,
             ]);
             return $this->blockedResponse($state, $key, 'verification_locked');
-        }
-
-        if (trim($digits) === '*') {
-            return $this->resendCode($state, $key);
         }
 
         $verificationId = (string)($state['verification_id'] ?? '');
@@ -1368,8 +1477,12 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         if ($typed === '') {
             // Nothing typed yet (the gather timed out): just ask again. This is
             // not a wrong code, so it costs no attempt.
-            $this->save($state, 'enter_code', $key);
-            return $this->xml->response([$this->gatherCode($codeLength, 'enter_code', $lang)]);
+            // Silence at the code screen is not a wrong code: ask again, and
+            // say that 1 sends a new one (only here, with no digits buffered).
+            $this->save($state, 'code_retry', $key);
+            return $this->xml->response([
+                $this->gatherDtmf('code_retry', $codeLength, 'code_resend_offer', $lang),
+            ]);
         }
         if (!preg_match('/^\d+$/', $typed)) {
             $this->save($state, 'enter_code', $key);
@@ -1453,10 +1566,12 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                 ]);
                 return $this->blockedResponse($state, $key, 'verification_locked');
             }
-            $this->save($state, 'enter_code', $key);
+            // One key to a new code, offered only here — never during entry,
+            // where any digit would collide with the code itself.
+            $this->save($state, 'code_retry', $key);
             return $this->xml->response([
                 $this->say('wrong_code', $lang, ['attempts_left' => $left]),
-                $this->gatherCode($codeLength, 'enter_code', $lang),
+                $this->gatherDtmf('code_retry', $codeLength, 'code_resend_offer', $lang),
             ]);
         }
         if ($code === 'code_expired') {
@@ -3895,10 +4010,13 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $state['add_key'] = $idempotencyKey;
         }
         $body = $this->subscriptionBody($state);
-        $this->markCharge($state, $key, $idempotencyKey);
+        $this->markCharge($state, $key, $idempotencyKey, 'add', [
+            'customer_id' => $customerId,
+            'token' => $token,
+        ], (string)($quote['price'] ?? ''), $body);
         $res = $this->api->createSubscription($customerId, $token, $idempotencyKey, $body);
-        $state['charge_in_flight'] = '';
-        $this->state->save($key, $state);
+        $verdict = $this->chargeOutcome($res);
+        $this->chargeAnswered($state, $key, $verdict['outcome'], $verdict['detail']);
 
         // One retry with the SAME key on a timeout or while an earlier request
         // for this subscription is still being processed.
@@ -4815,10 +4933,14 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
 
         // 4. Charge — one retry with the SAME key on a timeout or while another
         //    request for this renewal is still in progress.
-        $this->markCharge($state, $key, $idempotencyKey);
+        $this->markCharge($state, $key, $idempotencyKey, 'renew', [
+            'customer_id' => $customerId,
+            'subscription_id' => $subId,
+            'token' => $token,
+        ], (string)($quote['price'] ?? ''), ['expected_total' => $expected]);
         $res = $this->api->renewSubscription($customerId, $subId, $token, $idempotencyKey, $expected);
-        $state['charge_in_flight'] = '';
-        $this->state->save($key, $state);
+        $verdict = $this->chargeOutcome($res);
+        $this->chargeAnswered($state, $key, $verdict['outcome'], $verdict['detail']);
         $retries = max(0, (int)$this->config->get('renewal.retry_on_unknown_outcome', 1));
         $attempt = 0;
         while ($attempt < $retries) {
@@ -5848,6 +5970,29 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($customerId <= 0 || $token === '') {
             return $this->transfer($state, $key);
         }
+        // The number and the address are what every later call is verified
+        // with. One change per call is a cheap limit that stops a stolen phone
+        // from being turned into a stolen account in a single session.
+        if (in_array($field, ['email', 'phone'], true) && (int)($state['contact_changes'] ?? 0) >= 1) {
+            $this->logger->warning($logFile, 'Second contact change in one call refused', [
+                'customer_id' => $customerId,
+                'field' => $field,
+            ]);
+            return $this->blockedResponse($state, $key, 'contact_change_once');
+        }
+        // The address to tell about the change: the copy already read for the
+        // menu when there is one, and a single GET when there is not.
+        $oldEmail = '';
+        if (in_array($field, ['email', 'phone'], true)) {
+            $cached = is_array($state['customer_detail'] ?? null) ? $state['customer_detail'] : [];
+            $oldEmail = trim((string)($cached['email'] ?? ''));
+            if ($oldEmail === '') {
+                $before = $this->api->getCustomer($customerId, $token);
+                if ($before['ok'] && is_array($before['data'])) {
+                    $oldEmail = trim((string)($before['data']['email'] ?? ''));
+                }
+            }
+        }
         $fieldName = (string)$this->config->get('customers.' . $field . '_field', $field);
         $changes = [$fieldName => $field === 'newsletter' ? ($value === '1') : $value];
         $extra = $this->config->get('customers.body', []);
@@ -5898,6 +6043,28 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 ]
             );
             $state['contact_changes'] = (int)($state['contact_changes'] ?? 0) + 1;
+            // Tell the old address, from our own server: a log line protects
+            // nobody, an email the customer can act on does. (Dee Voch should
+            // do this too — this is the half we control.)
+            if ($oldEmail !== '' && $this->alerts->sendEmail(
+                $oldEmail,
+                'Your Dee Voch contact details were changed by phone',
+                "Your Dee Voch account details were changed from a phone call on " . gmdate('F j, Y') . ".
+
+"
+                . "Changed: " . ($field === 'email' ? 'the email address' : 'the phone number') . "
+"
+                . "New value: " . $mask . "
+"
+                . "Calling from a number ending in: " . $this->lastFour((string)($state['ani'] ?? '')) . "
+
+"
+                . "If this was not you, call our office straight away."
+            )) {
+                $this->logger->info($logFile, 'Contact change notice emailed', ['customer_id' => $customerId]);
+            } else {
+                $this->logger->warning($logFile, 'Contact change notice could not be emailed', ['customer_id' => $customerId]);
+            }
         }
         // The account record changed: the cached copy is stale.
         unset($state['customer_detail']);
@@ -5922,10 +6089,217 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
      * follow (idempotency key, step, who) instead of a silent half-order.
      * @param array<string,mixed> $state
      */
-    private function markCharge(array $state, string $key, string $idempotencyKey): void
-    {
-        $state['charge_in_flight'] = $idempotencyKey;
+    private function markCharge(
+        array $state,
+        string $key,
+        string $idempotencyKey,
+        string $kind = '',
+        array $ids = [],
+        string $amount = '',
+        ?array $body = null
+    ): void {
+        // Everything needed to *finish the story* after a drop: which request
+        // it was (so it can be replayed with the same key), for how much, for
+        // whom. A body that carries a card number is only kept when the state
+        // is encrypted at rest; otherwise it is dropped and the drop is
+        // resolved by a human rather than by a replay.
+        $replay = $body;
+        if (is_array($body) && isset($body['card']) && is_array($body['card']) && !$this->state->encryptionUsable()) {
+            $replay = null;
+        }
+        $state['charge_in_flight'] = [
+            'key' => $idempotencyKey,
+            'kind' => $kind,
+            'stage' => 'sending',
+            'amount' => $amount,
+            'ids' => $ids,
+            'replay' => $replay,
+            'at' => gmdate('c'),
+        ];
         $this->state->save($key, $state);
+    }
+
+    /**
+     * The API answered: keep what it said, so a call that ends here leaves a
+     * record the office can trust rather than "something may have happened".
+     * @param array<string,mixed> $state
+     */
+    private function chargeAnswered(array $state, string $key, string $outcome, string $detail = ''): void
+    {
+        $record = is_array($state['charge_in_flight'] ?? null) ? $state['charge_in_flight'] : [];
+        if ($record === []) {
+            return;
+        }
+        $record['stage'] = 'sent';
+        $record['outcome'] = $outcome;
+        $record['detail'] = $detail;
+        $state['charge_in_flight'] = $record;
+        $this->state->save($key, $state);
+        $this->chargeTouched = true;
+    }
+
+    /**
+     * Classify a create/charge response in one place, so the alert and the
+     * caller hear the same verdict.
+     * @param array<string,mixed> $res
+     * @return array{outcome:string,detail:string}
+     */
+    private function chargeOutcome(array $res): array
+    {
+        if ($res['ok']) {
+            $data = is_array($res['data'] ?? null) ? $res['data'] : [];
+            if (array_key_exists('complete', $data) && !$data['complete']) {
+                return ['outcome' => 'pending', 'detail' => 'received but not complete'];
+            }
+            $charged = $data['total_charged'] ?? ($data['expected_total'] ?? '');
+            return ['outcome' => 'charged', 'detail' => $charged !== '' ? 'total charged ' . (string)$charged : ''];
+        }
+        $code = (string)($res['error']['code'] ?? '');
+        if (in_array($code, ['card_declined', 'insufficient_funds', 'payment_failed', 'payment_declined', 'card_expired', 'card_required'], true)) {
+            return ['outcome' => 'declined', 'detail' => 'code ' . $code];
+        }
+        $status = (int)($res['status'] ?? 0);
+        if ($status === 0 || $status >= 500) {
+            return ['outcome' => 'unknown', 'detail' => 'status ' . $status];
+        }
+        return ['outcome' => 'refused', 'detail' => 'status ' . $status . ' code ' . $code];
+    }
+
+    /** The charge is finished and its outcome has been read out: forget it. */
+    private function clearCharge(array $state, string $key): void
+    {
+        if (!isset($state['charge_in_flight'])) {
+            return;
+        }
+        $state['charge_in_flight'] = [];
+        $this->state->save($key, $state);
+    }
+
+    /**
+     * Called with the response about to go out: an answered charge has been
+     * spoken in it, so the record is no longer pending. A charge that never
+     * reached this point stays for disconnect() to resolve.
+     */
+    private function clearChargeIfAnswered(string $key): void
+    {
+        $state = $this->state->load($key) ?? [];
+        $record = is_array($state['charge_in_flight'] ?? null) ? $state['charge_in_flight'] : [];
+        if ($record === [] || (string)($record['stage'] ?? '') !== 'sent') {
+            return;
+        }
+        $state['charge_in_flight'] = [];
+        $this->state->save($key, $state);
+    }
+
+    /**
+     * The caller hung up and a charge may be outstanding. This is the one place
+     * money may have moved without anyone hearing the answer, so it is resolved
+     * rather than remembered:
+     *
+     *  - stage "sent" without an outcome (the request went out, the answer was
+     *    lost): replay it with the SAME idempotency key. The API returns the
+     *    original result (Idempotent-Replayed), so nothing is charged twice,
+     *    and `request_in_progress` is waited on rather than guessed at.
+     *  - stage "sending" (it may never have left): never replayed — a request
+     *    that was never sent must not become a charge after the caller hung up.
+     *  - anything else: reported with whatever is known.
+     *
+     * Every case ends in an alert a human will actually see (log, webhook,
+     * email) with the real outcome, not "something may have happened".
+     * @param array<string,mixed> $state
+     * @param array<string,mixed> $record
+     */
+    private function resolveDroppedCharge(array $state, array $record): void
+    {
+        $key = (string)($record['key'] ?? '');
+        $kind = (string)($record['kind'] ?? '');
+        $stage = (string)($record['stage'] ?? '');
+        $outcome = (string)($record['outcome'] ?? '');
+        $detail = (string)($record['detail'] ?? '');
+        $replay = is_array($record['replay'] ?? null) ? $record['replay'] : null;
+
+        $resolved = '';
+        $tries = 0;
+        if ($stage === 'sent' && $outcome === '' && $replay !== null) {
+            // The one safe replay: the request was sent and its answer was lost.
+            $max = max(1, (int)$this->config->get('subscription.in_progress_tries', 3));
+            while ($tries < $max) {
+                $tries++;
+                $res = $this->replayCharge($record, $replay);
+                $verdict = $this->chargeOutcome($res);
+                $resolved = $verdict['outcome'];
+                $detail = $verdict['detail'];
+                $stillWorking = (string)($res['error']['code'] ?? '') === 'request_in_progress'
+                    || (int)($res['status'] ?? 0) === 0;
+                if (!$stillWorking) {
+                    break;
+                }
+                $wait = max(1, (int)$this->config->get('subscription.in_progress_wait_seconds', 2));
+                if ($tries < $max) {
+                    sleep($wait);
+                }
+            }
+        } elseif ($stage === 'sent' && $outcome !== '') {
+            // The answer arrived inside a request that never finished: the
+            // caller hung up without hearing it.
+            $resolved = $outcome;
+        }
+
+        $verdictWord = match (true) {
+            $resolved === 'charged' => 'charged',
+            $resolved === 'pending' => 'received but not complete',
+            $resolved === 'declined' => 'declined, nothing charged',
+            $resolved === 'refused' => 'refused, nothing charged',
+            $resolved === 'unknown' => 'unknown — the API did not answer',
+            default => $stage === 'sending'
+                ? 'unknown — the request may not have been sent at all'
+                : 'unknown — could not be replayed',
+        };
+
+        $this->alerts->notify(
+            'Call ended with a charge outstanding (' . ($kind !== '' ? $kind : 'charge') . '): ' . $verdictWord,
+            [
+                'outcome' => $verdictWord,
+                'kind' => $kind,
+                'amount' => (string)($record['amount'] ?? ''),
+                'idempotency' => $key,
+                'customer_id' => (string)($record['ids']['customer_id'] ?? ($state['customer_id'] ?? '')),
+                'subscription_id' => (string)($record['ids']['subscription_id'] ?? ($state['subscription_id'] ?? '')),
+                'ani' => (string)($state['ani'] ?? ''),
+                'detail' => $detail,
+                'replayed' => $tries > 0 ? 'yes (same key, ' . $tries . ' attempt(s))' : 'no',
+                'started' => (string)($record['at'] ?? ''),
+            ],
+            $verdictWord === 'charged' || $verdictWord === 'unknown' ? 'error' : 'warning'
+        );
+    }
+
+    /**
+     * Re-send the exact request that may already have run. The idempotency key
+     * makes it the same request: the API replays its original answer instead of
+     * charging a second time.
+     * @param array<string,mixed> $record
+     * @param array<string,mixed> $body
+     * @return array<string,mixed>
+     */
+    private function replayCharge(array $record, array $body): array
+    {
+        $token = (string)($record['ids']['token'] ?? '');
+        $customerId = (int)($record['ids']['customer_id'] ?? 0);
+        $subId = (int)($record['ids']['subscription_id'] ?? 0);
+        $key = (string)($record['key'] ?? '');
+        return match ((string)($record['kind'] ?? '')) {
+            'signup' => $this->api->createSignup($body, $key),
+            'add' => $this->api->createSubscription($customerId, $token, $key, $body),
+            'renew' => $this->api->renewSubscription(
+                $customerId,
+                $subId,
+                $token,
+                $key,
+                isset($body['expected_total']) ? ['expected_total' => $body['expected_total']] : []
+            ),
+            default => ['ok' => false, 'status' => 0, 'data' => [], 'warnings' => [], 'error' => ['code' => 'no_replay', 'message' => 'Nothing to replay.']],
+        };
     }
 
     /** The last four digits of a number, or "" when there is nothing to say. */
@@ -6328,9 +6702,39 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $signup = is_array($state['signup'] ?? null) ? $state['signup'] : [];
         $signup['phone'] = $number;
         $state['signup'] = $signup;
+        // This number is the identity for every later call: one wrong digit and
+        // the customer can never receive a code. It is read back and confirmed.
+        $this->save($state, 'signup_phone_confirm', $key);
+        return $this->xml->response([
+            $this->say('signup_phone_confirm_readback', $lang, ['phone' => $this->spellDigits($number)]),
+            $this->gatherDtmf('signup_phone_confirm', '1', 'signup_phone_confirm_prompt', $lang),
+        ]);
+    }
+
+    /** @param array<string,mixed> $state */
+    private function stepSignupPhoneConfirm(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $signup = is_array($state['signup'] ?? null) ? $state['signup'] : [];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($digits === '2') {
+            $this->save($state, 'signup_phone', $key);
+            return $this->xml->response([
+                $this->gatherDtmf('signup_phone', '10', 'signup_phone_prompt', $lang),
+            ]);
+        }
+        if ($digits !== '1') {
+            $this->save($state, 'signup_phone_confirm', $key);
+            return $this->xml->response([
+                $this->say('invalid_input', $lang),
+                $this->say('signup_phone_confirm_readback', $lang, ['phone' => $this->spellDigits((string)($signup['phone'] ?? ''))]),
+                $this->gatherDtmf('signup_phone_confirm', '1', 'signup_phone_confirm_prompt', $lang),
+            ]);
+        }
         $this->save($state, 'signup_email', $key);
         return $this->xml->response([
-            $this->say('signup_phone_readback', $lang, ['phone' => $this->spellDigits($number)]),
             $this->gatherDtmf('signup_email', '1', 'signup_email_prompt', $lang),
         ]);
     }
@@ -6742,10 +7146,10 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $state['signup_key'] = $this->newIdempotencyKey((string)$this->config->get('signup.idempotency_key_prefix', 'ivr-signup'));
         }
         $idempotencyKey = (string)$state['signup_key'];
-        $this->markCharge($state, $key, $idempotencyKey);
+        $this->markCharge($state, $key, $idempotencyKey, 'signup', [], (string)($quote['amount'] ?? ''), $body);
         $res = $this->api->createSignup($body, $idempotencyKey);
-        $state['charge_in_flight'] = '';
-        $this->state->save($key, $state);
+        $verdict = $this->chargeOutcome($res);
+        $this->chargeAnswered($state, $key, $verdict['outcome'], $verdict['detail']);
         $status = (int)$res['status'];
         $code = (string)($res['error']['code'] ?? '');
         $retries = max(0, (int)$this->config->get('subscription.retry_on_unknown_outcome', 1));
@@ -6773,12 +7177,33 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 'complete' => false,
                 'idempotency' => $idempotencyKey,
             ]);
+            $created = $this->listOfArrays($data['subscriptions'] ?? []);
+            $amount = $this->fmtMoney($data['total_charged'] ?? ($quote['amount'] ?? ''));
+            $verbs = [$this->say('signup_pending', $lang)];
+            if ($created !== []) {
+                $verbs[] = $this->say('signup_pending_detail', $lang, [
+                    'count' => (string)count($created),
+                    'amount' => $amount,
+                    'currency' => (string)($quote['currency'] ?? ''),
+                ]);
+            }
+            $verbs[] = $this->say('signup_pending_alert', $lang);
+            $verbs[] = $this->say('transfer_to_office', $lang);
+            $verbs[] = $this->transferNumberVerb();
+            // The office is told, with the numbers: this is a part-order with
+            // money on it, not a failed call.
+            $this->alerts->notify('Signup received but not complete', [
+                'customer_id' => (string)($data['customer_id'] ?? ''),
+                'subscriptions' => implode(', ', array_map(
+                    static fn(array $row): string => (string)($row['subscription_number'] ?? $row['id'] ?? ''),
+                    $created
+                )),
+                'charged' => $amount,
+                'idempotency' => $idempotencyKey,
+                'ani' => (string)($state['ani'] ?? ''),
+            ], 'error');
             $this->save($state, 'goodbye', $key);
-            return $this->xml->response([
-                $this->say('signup_pending', $lang),
-                $this->say('transfer_to_office', $lang),
-                $this->transferNumberVerb(),
-            ]);
+            return $this->xml->response($verbs);
         }
         if ($res['ok']) {
             $created = $this->listOfArrays($data['subscriptions'] ?? []);

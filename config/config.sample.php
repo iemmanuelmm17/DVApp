@@ -181,6 +181,9 @@ return [
     // NetSapiens Gather defaults (overridable per step in src/Flow.php)
     // ------------------------------------------------------------------
     'gather' => [
+        // Steps where the caller must hear the words before answering: the
+        // terms and the charge confirmation. Sent as bargein="false".
+        'no_barge_in' => ['signup_terms', 'signup_confirm', 'add_confirm', 'renew_confirm'],
         'default_input' => 'dtmf', // 'dtmf' | 'speech' | 'dtmf speech'
         // Menus take a keypad press OR a spoken answer ("address", "renew",
         // "two"). menu_num_digits is the numDigits sent with menu gathers
@@ -577,6 +580,22 @@ return [
     ],
 
     // ------------------------------------------------------------------
+    // Alerts — the one way this server tells a human something urgent
+    // (a charge that went through after the caller hung up, a part-order, an
+    // account detail changed from a phone). Log lines are written either way;
+    // set these to actually reach someone.
+    //   email_to    : the office mailbox ('' = no email)
+    //   email_from  : the From address ('' = no-reply@<host>)
+    //   webhook_url : Slack-compatible JSON endpoint ('' = none)
+    // ------------------------------------------------------------------
+    'alerts' => [
+        'email_to' => '',
+        'email_from' => '',
+        'webhook_url' => '',
+        'timeout' => 3,
+    ],
+
+    // ------------------------------------------------------------------
     // Office hours — spoken with every hand-over when filled in, so a caller
     // sent to a person knows when that person answers. Leave empty and the
     // transfer line stays as it was.
@@ -616,6 +635,10 @@ return [
         // How many times a caller ringing from another phone may give an
         // account number that is not an account before the office takes over.
         'max_phone_tries' => 2,
+        // Spelled email addresses per call during verification: after this the
+        // call goes to the office, with the same neutral words either way (the
+        // API must not be used to test whether an address is on an account).
+        'max_email_tries' => 2,
         // Hard cap on prompts in one call, whatever the step. Catches a caller
         // left off the hook before it costs a line of TTS.
         'max_prompts_per_call' => 60,

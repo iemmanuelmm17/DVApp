@@ -112,7 +112,7 @@ eq('the quote leads to the confirm screen', 'add_confirm', nextStep($xml));
 $words = said($xml);
 check('the total is read from the quote', str_contains($words, '399'), $words);
 check('the delivery address is read back', str_contains($words, '1312 50th street'), $words);
-check('the card that will be charged is named', str_contains($words, '4242'), $words);
+check('the card that will be charged is named by its last four', str_contains($words, '4 2 4 2'), $words);
 $state = $sim->state();
 eq('the quote is kept on the confirm screen', 77, (int)($state['add_card']['id'] ?? 0));
 check('a confirmation key was minted', (string)($state['add_key'] ?? '') !== '', (string)($state['add_key'] ?? ''));
@@ -373,8 +373,8 @@ toConfirm($sim);
 $xml = $sim->speech('skip');
 eq('two cards ask which one before confirming', 'add_card', nextStep($xml));
 $words = said($xml);
-check('the first card is read by its last four', str_contains($words, '4242'), $words);
-check('the second card is read by its last four', str_contains($words, '1111'), $words);
+check('the first card is read by its last four, digit by digit', str_contains($words, '4 2 4 2'), $words);
+check('the second card is read by its last four', str_contains($words, '1 1 1 1'), $words);
 check('the picker does not confirm a charge yet', !str_contains($words, 'To add this subscription'), $words);
 check('no confirmation key is minted before a card is chosen', (string)($sim->state()['add_key'] ?? '') === '', (string)($sim->state()['add_key'] ?? ''));
 check('the picker makes no create call', $sim->api->callsTo('subscriptions') === []);
@@ -382,7 +382,7 @@ check('the picker makes no create call', $sim->api->callsTo('subscriptions') ===
 $xml = $sim->dtmf('2');
 eq('a card choice leads to the confirm screen', 'add_confirm', nextStep($xml));
 $words = said($xml);
-check('the chosen card is the one named', str_contains($words, '1111'), $words);
+check('the chosen card is the one named', str_contains($words, '1 1 1 1'), $words);
 eq('the chosen card is held in call state', 88, (int)($sim->state()['add_card']['id'] ?? 0));
 check('choosing a card mints a confirmation key', (string)($sim->state()['add_key'] ?? '') !== '');
 
@@ -582,11 +582,11 @@ eq('the billing ZIP is sent with the card', '11219', (string)($cardBody['billing
 
 eq('a stored card returns to the card list', 'card_choose', nextStep($xml));
 check('the caller hears the card was added', str_contains(said($xml), 'has been added'), said($xml));
-check('the caller hears the last four, not the number', str_contains(said($xml), '4242'), said($xml));
+check('the caller hears the last four, not the number', str_contains(said($xml), '4 2 4 2') && !str_contains(said($xml), '4242424242424242'), said($xml));
 check('the card add is logged by last four', str_contains(ivr_log_since($offset), '"last_four":"4242"'), ivr_log_since($offset));
 check('the card number is never logged', !str_contains(ivr_log_since($offset), '4242424242424242'), ivr_log_since($offset));
 check('the card number is dropped from call state', !isset($sim->state()['card_entry']));
-check('the saved card is now offered', str_contains(said($xml), '4242'), said($xml));
+check('the saved card is now offered', str_contains(said($xml), '4 2 4 2'), said($xml));
 
 // The customer's name goes with the card when the account gave one.
 $sim = cardSim();
@@ -624,7 +624,7 @@ $sim->dtmf(futureExpiry());
 $sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 4242, 'last_four' => '4242', 'expired' => false]]]));
 $xml = $sim->dtmf('11219');
 eq('a card added mid-flow returns to the confirm screen', 'add_confirm', nextStep($xml));
-check('the new card is the one named', str_contains(said($xml), '4242'), said($xml));
+check('the new card is the one named', str_contains(said($xml), '4 2 4 2'), said($xml));
 eq('the new card is held for the charge', 4242, (int)($sim->state()['add_card']['id'] ?? 0));
 $words = said($xml);
 check('the caller hears the card was added', str_contains($words, 'has been added'), $words);
@@ -720,7 +720,7 @@ $sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 4242, 'las
 $sim->dtmf('2');
 $xml = $sim->dtmf('1');
 eq('with card entry off, the card list is still offered', 'card_choose', nextStep($xml));
-check('with card entry off, a saved card is read out', str_contains(said($xml), '4242'), said($xml));
+check('with card entry off, a saved card is read out', str_contains(said($xml), '4 2 4 2'), said($xml));
 
 // ===========================================================================
 // 14. Switching the feature off still hands the caller over

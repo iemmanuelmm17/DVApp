@@ -33,6 +33,98 @@ Cancelling, pausing, refunding, plan changes and delivery-name changes are *not*
 IVR actions: saying "cancel" hands the caller to the office with a sentence that
 says so, and no cancel call exists to make.
 
+## What changed in 1.12.0 (the money, and the first ten seconds)
+
+### A dropped call is resolved, not just remembered
+
+A charge in the air when the caller hangs up is the one moment money may have
+moved without anyone hearing the answer, so it is now handled rather than
+logged:
+
+- **Every charge is recorded before it is sent** — kind, amount, who, the
+  idempotency key and the request body — in call state (`charge_in_flight`),
+  and marked `sent` with the API's verdict as soon as it answers.
+- **A hangup event resolves it.** `Event`/`CallState` = `hangup` runs
+  `Flow::disconnect()`, which closes the session and then:
+  - **request sent, answer lost** → the same request is **replayed with the same
+    key** (the API returns its original result, so nothing is charged twice),
+    waiting on `request_in_progress` instead of guessing;
+  - **request may never have left** → never replayed: nothing is charged after
+    the caller hangs up;
+  - **answer already known** → the alert carries the real outcome.
+- **A human is told either way**, not a log nobody reads: `src/Alerts.php`
+  writes the admin log *and* posts a Slack-compatible webhook and emails the
+  office, with the outcome, the amount, the key, the customer and the number.
+  Configure `alerts.email_to` / `alerts.webhook_url`; with both empty it is a
+  log line again, which is why they should be set.
+- A request that carries a card number is only kept for replay when state is
+  encrypted at rest; otherwise the drop is resolved by the alert alone.
+
+### A part-order says what it created
+
+`complete: false` now reads the subscriptions that *were* created and the amount
+that *was* charged (`signup_pending_detail`), says the office has been told
+(`signup_pending_alert`), transfers, and sends the office an alert with the
+subscription numbers — a part-order is not a failed call.
+
+### Star is repeat again; a new code is one key away
+
+`*` is **repeat everywhere**, including the code screen — no digit, and no `#`,
+sends an SMS. A new code is offered only where there is no code to collide with:
+after a **wrong code**, or after silence with nothing typed, the prompt says
+*"press 1 to send a new code"* (`code_retry`). `#` still just submits. The
+two-resend cap and the API's 3-per-15-minutes still apply.
+
+### The first ten seconds of the call
+
+- **The signup phone is confirmed** (1 = yes, 2 = key it again). It is the
+  identity for every later call: one wrong digit and the customer can never
+  receive their own code.
+- **Money and dates are spoken, not spelled**: `USD` is *dollars* (ILS
+  *shekels*, and so on), `399.00` is *399*, and a card's last four is read
+  *4 2 4 2* instead of *four thousand two hundred forty-two*.
+- **No barge-in on the terms and the charge confirmation**
+  (`gather.no_barge_in`, sent as `bargein="false"`): the "agree" key has to
+  follow the words it agrees to.
+- **The apartment line is asked in signup too** (`address_line2_prompt`:
+  *"suite, floor, or apartment number, or say skip"*), because a missing
+  apartment is a failed delivery.
+
+### Contact changes
+
+- **The old address is told by us.** Before the PATCH the old email is read, and
+  after a successful change our own server emails it: *"your contact details
+  were changed by phone"*, with the field, the masked new value, the last four of
+  the calling number, and what to do if it was not you. A log line protects
+  nobody; this is the half we control (Dee Voch should send it from their side
+  too).
+- **One contact change per call.** A second change in the same session is
+  refused and handed to the office (`contact_change_once`) — a stolen phone
+  cannot be turned into a stolen account in one call.
+- **Email verification is capped and neutral.** A spelled address gets two tries
+  (`flow.max_email_tries`), then the office, with **one neutral sentence for
+  every failure** (`verification_email_failed`) so the API cannot be used to
+  ask whether an address is on an account.
+
+**Config**
+
+```php
+'alerts' => [
+    'email_to'    => '',  // the office mailbox
+    'email_from'  => '',
+    'webhook_url' => '',  // Slack-compatible JSON
+    'timeout'     => 3,
+],
+'flow' => ['max_email_tries' => 2],
+'gather' => ['no_barge_in' => ['signup_terms', 'signup_confirm', 'add_confirm', 'renew_confirm']],
+```
+
+**Still not in the call** — the auto-renew question asked during signup and add,
+the email read-back at signup, escalating re-prompts and a silence prompt per
+screen, the menu key standardisation, the language menu before the greeting,
+resuming a dropped call, "press X to switch person" on a shared phone, and a
+post-success confirmation by text or email.
+
 ## What changed in 1.11.0 (the second review: trust, gaps, and the money)
 
 A second read of the live call found places where the IVR promised something the
@@ -1199,6 +1291,13 @@ d:/www/dvapp/
      send a new code before the office takes over (default 2).
    - `subscription.max_price_changes` — how many re-quotes a price that keeps
      moving gets before the caller is handed over (default 2).
+   - `alerts.email_to` / `alerts.webhook_url` — where an urgent notice goes (a
+     charge that outlived the call, a part-order, a contact change from a
+     phone). Empty means the admin log only.
+   - `flow.max_email_tries` — spelled email addresses per call during
+     verification (default 2), then the office.
+   - `gather.no_barge_in` — steps where the caller must hear the prompt before
+     answering (terms, charge confirmations).
    - `audio.wav_base_url` — base URL for WAV files (if you use WAV prompts).
 6. Create `config/users.txt` (copy from `users.txt.example`) — one login per
    line, `username:password`:

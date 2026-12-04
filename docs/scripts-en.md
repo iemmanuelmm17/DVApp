@@ -107,7 +107,10 @@
 | `card_zip_prompt` | What is the billing ZIP code for the card? Please key in five digits. |
 | `choose_customer` | This phone number has more than one account. {options} |
 | `code_expired` | The code has expired. We will send a new code. |
+| `code_resend_offer` | Press 1 to send a new code, or key the code again and press pound. |
+| `contact_change_email_subject` | Your Dee Voch contact details were changed by phone |
 | `contact_change_notice` | I've saved that change, and our office will be told about it. |
+| `contact_change_once` | I have already changed one contact detail on this call. For your security, another change has to go through our office. I will put you through. |
 | `contact_email_in_use` | That email address is already used by another account, so I couldn't save it. |
 | `contact_email_invalid` | I didn't get a complete email address. Please say it again, spelled out. |
 | `contact_email_prompt` | What is your email address? Please spell it for me. |
@@ -201,8 +204,10 @@
 | `signup_name_readback` | I have the name {name}. |
 | `signup_not_charged` | Nothing has been charged, and no order was placed. |
 | `signup_pending` | Your order has been received, but it isn't finished yet. Nothing more will be charged on this call, and please don't place the order again. Our office will follow it up for you. |
-| `signup_phone_confirm_prompt` | Press 1 to use the number you are calling from, or 2 to enter a different number. |
-| `signup_phone_confirm_readback` | I have {phone} as the number for this account. |
+| `signup_pending_alert` | Our office has been told, and will call you back. |
+| `signup_pending_detail` | {count} subscriptions were started, for {amount} {currency} in total. |
+| `signup_phone_confirm_prompt` | Press 1 if that is right, or 2 to key the number again. |
+| `signup_phone_confirm_readback` | I have {phone} as the phone number for this account. |
 | `signup_phone_prompt` | What is the best phone number for you? Please key in the ten digits. |
 | `signup_phone_readback` | Thanks. I have {phone}. |
 | `signup_plan_prompt` | Press the number of the plan you would like. |
@@ -246,6 +251,7 @@
 | `transfer_to_office` | I will transfer you to our office. Please hold. |
 | `transfer_to_office_hours` | I will transfer you to our office, which is open {hours}. Please hold. |
 | `verification_choose_channel` | To verify you, we will send a 6 digit code. For a text message, press 1. For email, press 2. |
+| `verification_email_failed` | I couldn't send a code to that address. Let me put you through to our office. |
 | `verification_failed` | We could not send a code. I will transfer you to our office. |
 | `verification_locked` | There have been too many incorrect codes, so for your security I cannot continue on this call. |
 | `verification_no_email` | I can't send a code to the phone on your account, and there is no email on file, so let me put you through to our office. |
@@ -262,4 +268,4 @@
 | `welcome` | Thank you for calling Dee Voch. |
 | `wrong_code` | That code is not correct. You have {attempts_left} tries left. Please enter the code again. |
 
-261 prompts, English where available.
+267 prompts, English where available.

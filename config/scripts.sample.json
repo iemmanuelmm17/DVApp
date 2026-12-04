@@ -2708,13 +2708,13 @@
   "signup_phone_confirm_prompt": {
     "en": {
       "type": "tts",
-      "text": "Press 1 to use the number you are calling from, or 2 to enter a different number."
+      "text": "Press 1 if that is right, or 2 to key the number again."
     }
   },
   "signup_phone_confirm_readback": {
     "en": {
       "type": "tts",
-      "text": "I have {phone} as the number for this account."
+      "text": "I have {phone} as the phone number for this account."
     }
   },
   "callback_name_prompt": {
@@ -2931,6 +2931,42 @@
     "en": {
       "type": "tts",
       "text": "One card on the account has expired, so it is not offered for a charge."
+    }
+  },
+  "code_resend_offer": {
+    "en": {
+      "type": "tts",
+      "text": "Press 1 to send a new code, or key the code again and press pound."
+    }
+  },
+  "contact_change_once": {
+    "en": {
+      "type": "tts",
+      "text": "I have already changed one contact detail on this call. For your security, another change has to go through our office. I will put you through."
+    }
+  },
+  "contact_change_email_subject": {
+    "en": {
+      "type": "tts",
+      "text": "Your Dee Voch contact details were changed by phone"
+    }
+  },
+  "verification_email_failed": {
+    "en": {
+      "type": "tts",
+      "text": "I couldn't send a code to that address. Let me put you through to our office."
+    }
+  },
+  "signup_pending_detail": {
+    "en": {
+      "type": "tts",
+      "text": "{count} subscriptions were started, for {amount} {currency} in total."
+    }
+  },
+  "signup_pending_alert": {
+    "en": {
+      "type": "tts",
+      "text": "Our office has been told, and will call you back."
     }
   }
 }

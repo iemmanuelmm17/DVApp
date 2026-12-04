@@ -83,7 +83,7 @@ final class Xml
         if (isset($attrs['digitEndTimeout']) && (string)$attrs['digitEndTimeout'] !== '') {
             $attrStr .= ' digitEndTimeout="' . $this->esc((string)$attrs['digitEndTimeout']) . '"';
         }
-        foreach (['numDigits', 'input', 'timeout', 'language', 'model', 'smartFormat', 'numerals', 'hints'] as $name) {
+        foreach (['numDigits', 'input', 'timeout', 'language', 'model', 'smartFormat', 'numerals', 'hints', 'bargein', 'bargeIn'] as $name) {
             if (isset($attrs[$name]) && (string)$attrs[$name] !== '') {
                 $attrStr .= ' ' . $name . '="' . $this->esc((string)$attrs[$name]) . '"';
             }

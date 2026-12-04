@@ -269,6 +269,8 @@ $xml = $sim->dtmf('1');
 eq('then the phone number', 'signup_phone', nextStep($xml));
 $xml = $sim->dtmf('7185550100');
 check('the phone is read back', str_contains(said($xml), '7 1 8'), said($xml));
+eq('the phone must be confirmed before it becomes the identity', 'signup_phone_confirm', nextStep($xml));
+$xml = $sim->dtmf('1');
 eq('then the optional email', 'signup_email', nextStep($xml));
 
 $xml = $sim->speech('skip');
@@ -295,7 +297,8 @@ $xml = $sim->dtmf('123');
 eq('then the final confirmation', 'signup_confirm', nextStep($xml));
 $confirm = said($xml);
 check('the confirmation names the exact total', str_contains($confirm, '399'), $confirm);
-check('the confirmation names the card by last four', str_contains($confirm, '4242'), $confirm);
+check('the confirmation names the card by last four, spoken as digits', str_contains($confirm, '4 2 4 2'), $confirm);
+check('and the total is spoken as money, not a currency code', str_contains($confirm, 'dollars') && !str_contains($confirm, 'USD'), $confirm);
 check('the confirmation never reads the whole number', !str_contains($confirm, '4242424242424242'), $confirm);
 
 $sim->api->queue('signups', StubApi::ok([
@@ -329,6 +332,7 @@ $sim->dtmf('2');
 $sim->speech('David Klein');
 $sim->dtmf('1');
 $sim->dtmf('7185550100');
+$sim->dtmf('1');
 $sim->speech('skip');
 $sim->speech('1312 50th street');
 $sim->speech('skip');
@@ -354,6 +358,7 @@ $sim->dtmf('2');
 $sim->speech('David Klein');
 $sim->dtmf('1');
 $sim->dtmf('7185550100');
+$sim->dtmf('1');
 $sim->speech('skip');
 $sim->speech('1312 50th street');
 $sim->speech('skip');
@@ -390,7 +395,7 @@ $xml = $sim->dtmf('1');
 eq('the card screen lists the saved cards', 'card_choose', nextStep($xml));
 $words = said($xml);
 check('each card is named by brand', str_contains($words, 'Visa') && str_contains($words, 'Mastercard'), $words);
-check('each card is named by last four', str_contains($words, '4242') && str_contains($words, '0005'), $words);
+check('each card is named by last four', str_contains($words, '4 2 4 2') && str_contains($words, '0 0 0 5'), $words);
 check('no full card number is ever read', !str_contains($words, '4242424242424242'), $words);
 
 $sim->api->queue('subscriptions/9001', StubApi::ok(['subscription' => ['id' => 9001]]));
@@ -398,7 +403,7 @@ $xml = $sim->dtmf('2');
 $put = (array)($sim->api->lastCall('subscriptions/9001') ?? []);
 eq('picking a card puts it on the subscription', 'PUT', (string)($put['method'] ?? ''));
 eq('the card is sent by id, never by number', 12, (int)($put['body']['card_id'] ?? 0));
-check('the caller hears which card is now used', str_contains(said($xml), '0005'), said($xml));
+check('the caller hears which card is now used', str_contains(said($xml), '0 0 0 5'), said($xml));
 
 // Removing a saved card: off unless enabled, on when it is.
 $sim = new Sim(['features' => ['card_on_file_enabled' => true, 'card_removal_enabled' => false]]);
@@ -583,7 +588,7 @@ $sim->api->queue('customers/12345/subscriptions', StubApi::ok(oneSub()));
 $sim->api->queue('customers/12345', StubApi::ok(['cards' => [['id' => 11, 'last_four' => '4242', 'brand' => 'visa']]]));
 $sim->dtmf('2');
 $xml = $sim->dtmf('1');
-check('the saved card is offered by number', str_contains(said($xml), 'ending in 4242'), said($xml));
+check('the saved card is offered by number', str_contains(said($xml), 'ending in 4 2 4 2'), said($xml));
 check('but 8 is not promised when it cannot work', !str_contains(said($xml), '8'), said($xml));
 eq('and 9 still goes back', 'main_menu', nextStep($sim->dtmf('9')));
 
@@ -634,7 +639,8 @@ $xml = $sim->speech('again');
 eq('saying "again" repeats the menu', 'language', nextStep($xml));
 
 // Repeating a screen that has a side effect must not perform it twice: the
-// code screen is the one where that would cost the caller an SMS.
+// code screen is the one where that would cost the caller an SMS. Star repeats
+// (it never sends), and a new code is offered by 1 only after a wrong code.
 $sim = new Sim();
 $sim->store->save($sim->key, []);
 $sim->api->queue('callers/lookup', StubApi::ok(['is_customer' => true, 'has_email_on_file' => false]));
@@ -642,14 +648,25 @@ $sim->api->queue('verifications', StubApi::ok(['verification_id' => 'v-7']));
 $sim->dtmf('1');
 $sim->dtmf('1');
 eq('one code was sent', 1, count($sim->api->callsTo('verifications')));
-$sim->api->queue('verifications', StubApi::ok(['verification_id' => 'v-8']));
 $xml = $sim->dtmf('*');
-eq('star on the code screen sends it again', 2, count($sim->api->callsTo('verifications')));
-eq('and stays on the code screen', 'enter_code', nextStep($xml));
+eq('star at the code screen sends no second code', 1, count($sim->api->callsTo('verifications')));
+eq('it repeats the code prompt instead', 'enter_code', nextStep($xml));
+
+$sim->api->queue('verifications/v-7/check', StubApi::fail(422, 'wrong_code', 'Wrong code.'));
+$xml = $sim->dtmf('000000');
+eq('a wrong code offers a new one by 1', 'code_retry', nextStep($xml));
+check('and says so', str_contains(said($xml), 'Press 1 to send a new code'), said($xml));
+$sim->api->queue('verifications', StubApi::ok(['verification_id' => 'v-8']));
+$xml = $sim->dtmf('1');
+$sends = array_values(array_filter($sim->api->callsTo('verifications'), static fn(array $c): bool => ($c['path'] ?? '') === 'verifications'));
+eq('1 sends the new code', 2, count($sends));
+eq('and returns to the code screen', 'enter_code', nextStep($xml));
 check('the caller is told the code went out again', str_contains(said($xml), 'text message'), said($xml));
-// The cap still applies: a fourth code is refused, and the office takes over.
+// The API's own throttle still ends the loop, with the office.
+$sim->api->queue('verifications/v-8/check', StubApi::fail(422, 'wrong_code', 'Wrong code.'));
+$sim->dtmf('111111');
 $sim->api->queue('verifications', StubApi::fail(429, 'too_many_codes', 'Too many codes.'));
-check('the resend cap is respected', hasForward($sim->dtmf('*')), 'expected a hand-over');
+check('the API resend cap is respected', hasForward($sim->dtmf('1')), 'expected a hand-over');
 
 // "renew it again" is an answer, not a request to repeat: the whole utterance
 // has to be the phrase, not a word inside a sentence.
@@ -705,6 +722,7 @@ $sim->dtmf('2');
 $sim->speech('David Klein');
 $sim->dtmf('1');
 $sim->dtmf('7185550100');
+$sim->dtmf('1');
 $sim->speech('skip');
 $sim->speech('1312 50th street');
 $sim->speech('skip');
@@ -747,6 +765,7 @@ function signupToConfirm(): Sim
     $sim->speech('David Klein');
     $sim->dtmf('1');
     $sim->dtmf('7185550100');
+$sim->dtmf('1');
     $sim->speech('skip');
     $sim->speech('1312 50th street');
     $sim->speech('skip');
@@ -864,6 +883,7 @@ $sim->dtmf('2');
 $sim->speech('David Klein');
 $sim->dtmf('1');
 $sim->dtmf('7185550100');
+$sim->dtmf('1');
 $sim->speech('skip');
 $sim->speech('1312 50th street');
 $sim->speech('skip');
@@ -915,11 +935,11 @@ check('and says they have ended', str_contains(strtolower(said($xml)), 'ended'),
 // Two resends, then the office: never a third code on one call.
 $sim = new Sim();
 $sim->store->save($sim->key, [
-    'step' => 'enter_code', 'language' => 'en', 'ani' => '7185550199', 'customer_id' => 12345,
+    'step' => 'code_retry', 'language' => 'en', 'ani' => '7185550199', 'customer_id' => 12345,
     'session_token' => 'tok-test', 'verification_id' => 'v-1', 'verification_channel' => 'phone',
     'codes_sent' => 2, 'resends' => 2,
 ]);
-$xml = $sim->dtmf('*');
+$xml = $sim->dtmf('1');
 check('a spent resend budget hands over', hasForward($xml), $xml);
 check('and says no more codes will be sent', str_contains(strtolower(said($xml)), "can't send another code"), said($xml));
 
@@ -930,14 +950,113 @@ check('a hangup event answers with a hangup', str_contains($xml, '<Hangup'), $xm
 $closed = array_values(array_filter($sim->api->callsTo('session'), static fn(array $c): bool => ($c['method'] ?? '') === 'DELETE'));
 check('and closes the API session', $closed !== [], json_encode($sim->api->calls));
 
+// A charge that was still in the air when the line dropped is resolved, not
+// just remembered: never sent -> an alert that says so, no replay, no charge.
 $sim = new Sim();
 $sim->store->save($sim->key, [
     'step' => 'signup_confirm', 'language' => 'en', 'customer_id' => 0,
-    'charge_in_flight' => 'ivr-signup-test-key', 'ani' => '7185550199',
+    'ani' => '7185550199',
+    'charge_in_flight' => [
+        'key' => 'ivr-signup-test-key', 'kind' => 'signup', 'stage' => 'sending',
+        'amount' => '399', 'ids' => [], 'replay' => ['name' => 'David Klein'], 'at' => gmdate('c'),
+    ],
 ]);
 $sim->step(['Event' => 'hangup']);
-$log = (string)@file_get_contents(sys_get_temp_dir() . '/dvapp-test-logs/ivr.log');
-check('a drop during a charge is flagged for the office', str_contains($log, 'Call dropped while a charge was in the air'), '');
-check('with the idempotency key', str_contains($log, 'ivr-signup-test-key'), '');
+$admin = (string)@file_get_contents(sys_get_temp_dir() . '/dvapp-test-logs/admin.log');
+check('a drop with an unsent charge alerts the office', str_contains($admin, 'Call ended with a charge outstanding'), '');
+check('and says it may not have been sent', str_contains($admin, 'may not have been sent'), '');
+check('with the idempotency key', str_contains($admin, 'ivr-signup-test-key'), '');
+eq('and nothing is re-sent', 0, count($sim->api->callsTo('signups')));
+
+// A charge that went out but whose answer was lost is replayed with the same
+// key, and the alert carries the real outcome.
+$sim = new Sim();
+$sim->store->save($sim->key, [
+    'step' => 'renew_confirm', 'language' => 'en', 'customer_id' => 12345,
+    'subscription_id' => 9001, 'session_token' => 'tok-test', 'ani' => '7185550199',
+    'charge_in_flight' => [
+        'key' => 'ivr-renew-test-key', 'kind' => 'renew', 'stage' => 'sent',
+        'amount' => '399', 'ids' => ['customer_id' => 12345, 'subscription_id' => 9001, 'token' => 'tok-test'],
+        'replay' => ['expected_total' => '399'], 'at' => gmdate('c'),
+    ],
+]);
+$sim->api->queue('subscriptions/9001/renew', StubApi::ok(['total_charged' => 399]));
+$sim->step(['Event' => 'hangup']);
+$admin = (string)@file_get_contents(sys_get_temp_dir() . '/dvapp-test-logs/admin.log');
+check('a lost answer is replayed and the outcome is alerted', str_contains($admin, 'Call ended with a charge outstanding (renew): charged'), '');
+check('the alert says it was replayed', str_contains($admin, 'replayed":"yes'), '');
+check('and carries the amount', str_contains($admin, 'amount":"399'), '');
+
+
+// ===========================================================================
+// 21. The third review: alerts, replay, and the words the caller hears
+// ===========================================================================
+
+// The terms and the charge confirmation are heard before they are answered.
+$sim = signupSim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->dtmf('7');
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('David Klein');
+$sim->dtmf('1');
+$sim->dtmf('7185550100');
+$sim->dtmf('1');
+$sim->speech('skip');
+$sim->speech('1312 50th street');
+$sim->speech('skip');
+$xml = $sim->speech('skip');
+check('the terms question is not barged in on', str_contains($xml, 'bargein="false"'), $xml);
+check('and the total is spoken in dollars, not USD', str_contains(said($xml), 'dollars'), said($xml));
+
+// A part-order says what it created, and alerts the office.
+$sim = signupToConfirm();
+$sim->api->queue('signups', StubApi::ok([
+    'complete' => false,
+    'customer_id' => 555,
+    'total_charged' => 399,
+    'subscriptions' => [['id' => 7001, 'subscription_number' => '202607001']],
+]));
+$xml = $sim->dtmf('1');
+check('a part-order says what was started', str_contains(said($xml), '202607001') || str_contains(said($xml), '1 subscriptions') || str_contains(said($xml), '399'), said($xml));
+check('and says the office has been told', str_contains(strtolower(said($xml)), 'office has been told'), said($xml));
+$admin = (string)@file_get_contents(sys_get_temp_dir() . '/dvapp-test-logs/admin.log');
+check('the part-order alert names the subscription', str_contains($admin, '202607001'), '');
+
+// One contact change per call: a second is the office's job.
+$sim = contactSim();
+$sim->dtmf('5');
+$sim->api->queue('customers/12345', StubApi::ok([]));
+$sim->dtmf('1');
+$sim->speech('david at example dot com');
+$sim->api->queue('customers/12345', StubApi::ok([]));
+$sim->dtmf('1');
+$sim->api->queue('customers/12345', StubApi::ok([]));
+$sim->dtmf('2');
+$sim->api->queue('customers/12345', StubApi::ok([]));
+$xml = $sim->dtmf('7185550100');
+$sim->api->queue('customers/12345', StubApi::ok([]));
+$xml = $sim->dtmf('1');
+check('a second contact change in one call is refused', hasForward($xml), $xml);
+check('and says why', str_contains(strtolower(said($xml)), 'already changed one contact detail'), said($xml));
+
+// A spelled address that never arrives stops after two tries, with the same
+// neutral sentence, and never reveals whether the address is on the account.
+$sim = new Sim();
+$sim->store->save($sim->key, ['step' => 'verify_email', 'language' => 'en', 'ani' => '7185550199',
+    'customer_id' => 12345, 'session_token' => 'tok-test', 'has_email_on_file' => true, 'verify_email_tries' => 2]);
+$xml = $sim->speech('nobody at example dot com');
+check('a third spelling is not asked for', hasForward($xml), $xml);
+check('and the words never say whether it exists', !str_contains(strtolower(said($xml)), 'not found'), said($xml));
+
+// A charge that was answered is not an alert: the reply carried the outcome.
+$sim = signupToConfirm();
+$sim->api->queue('signups', StubApi::ok([
+    'complete' => true, 'session_token' => 'tok-new', 'customer_id' => 555, 'total_charged' => 399,
+    'subscriptions' => [['id' => 7001, 'subscription_number' => '202607001']],
+]));
+$sim->dtmf('1');
+check('an answered charge leaves nothing outstanding', ($sim->state()['charge_in_flight'] ?? []) === [], json_encode($sim->state()['charge_in_flight'] ?? null));
 
 done();
