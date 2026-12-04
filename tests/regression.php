@@ -243,4 +243,27 @@ $xml = $sim->dtmf('6');
 eq('the ZIP screen is reachable again after a round trip', 'add_zip', nextStep($xml));
 eq('the customer is still on the call', 12345, (int)($sim->state()['customer_id'] ?? 0));
 
+// ===========================================================================
+// A <Play> URL must be absolute, or Core cannot fetch the WAV
+// ===========================================================================
+// With audio.wav_base_url set, that base wins.
+$cfg = new Config(dv_merge_config(require __DIR__ . '/../config/config.sample.php', [
+    'audio' => ['wav_base_url' => 'https://audio.example.com/sounds'],
+]));
+$xml2 = new Xml($cfg);
+$xml2->wavUrl('prompt.wav');
+eq('a configured WAV base is used', 'https://audio.example.com/sounds/prompt.wav', $xml2->wavUrl('prompt.wav'));
+
+// With nothing configured, the request's own origin is used: relative URLs are
+// unplayable by Core, and silence is what the caller hears instead.
+$cfg = new Config(dv_merge_config(require __DIR__ . '/../config/config.sample.php', [
+    'audio' => ['wav_base_url' => ''],
+    'app' => ['public_base_url' => ''],
+]));
+$xml3 = new Xml($cfg);
+$_SERVER['HTTP_HOST'] = 'phone.example.com';
+$_SERVER['HTTPS'] = 'on';
+eq('an unset base falls back to the request origin', 'https://phone.example.com/audio/prompt.wav', $xml3->wavUrl('audio/prompt.wav'));
+unset($_SERVER['HTTP_HOST'], $_SERVER['HTTPS']);
+
 done();

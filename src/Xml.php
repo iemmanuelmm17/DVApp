@@ -33,7 +33,15 @@ final class Xml
         return $file . '?' . $query;
     }
 
-    /** Absolute URL for a WAV file. */
+    /**
+     * Absolute URL for a WAV file.
+     *
+     * NetSapiens Core fetches a <Play> itself, so a relative URL is a file it
+     * cannot find: the caller hears silence, not the prompt. When no base is
+     * configured the URL is still made absolute from the request that is
+     * running (the scheme and Host Core just called us on), which is always
+     * reachable by Core by definition.
+     */
     public function wavUrl(string $file): string
     {
         if (preg_match('#^https?://#i', $file) === 1) {
@@ -44,9 +52,26 @@ final class Xml
             $base = rtrim((string)$this->config->get('app.public_base_url', ''), '/');
         }
         if ($base === '') {
+            $base = $this->requestBase();
+        }
+        if ($base === '') {
             return ltrim($file, '/');
         }
         return $base . '/' . ltrim($file, '/');
+    }
+
+    /** The origin this request arrived on, '' when there is no web request. */
+    private function requestBase(): string
+    {
+        $host = trim((string)($_SERVER['HTTP_HOST'] ?? ''));
+        if ($host === '' || preg_match('/^[A-Za-z0-9.\-:\[\]]+$/', $host) !== 1) {
+            return '';
+        }
+        $https = strtolower((string)($_SERVER['HTTPS'] ?? ''));
+        $scheme = ($https !== '' && $https !== 'off') || (string)($_SERVER['SERVER_PORT'] ?? '') === '443'
+            ? 'https'
+            : 'http';
+        return $scheme . '://' . $host;
     }
 
     public function say(string $text, ?string $language = null, ?string $voice = null): string

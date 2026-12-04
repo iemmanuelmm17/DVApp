@@ -2131,9 +2131,17 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                     $options[] = ($i + 1) . ', ' . (string)($customer['name'] ?? '');
                 }
                 $this->save($state, 'choose_customer', $key);
+                // One screen, one sentence: the thanks and the list are said
+                // by the same <Say>, in the order the caller answers them.
                 return $this->xml->response([
-                    $this->say('verified', $lang),
-                    $this->gatherDtmf('choose_customer', '1', 'choose_customer', $lang, ['options' => implode('. ', $options)]),
+                    $this->xml->gather(
+                        $this->xml->actionUrl('choose_customer'),
+                        $this->gatherAttrs('choose_customer', '1', $lang),
+                        $this->sayLines([
+                            ['key' => 'verified', 'vars' => []],
+                            ['key' => 'choose_customer', 'vars' => ['options' => implode('. ', $options)]],
+                        ], $lang)
+                    ),
                 ]);
             }
             if (count($state['customers']) === 1) {

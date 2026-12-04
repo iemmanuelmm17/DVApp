@@ -56,6 +56,13 @@ evidence for each one, and this section is the operator's summary.
 - **A test now guards the whole call**, not one screen: `tests/harness.php`
   records every response a suite builds and `done()` fails the run if any
   `<Gather>` anywhere contains more than one `<Say>`/`<Play>`.
+- **The two-account screen is one sentence too.** *"Thank you, you are verified"*
+  used to play outside the `<Gather>` and the account list inside it; they are
+  now one `<Say>`, in the order the caller hears them.
+- **A `<Play>` URL is always absolute.** With `audio.wav_base_url` and
+  `app.public_base_url` both empty, a recorded prompt was sent as
+  `prompt.wav`: Core cannot fetch a relative file, so the caller heard silence.
+  It now falls back to the origin of the request Core just made.
 
 ### The first ten seconds — 1.13.1 revision
 

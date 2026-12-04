@@ -1468,4 +1468,36 @@ $xml = $flow2->handle(['OrigCallID' => 'test-blank-row', 'NmsAni' => '7185550199
 check('a blank prompt row still asks the question', str_contains(said($xml), 'Press the number of the plan you would like.'), said($xml));
 oneVoicePerGather('and a screen with one blank row is still one verb', $xml);
 
+// ===========================================================================
+// 28. The multi-account screen is one sentence
+// "Thank you, you are verified." outside the Gather and "This phone number has
+// more than one account. 1, ..." inside it played as a burst and then a list
+// the caller was already being asked to answer. It is one screen, so it is one
+// sentence, spoken once, over one open Gather.
+// ===========================================================================
+$sim = new Sim(['features' => ['new_customer_signup_enabled' => false]]);
+$sim->store->save($sim->key, ['step' => 'language', 'language' => '', 'ani' => '7185550199']);
+$sim->api->queue('callers/lookup', StubApi::ok([
+    'is_customer' => true,
+    'customers' => [
+        ['id' => 1, 'name' => 'David Klein'],
+        ['id' => 2, 'name' => 'Sarah Klein'],
+    ],
+]));
+$sim->api->queue('verifications', StubApi::ok(['verification_id' => 'v-1', 'channel' => 'phone']));
+$sim->api->queue('verifications/v-1/check', StubApi::ok([
+    'session_token' => 'tok-multi',
+    'customers' => [
+        ['id' => 1, 'name' => 'David Klein'],
+        ['id' => 2, 'name' => 'Sarah Klein'],
+    ],
+]));
+$xml = $sim->dtmf('1');
+$xml = $sim->dtmf('123456');
+eq('a phone with two accounts is asked which one', 'choose_customer', nextStep($xml));
+oneVoicePerGather('the two-account screen is one sentence', $xml);
+check('and it says both accounts in that one sentence', str_contains(said($xml), 'David Klein') && str_contains(said($xml), 'Sarah Klein'), said($xml));
+check('and it still thanks the caller', str_contains(said($xml), 'verified'), said($xml));
+check('the options are offered after the question, not before', strpos(said($xml), 'more than one account') < strpos(said($xml), 'David Klein'), said($xml));
+
 done();
