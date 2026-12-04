@@ -114,6 +114,7 @@ final class Flow
             'signup_email_confirm' => '48. Sign up: read the email back',
             'signup_promo' => '49. Sign up: promo code',
             'signup_terms' => '50. Sign up: agree to the terms',
+            'callback_name' => '51. Outside the area: take a name for a callback',
             'signup_confirm' => '51. Sign up: confirm the charge',
             'anything_else' => '52. Is there anything else?',
             'back' => '53. Back menu',
@@ -471,7 +472,7 @@ final class Flow
     private function transfer(array $state, string $key): string
     {
         $lang = (string)($state['language'] ?? $this->config->defaultLanguageKey());
-        $verbs = [$this->say('transfer_to_office', $lang)];
+        $verbs = [$this->officeTransferVerb($lang)];
         $number = trim((string)$this->config->get('flow.transfer_number', ''));
         if ($number !== '') {
             $verbs[] = $this->xml->forward($number);
@@ -481,6 +482,20 @@ final class Flow
         // State is closed and removed centrally in handle() as soon as the
         // response contains <Forward> or <Hangup>.
         return $this->xml->response($verbs);
+    }
+
+    /**
+     * "I will transfer you to our office." — with the opening hours when the
+     * operator has set office.hours_text, so a caller who is sent to a person
+     * knows when that person answers.
+     */
+    private function officeTransferVerb(string $lang): string
+    {
+        $hours = trim((string)$this->config->get('office.hours_text', ''));
+        if ($hours !== '' && $this->scriptEntry('transfer_to_office_hours', $lang) !== null) {
+            return $this->say('transfer_to_office_hours', $lang, ['hours' => $hours]);
+        }
+        return $this->say('transfer_to_office', $lang);
     }
 
     /** @param array<string,mixed> $state */
@@ -552,7 +567,8 @@ final class Flow
         // it works on every screen including the ones with no free digit. The
         // last prompt is replayed verbatim, which means no step runs twice: no
         // second SMS, no second quote, no second charge.
-        if ($this->wantsRepeat($digits, $speech)) {
+        // At the code screen star means "send it again", not "say that again".
+        if ($this->wantsRepeat($digits, $speech) && !($step === 'enter_code' && trim($digits) === '*')) {
             $replay = (string)($state['last_prompt'] ?? '');
             $repeats = (int)($state['repeat_count'] ?? 0);
             if ($replay !== '' && $repeats < 8) {
@@ -635,6 +651,7 @@ final class Flow
             'signup_email_confirm' => $this->stepSignupEmailConfirm($state, $digits, $key),
             'signup_promo' => $this->stepSignupPromo($state, $speech, $key),
             'signup_terms' => $this->stepSignupTerms($state, $digits, $key),
+            'callback_name' => $this->stepCallbackName($state, $speech, $key),
             'signup_confirm' => $this->stepSignupConfirm($state, $digits, $key),
             'anything_else' => $this->stepBack($state, $digits, $key),
             'back' => $this->stepBack($state, $digits, $key),
@@ -884,22 +901,14 @@ final class Flow
         if ($leadKey !== '') {
             $verbs[] = $this->say($leadKey, $lang);
         }
-        // signupEnabled() is the one answer to "can this line sign people up":
-        // features.new_customer_signup_enabled OR signup.enabled. Reading only
-        // the feature flag here is what left callers who had switched signup on
-        // in the `signup` block hearing "I will transfer you to our office".
-        if (!$this->signupEnabled()) {
-            // Signup is off: the office takes it, said plainly and once.
-            $verbs[] = $this->say('lookup_not_found', $lang);
-            $verbs[] = $this->xml->wait('1');
-            $verbs[] = $this->say('transfer_to_office', $lang);
-            $verbs[] = $this->transferNumberVerb();
-            $this->save($state, 'transfer', $key);
-            return $this->xml->response($verbs);
-        }
+        // Never a dead end: an unknown number is asked a question, never told
+        // "we have no account" and handed to a person. signupEnabled() is the
+        // one answer to "can this line sign people up" (the feature flag OR the
+        // `signup` block); when it is off, option 2 is the office instead.
         $verbs[] = $this->say($noNumber ? 'not_customer_no_number' : 'not_customer', $lang);
         $this->save($state, 'not_customer', $key);
-        $verbs[] = $this->gatherDtmf('not_customer', '1', 'not_customer_prompt', $lang);
+        $prompt = $this->signupEnabled() ? 'not_customer_prompt' : 'not_customer_prompt_office';
+        $verbs[] = $this->gatherDtmf('not_customer', '1', $prompt, $lang);
         return $this->xml->response($verbs);
     }
 
@@ -922,12 +931,14 @@ final class Flow
             ]);
         }
         if ($digits === '2') {
-            return $this->startSignup($state, $key);
+            // With signup switched off this is the office, said once, not a
+            // silent "we have no account for you".
+            return $this->signupEnabled() ? $this->startSignup($state, $key) : $this->transfer($state, $key);
         }
         $this->save($state, 'not_customer', $key);
         return $this->xml->response([
             $this->say('invalid_input', $lang),
-            $this->gatherDtmf('not_customer', '1', 'not_customer_prompt', $lang),
+            $this->gatherDtmf('not_customer', '1', $this->signupEnabled() ? 'not_customer_prompt' : 'not_customer_prompt_office', $lang),
         ]);
     }
 
@@ -1123,6 +1134,52 @@ private function sendCode(array $state, string $channel, string $key, string $va
         ]);
     }
 
+    /**
+     * Send the code again — from `*` at the code screen, or after the API says
+     * the code expired. The attempt counter is deliberately not reset: a new
+     * code must not hand the caller a fresh set of guesses.
+     * @param array<string,mixed> $state
+     */
+    private function resendCode(array $state, string $key, string $leadKey = ''): string
+    {
+        $lang = (string)$state['language'];
+        $codeLength = (string)$this->config->get('flow.verification_code_length', 6);
+        $maxAttempts = max(1, (int)$this->config->get('flow.max_verification_attempts', 5));
+
+        if ((int)($state['verify_attempts'] ?? 0) >= $maxAttempts) {
+            return $this->blockedResponse($state, $key, 'verification_locked');
+        }
+        $channel = (string)($state['verification_channel'] ?? 'phone');
+        $maxCodes = max(1, (int)$this->config->get('flow.max_codes_per_call', 3));
+        if ((int)($state['codes_sent'] ?? 0) >= $maxCodes) {
+            return $this->blockedResponse($state, $key, 'verification_too_many');
+        }
+        $lead = $leadKey !== '' ? [$this->say($leadKey, $lang), $this->xml->wait('1')] : [];
+        $resend = $this->api->sendVerification($channel, (string)($state['ani'] ?? ''));
+        if (!$resend['ok']) {
+            $resendCode = (string)($resend['error']['code'] ?? '');
+            if ($resendCode === 'too_many_codes' || $this->isRateLimited($resend)) {
+                return $this->blockedResponse($state, $key, 'verification_too_many');
+            }
+            $this->save($state, 'transfer', $key);
+            return $this->xml->response(array_merge($lead, [
+                $this->say('verification_failed', $lang),
+                $this->officeTransferVerb($lang),
+                $this->transferNumberVerb(),
+            ]));
+        }
+        $data = is_array($resend['data']) ? $resend['data'] : [];
+        $state['verification_id'] = (string)($data['verification_id'] ?? '');
+        $state['codes_sent'] = (int)($state['codes_sent'] ?? 0) + 1;
+        $state['code_buffer'] = '';
+        $this->save($state, 'enter_code', $key);
+        $prompt = $channel === 'email' ? 'verification_sent_email' : 'verification_sent_sms';
+        return $this->xml->response(array_merge($lead, [
+            $this->say($prompt, $lang),
+            $this->gatherCode($codeLength, 'enter_code', $lang),
+        ]));
+    }
+
     /** @param array<string,mixed> $state */
 private function stepEnterCode(array $state, string $digits, string $key): string
     {
@@ -1138,6 +1195,10 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                 'attempts' => $attempts,
             ]);
             return $this->blockedResponse($state, $key, 'verification_locked');
+        }
+
+        if (trim($digits) === '*') {
+            return $this->resendCode($state, $key);
         }
 
         $verificationId = (string)($state['verification_id'] ?? '');
@@ -1252,45 +1313,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             ]);
         }
         if ($code === 'code_expired') {
-            // Also returned after too many wrong tries: never resend once the
-            // caller has used up their attempts.
-            if ($attempts >= $maxAttempts) {
-                return $this->blockedResponse($state, $key, 'verification_locked');
-            }
-            $channel = (string)($state['verification_channel'] ?? 'phone');
-            $maxCodes = max(1, (int)$this->config->get('flow.max_codes_per_call', 3));
-            if ((int)($state['codes_sent'] ?? 0) >= $maxCodes) {
-                return $this->blockedResponse($state, $key, 'verification_too_many');
-            }
-            $resend = $this->api->sendVerification($channel, (string)($state['ani'] ?? ''));
-            if (!$resend['ok']) {
-                $resendCode = (string)($resend['error']['code'] ?? '');
-                if ($resendCode === 'too_many_codes' || $this->isRateLimited($resend)) {
-                    return $this->blockedResponse($state, $key, 'verification_too_many');
-                }
-                $this->save($state, 'transfer', $key);
-                return $this->xml->response([
-                    $this->say('code_expired', $lang),
-                    $this->say('verification_failed', $lang),
-                    $this->xml->wait('1'),
-                    $this->say('transfer_to_office', $lang),
-                    $this->transferNumberVerb(),
-                ]);
-            }
-            $data = is_array($resend['data']) ? $resend['data'] : [];
-            $state['verification_id'] = (string)($data['verification_id'] ?? '');
-            $state['codes_sent'] = (int)($state['codes_sent'] ?? 0) + 1;
-            $state['code_buffer'] = '';
-            // verify_attempts deliberately NOT reset: a new code must not hand
-            // the caller another full set of guesses.
-            $this->save($state, 'enter_code', $key);
-            $prompt = $channel === 'email' ? 'verification_sent_email' : 'verification_sent_sms';
-            return $this->xml->response([
-                $this->say('code_expired', $lang),
-                $this->xml->wait('1'),
-                $this->say($prompt, $lang),
-                $this->gatherCode($codeLength, 'enter_code', $lang),
-            ]);
+            return $this->resendCode($state, $key, 'code_expired');
         }
         if ($this->isRateLimited($res)) {
             return $this->blockedResponse($state, $key, 'system_busy');
@@ -1390,6 +1413,9 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         $verbs[] = $this->say('main_menu_intro', $lang, ['name' => $name]);
         foreach ($this->menuPageOne() as $option) {
             $verbs[] = $this->say('main_menu_' . $option, $lang);
+        }
+        if ($this->scriptEntry('main_menu_issue_line', $lang) !== null) {
+            $verbs[] = $this->say('main_menu_issue_line', $lang);
         }
         $this->save($state, 'main_menu', $key);
         $verbs[] = $this->gatherDtmf('main_menu', '1', 'main_menu_more_line', $lang);
@@ -2088,9 +2114,12 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         $state['address_draft'] = [];
         $state['address_mode'] = 'add';
         $this->save($state, 'add_zip', $key);
-        return $this->xml->response([
-            $this->gatherDtmf('add_zip', '5', 'add_zip_prompt', $lang),
-        ]);
+        $verbs = [];
+        if ($this->scriptEntry('add_gift_line', $lang) !== null) {
+            $verbs[] = $this->say('add_gift_line', $lang);
+        }
+        $verbs[] = $this->gatherDtmf('add_zip', '5', 'add_zip_prompt', $lang);
+        return $this->xml->response($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -3014,16 +3043,19 @@ private function stepSubAction(array $state, string $digits, string $key): strin
      * that needed it).
      * @param array<string,mixed> $state
      */
-    private function startCardEntry(array $state, string $key, string $after): string
+    private function startCardEntry(array $state, string $key, string $after, string $leadKey = ''): string
     {
         $lang = (string)$state['language'];
+        $verbs = [];
+        if ($leadKey !== '' && $this->scriptEntry($leadKey, $lang) !== null) {
+            $verbs[] = $this->say($leadKey, $lang);
+        }
         $state['card_entry'] = [];
         $state['card_attempts'] = 0;
         $state['card_after'] = $after;
         $this->save($state, 'card_number', $key);
-        return $this->xml->response([
-            $this->gatherCardDigits('card_number', 'card_number_prompt', $lang),
-        ]);
+        $verbs[] = $this->gatherCardDigits('card_number', 'card_number_prompt', $lang);
+        return $this->xml->response($verbs);
     }
 
     /**
@@ -3329,6 +3361,12 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             // Added from "which card": say so, then straight back to the list,
             // where the card they just keyed can be picked.
             return $this->showCardMenu($state, $key, 'card_added', ['card' => $storedLastFour]);
+        }
+        if ($after === 'renew') {
+            // The renewal needed a card; now it has one. Back to the quote,
+            // where the caller is asked for a clear yes before anything is
+            // charged.
+            return $this->showRenewal($state, $key);
         }
         if ($after === 'add') {
             $quote = is_array($state['add_quote'] ?? null) ? $state['add_quote'] : [];
@@ -3677,7 +3715,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $this->save($state, 'goodbye', $key);
             return $this->xml->response([
                 $this->say('add_pending', $lang),
-                $this->say('transfer_to_office', $lang),
+                $this->officeTransferVerb($lang),
                 $this->transferNumberVerb(),
             ]);
         }
@@ -3720,6 +3758,9 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             return $this->blockedResponse($state, $key, 'add_no_card');
         }
         if ($code === 'card_expired') {
+            if ($this->cardEntryReady()) {
+                return $this->startCardEntry($state, $key, 'add', 'add_card_need_lead');
+            }
             return $this->blockedResponse($state, $key, 'add_card_expired');
         }
         if ($code === 'zip_not_served') {
@@ -3732,6 +3773,11 @@ private function stepSubAction(array $state, string $digits, string $key): strin
                 'error_code' => $code,
                 'status' => $status,
             ]);
+            if ($this->cardEntryReady()) {
+                // Same rule as signup: a decline is not the end of the call
+                // while the caller can key another card.
+                return $this->startCardEntry($state, $key, 'add', 'add_declined_retry');
+            }
             return $this->blockedResponse($state, $key, 'add_declined');
         }
         if (in_array($code, ['cannot_add', 'not_allowed', 'duplicate', 'already_subscribed', 'cycle_unavailable', 'plan_unavailable', 'plan_not_found'], true)) {
@@ -4151,11 +4197,14 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
 
         // No usable card: the IVR cannot take a new one, so stop before the
         // caller hears "press 1 to be declined".
-        if ($card['missing']) {
-            return $this->blockedResponse($state, $key, 'renewal_no_card');
-        }
-        if ($card['expired']) {
-            return $this->blockedResponse($state, $key, 'renewal_card_expired');
+        // A renewal needs a usable card. When this line can take one, take it
+        // now and come back to the quote; only a line that cannot take cards
+        // says so and hands over.
+        if ($card['missing'] || $card['expired']) {
+            if ($this->cardEntryReady()) {
+                return $this->startCardEntry($state, $key, 'renew', 'renewal_card_need_lead');
+            }
+            return $this->blockedResponse($state, $key, $card['missing'] ? 'renewal_no_card' : 'renewal_card_expired');
         }
 
         $canCharge = (bool)$this->config->get('features.renewal_charge_enabled', true)
@@ -4549,9 +4598,14 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 'error_code' => $code,
                 'status' => $status,
             ]);
+            if ($this->cardEntryReady() && $code !== 'card_required') {
+                // One more card, same as signup and add.
+                return $this->startCardEntry($state, $key, 'renew', 'renew_declined_retry');
+            }
             $this->save($state, 'goodbye', $key);
             return $this->xml->response([
                 $this->say('renew_declined', $lang, ['message' => (string)($res['error']['message'] ?? '')]),
+                $this->officeTransferVerb($lang),
                 $this->transferNumberVerb(),
             ]);
         }
@@ -4662,7 +4716,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $this->save($state, 'goodbye', $key);
         return $this->xml->response([
             $this->say($script, $lang, $vars),
-            $this->say('transfer_to_office', $lang),
+            $this->officeTransferVerb($lang),
             $this->transferNumberVerb(),
         ]);
     }
@@ -5529,8 +5583,15 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 return $this->blockedResponse($state, $key, 'system_busy');
             }
             if ($code === 'zip_not_served' || (int)$res['status'] === 404) {
+                // "I can take your name for the office" has to be true: take it,
+                // then promise the call back instead of dropping the caller.
                 $this->logger->info($logFile, 'Signup refused: ZIP not served', ['zip' => $digits]);
-                return $this->blockedResponse($state, $key, 'signup_zip_not_served', ['zip' => $digits]);
+                $state['signup_zip_outside'] = $digits;
+                $this->save($state, 'callback_name', $key);
+                return $this->xml->response([
+                    $this->say('signup_zip_not_served', $lang, ['zip' => $digits]),
+                    $this->gatherSpeech('callback_name', 'callback_name_prompt', $lang),
+                ]);
             }
             $this->logger->warning($logFile, 'Could not read the zone for signup', [
                 'zip' => $digits,
@@ -5927,6 +5988,67 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         return $this->xml->response($verbs);
     }
 
+    /**
+     * The agreement, in the API's words when it will give them (GET /terms),
+     * and in the prompt's words only when it will not. The office must never
+     * hear the IVR invent a term the customer never agreed to.
+     * @param array<string,mixed> $state
+     */
+    private function termsVerb(string $lang): string
+    {
+        $res = $this->api->getTerms();
+        if ($res['ok']) {
+            $data = is_array($res['data']) ? $res['data'] : [];
+            $text = '';
+            foreach (['text', 'terms', 'body', 'content'] as $field) {
+                if (isset($data[$field]) && is_string($data[$field]) && trim($data[$field]) !== '') {
+                    $text = trim($data[$field]);
+                    break;
+                }
+            }
+            if ($text !== '') {
+                // Long legal text is one utterance: it is read, not cut up.
+                return $this->xml->say($text, $this->config->ttsLanguageFor($lang), $this->config->voiceFor($lang));
+            }
+        }
+        $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Terms not available from the API, using the prompt', [
+            'status' => (int)($res['status'] ?? 0),
+        ]);
+        return $this->say('signup_terms_text', $lang);
+    }
+
+    /**
+     * A ZIP we do not deliver to yet: the caller's name and the number they are
+     * on are enough for the office to call them back when it opens in that
+     * area. Nothing is ordered, nothing is charged.
+     * @param array<string,mixed> $state
+     */
+    private function stepCallbackName(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $name = trim((string)$digits);
+        if ($name === '') {
+            $this->save($state, 'callback_name', $key);
+            return $this->xml->response([
+                $this->say('didnt_catch', $lang),
+                $this->gatherSpeech('callback_name', 'callback_name_prompt', $lang),
+            ]);
+        }
+        $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Callback request saved', [
+            'at' => gmdate('c'),
+            'name' => $name,
+            'phone' => (string)($state['ani'] ?? ''),
+            'zip' => (string)($state['signup_zip_outside'] ?? ''),
+        ]);
+        $state['callback_saved'] = true;
+        $this->save($state, 'goodbye', $key);
+        return $this->xml->response([
+            $this->say('callback_saved', $lang),
+            $this->say('goodbye', $lang),
+            $this->xml->hangup(),
+        ]);
+    }
+
     /** @param array<string,mixed> $state */
     private function stepSignupTerms(array $state, string $digits, string $key): string
     {
@@ -5936,6 +6058,18 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($digits === '0') {
             return $this->transfer($state, $key);
         }
+        if ($digits === '9') {
+            // Back out of the order without agreeing to anything: say plainly
+            // that nothing was ordered, then end the call.
+            $this->logger->info($logFile, 'Signup abandoned at the terms', [
+                'zip' => (string)($state['signup']['zip'] ?? ''),
+            ]);
+            return $this->xml->response([
+                $this->say('signup_not_charged', $lang),
+                $this->say('goodbye', $lang),
+                $this->xml->hangup(),
+            ]);
+        }
         if ($digits === '2') {
             // "Read them to me": said once, in full, then the question again.
             if ($state['terms_reads'] >= 1) {
@@ -5944,7 +6078,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             }
             $state['terms_reads']++;
             return $this->xml->response([
-                $this->say('signup_terms_text', $lang),
+                $this->termsVerb($lang),
                 $this->gatherDtmf('signup_terms', '1', 'signup_terms_prompt', $lang),
             ]);
         }
@@ -5966,6 +6100,14 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         // The agreement is the gate, whether or not the wording is shown: a
         // caller who says yes to "cannot be canceled or refunded" has agreed.
+        // Log it with the time, the number being signed up (not the code), and
+        // the ZIP: this is the record that the agreement was given.
+        $this->logger->info($logFile, 'Terms accepted on the phone', [
+            'at' => gmdate('c'),
+            'phone' => (string)($state['signup']['phone'] ?? ''),
+            'zip' => (string)($state['signup']['zip'] ?? ''),
+            'terms_heard' => (int)($state['terms_reads'] ?? 0) > 0,
+        ]);
         return $this->showSignupCard($state, $key);
     }
 

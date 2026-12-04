@@ -100,29 +100,13 @@
   "verification_sent_sms": {
     "en": {
       "type": "tts",
-      "text": "We sent a code by text message. Please read it to me."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "מיר האבן געשיקט א קאוד מיט טעקסט. ביטע ליינט מיר דעם קאוד."
-    },
-    "he": {
-      "type": "tts",
-      "text": "שלחנו קוד בהודעת טקסט. נא הקרא לי את הקוד."
+      "text": "We sent a 6 digit code by text message to the number you are calling from. Please enter it on your keypad, then press pound."
     }
   },
   "verification_sent_email": {
     "en": {
       "type": "tts",
-      "text": "We sent a code by email. Please read it to me."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "מיר האבן געשיקט א קאוד מיט אימעיל. ביטע ליינט מיר דעם קאוד."
-    },
-    "he": {
-      "type": "tts",
-      "text": "שלחנו קוד באימייל. נא הקרא לי את הקוד."
+      "text": "We sent a 6 digit code to the email on your account. Please enter it on your keypad, then press pound."
     }
   },
   "verification_failed": {
@@ -142,15 +126,7 @@
   "enter_code": {
     "en": {
       "type": "tts",
-      "text": "Please enter the 6 digit code now."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "ביטע אריין דעם 6 שטעליגן קאוד יעצט."
-    },
-    "he": {
-      "type": "tts",
-      "text": "נא להזין עכשיו את הקוד בן 6 הספרות."
+      "text": "Please enter the 6 digit code now, then press pound. If you did not get it, press star and I will send a new code."
     }
   },
   "wrong_code": {
@@ -912,15 +888,7 @@
   "verification_locked": {
     "en": {
       "type": "tts",
-      "text": "There have been too many incorrect codes. For security, this call cannot continue."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "עס זענען געווען צו פיל אומריכטיקע קאודס. צוליב זיכערקייט קען דער רוף נישט ווייטער גיין."
-    },
-    "he": {
-      "type": "tts",
-      "text": "הוזנו יותר מדי קודים שגויים. מטעמי אבטחה לא ניתן להמשיך בשיחה."
+      "text": "There have been too many incorrect codes, so for your security I cannot continue on this call."
     }
   },
   "add_start": {
@@ -2518,11 +2486,7 @@
   "signup_terms_prompt": {
     "en": {
       "type": "tts",
-      "text": "Subscriptions can't be canceled or refunded. Do you agree to continue? Press 1 for yes, or 2 to hear the terms."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "אבאנעמענטן קען מען נישט אפזאגן אדער צוריקבאצאלן. זענט איר מסכים ממשיך צו זיין? דרוקט 1 יא, אדער 2 צו הערן די תנאים."
+      "text": "Subscriptions can't be canceled or refunded. Do you agree to continue? Press 1 for yes, 2 to hear the terms, or 9 to go back."
     }
   },
   "signup_terms_text": {
@@ -2725,6 +2689,96 @@
     "en": {
       "type": "tts",
       "text": "At any time, press star to hear that again."
+    }
+  },
+  "not_customer_prompt_office": {
+    "en": {
+      "type": "tts",
+      "text": "Press 1 if you are already a Dee Voch subscriber, or 2 to speak with our office."
+    }
+  },
+  "renew_declined_retry": {
+    "en": {
+      "type": "tts",
+      "text": "That card was declined, and nothing was charged. Let us try another card."
+    }
+  },
+  "add_declined_retry": {
+    "en": {
+      "type": "tts",
+      "text": "That card was declined, and nothing was charged. Let us try another card."
+    }
+  },
+  "transfer_to_office_hours": {
+    "en": {
+      "type": "tts",
+      "text": "I will transfer you to our office, which is open {hours}. Please hold."
+    }
+  },
+  "office_hours_line": {
+    "en": {
+      "type": "tts",
+      "text": "Our office is open {hours}."
+    }
+  },
+  "signup_auto_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Should this subscription renew automatically? Press 1 for yes, or 2 for no."
+    }
+  },
+  "signup_auto_monthly": {
+    "en": {
+      "type": "tts",
+      "text": "This is a monthly subscription, so it always renews automatically."
+    }
+  },
+  "signup_phone_confirm_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press 1 to use the number you are calling from, or 2 to enter a different number."
+    }
+  },
+  "signup_phone_confirm_readback": {
+    "en": {
+      "type": "tts",
+      "text": "I have {phone} as the number for this account."
+    }
+  },
+  "callback_name_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Please say your name, and our office will call you back at this number."
+    }
+  },
+  "callback_saved": {
+    "en": {
+      "type": "tts",
+      "text": "Thank you. Our office will call you back at the number you are calling from."
+    }
+  },
+  "add_gift_line": {
+    "en": {
+      "type": "tts",
+      "text": "For a gift for someone else, press 0 for our office."
+    }
+  },
+  "main_menu_issue_line": {
+    "en": {
+      "type": "tts",
+      "text": "For a missed or damaged delivery, press 0 for our office."
+    }
+  },
+  "add_card_need_lead": {
+    "en": {
+      "type": "tts",
+      "text": "The card on file has expired, so let's enter a new one first. Please have the card ready."
+    }
+  },
+  "renewal_card_need_lead": {
+    "en": {
+      "type": "tts",
+      "text": "This subscription needs a card that works, so let's enter one now. Please have the card ready."
     }
   }
 }

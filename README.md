@@ -33,6 +33,77 @@ Cancelling, pausing, refunding, plan changes and delivery-name changes are *not*
 IVR actions: saying "cancel" hands the caller to the office with a sentence that
 says so, and no cancel call exists to make.
 
+## What changed in 1.10.0 (the call stops contradicting itself)
+
+A review of the live call found places where the IVR said one thing and did
+another, and places where it simply gave up. This release fixes the seven that
+mattered most, then closes the steps the API already supported.
+
+**The contradictions, in the order they were found**
+
+1. **The code is entered, not spoken.** Every prompt that asked for the
+   verification code by voice now says *key in the code and press pound* — the
+   screens never accept a spoken code and used to imply they did. **`*` at the
+   code screen sends a new code** (it means *repeat* everywhere else), attempts
+   are not reset by a resend, and `flow.max_codes_per_call` still applies.
+2. **An unknown number is never told "no account" and hung up.** The greeting
+   already asked *"are you a subscriber, or would you like to sign up?"*; the
+   next screen then said *"I don't see an account for this number"* and handed
+   the caller to the office. It now asks the question and holds to it: **1**
+   takes a subscriber to verification, **2** starts the signup — or, with signup
+   switched off, **2** reaches the office. Nobody is dead-ended for being new.
+3. **"I can't take a card on this phone" while the IVR is taking a card.** An
+   expired card at the quote, a declined card on a renewal, and an expired card
+   on an add all said card entry was impossible and transferred — on lines where
+   `features.card_taking_enabled` is on and cards are being keyed everywhere
+   else. All three now open card entry (`add_card_need_lead`,
+   `renewal_card_need_lead`, `add_declined_retry`, `renew_declined_retry`) and
+   return to the same quote afterwards. The wording that says the office will
+   take the card is used only when the line really cannot take one.
+4. **A renewal is not a transfer.** A renewal with no usable card used to end in
+   *"I'll put you through"*. It now takes a card, then reads the same total back
+   and asks the same question, exactly like signup and add.
+5. **A decline is handled the same way everywhere.** Signup, add and renew now
+   say the same thing — *that card was declined, nothing was charged* — let the
+   caller try another card, and hand over only on the second failure.
+6. **A locked verification has a way out.** `verification_locked` used to end the
+   call with no sentence. It now says what happened and hands over, with the
+   office hours when they are configured.
+7. **The agreement is the API's, and it is recorded.** *"Read them to me"* now
+   speaks **`GET /terms`**; the prompt text is a fallback for an API that will
+   not answer, and the fact that the fallback was used is logged. Accepting logs
+   the time, the number being signed up and the ZIP. **9** at the terms backs out
+   of the order with *"nothing has been charged"* rather than looping.
+
+**Steps the API already supported, now in the call**
+
+- A signup to a ZIP we do not deliver to **takes a name and says the office will
+  call back** (`callback_name` → `callback_saved`), instead of transferring a
+  caller who just wanted to know whether they can get the paper.
+- **Gifts are named on the add screen** (`add_gift_line`): a gift subscription is
+  the office's job, and the caller hears that before keying a ZIP.
+- **Missed or damaged deliveries are named in the main menu**
+  (`main_menu_issue_line`): press 0 for the office.
+- **Office hours are spoken with every hand-over** when
+  `office.hours_text` is filled in: `transfer_to_office_hours` names them once,
+  then the number. Empty means the old wording, unchanged.
+
+**Config**
+
+```php
+'office' => [
+    'hours_text' => '', // e.g. '9 to 5, Monday to Thursday, and 9 to 1 on Friday'
+],
+```
+
+**Still to come** (written down rather than quietly dropped): the auto-renew
+question on signup and add, the apartment line, the email read-back at signup,
+the phone confirmation, escalating re-prompts and a silence prompt per screen,
+the menu key standardisation (`9` back, `0` office, `*` repeat, `#` done), the
+language menu before the greeting, resuming a dropped call where it left off,
+currency/date/digit TTS helpers, barge-in off during the charge and the terms,
+and the post-success confirmation by text or email.
+
 ## What changed in 1.9.4 (press star to hear that again)
 
 Callers sometimes miss a key — a press during a long prompt, a slow handset, a
@@ -1020,6 +1091,8 @@ d:/www/dvapp/
    - `app.public_base_url` — e.g. `https://phone.example.com` (needed for
      `<Play>` WAV URLs; leave empty for relative `<Gather action>` URLs).
    - `flow.transfer_number` — office number for `<Forward>`.
+   - `office.hours_text` — spoken with every hand-over when filled in (*"9 to 5,
+     Monday to Thursday"*); empty keeps the plain wording.
    - `audio.wav_base_url` — base URL for WAV files (if you use WAV prompts).
 6. Create `config/users.txt` (copy from `users.txt.example`) — one login per
    line, `username:password`:
@@ -1131,7 +1204,11 @@ php tests/regression.php
   `card_in_use`, an expired session re-verifying, either signup switch, a
   signup with no card entry, a silent speech menu healing to the keypad, the
   encryption gate on card entry, a card list that offers no dead key, the star
-  repeat and its cap). 171 checks.
+  repeat and its cap), plus the 1.10.0 fixes: the code screen keypad-only with
+  star to resend, an unknown caller asked rather than transferred, a locked code
+  screen handed over with the office hours, the terms read from `GET /terms`,
+  **9** at the terms cancelling the order, and a name taken for a callback on a
+  ZIP we do not deliver to. 191 checks.
 - `tests/regression.php` — address change, renewal, the cancel handoff, the
   `subscription.*` config switches (including `start`), promo notes, a card-free
   quote, the silence cap, and that a call keeps its state across screens.

@@ -1,24 +1,4 @@
-# Every prompt, in English
-
-The IVR's script in one place: each key in `config/scripts.json`, with the words
-a caller actually hears. Edit them in **Admin → Scripts** (or in the file), and
-keep the key names as they are — the flow asks for them by name.
-
-Regenerate this list after editing prompts:
-
-```bat
-php tools/test-api.php scripts --lang en --markdown > docs/scripts-en.md
-php tools/test-api.php scripts --lang yi          (Yiddish, tab-separated)
-```
-
-`{placeholders}` are filled in by the flow: `{number}`, `{plan}`, `{total}`,
-`{last_four}`, `{zip}`, `{date}`, … A prompt with no `yi`/`he` row is spoken with
-the English voice, so an untranslated prompt is heard in English rather than read
-by the wrong voice.
-
-Anything not in this list is not spoken: the flow has no other words.
-
-| Prompt | English |
+| Prompt | EN |
 |---|---|
 | `add_address_start` | Please say the street address for this delivery. |
 | `add_card_expired` | The card on file has expired, and I cannot take a new card on the phone. Our office can help you add the subscription. |
@@ -26,12 +6,15 @@ Anything not in this list is not spoken: the flow has no other words.
 | `add_card_item` | Card ending in {card}, press {number}. |
 | `add_card_item_plain` | Another card on file, press {number}. |
 | `add_card_menu` | Press the number of the card you would like to charge. Press 9 to choose a different plan, or 0 to speak with our office. |
+| `add_card_need_lead` | The card on file has expired, so let's enter a new one first. Please have the card ready. |
 | `add_charged_not_saved` | Your payment went through, but the subscription could not be saved on the phone. Our office has been notified and will complete it. |
 | `add_confirm_prompt` | To add this subscription and charge the card on file ending in {card}, press 1. To choose a different plan, press 2. To speak with our office, press 0. |
 | `add_confirm_prompt_generic` | To add this subscription and charge the card on file, press 1. To choose a different plan, press 2. To speak with our office, press 0. |
 | `add_declined` | The card on file could not be charged, so the subscription was not added. {message} Our office can help you finish it. |
+| `add_declined_retry` | That card was declined, and nothing was charged. Let us try another card. |
 | `add_delivery` | It will be delivered to {address}. |
 | `add_failed` | I could not add that subscription. {message} |
+| `add_gift_line` | For a gift for someone else, press 0 for our office. |
 | `add_no_card` | There is no card on this account, so I cannot add a subscription on the phone. Our office can help you. |
 | `add_no_plans` | I could not find any plans to add right now. Our office can help you. |
 | `add_not_allowed` | This account cannot add a subscription right now. Our office can help you. |
@@ -80,6 +63,8 @@ Anything not in this list is not spoken: the flow has no other words.
 | `auto_renew_menu` | To turn auto renew on, press 1. To turn it off, press 2. To go back to the main menu, press 3. To speak with our office, press 0. |
 | `auto_renew_not_allowed` | Auto renew cannot be changed for this subscription. Our office can help. |
 | `back_menu` | Is there anything else I can help you with? Press 1 for yes, 2 if that is all, or 0 for our office. |
+| `callback_name_prompt` | Please say your name, and our office will call you back at this number. |
+| `callback_saved` | Thank you. Our office will call you back at the number you are calling from. |
 | `cancel_office` | Cancelling a subscription is handled by our office, so it is recorded correctly and no further issue is sent. I will transfer you now. |
 | `card_added` | The card ending in {card} has been added to your account. |
 | `card_change_failed` | I couldn't change the card just now. Nothing was changed. |
@@ -133,7 +118,7 @@ Anything not in this list is not spoken: the flow has no other words.
 | `contact_second_phone_say` | Key in the ten digits of the second number, or press 0 for our office. |
 | `contact_update_failed` | I couldn't save that just now. Nothing was changed. |
 | `didnt_catch` | Sorry, I didn't catch that. |
-| `enter_code` | Please enter the 6 digit code now. |
+| `enter_code` | Please enter the 6 digit code now, then press pound. If you did not get it, press star and I will send a new code. |
 | `enter_code_missing` | I do not have a code for this call. Press 1 and I will send a new one, or press 0 for our office. |
 | `enter_code_partial` | I have {count} of {length} digits. |
 | `enter_code_partial_prompt` | Please enter the rest of the code now. |
@@ -157,18 +142,22 @@ Anything not in this list is not spoken: the flow has no other words.
 | `main_menu_8` | To hear your subscriptions, press 8. |
 | `main_menu_back_line` | Press 9 to go back, or 0 for our office. |
 | `main_menu_intro` | What would you like to do? |
+| `main_menu_issue_line` | For a missed or damaged delivery, press 0 for our office. |
 | `main_menu_more_line` | Press 9 for more options, or 0 for our office. |
 | `main_menu_page2` | A few more options. |
 | `no_subscriptions` | You have no subscriptions on this account. |
 | `not_customer` | I don't see an account for this number. |
 | `not_customer_no_number` | I don't have a number for you on this call. |
 | `not_customer_prompt` | Press 1 if you are already a Dee Voch subscriber, or 2 to sign up as a new customer. |
+| `not_customer_prompt_office` | Press 1 if you are already a Dee Voch subscriber, or 2 to speak with our office. |
+| `office_hours_line` | Our office is open {hours}. |
 | `other_phone_not_found` | I don't see an account for that number either. |
 | `other_phone_prompt` | What is the phone number on your account? Please key in the ten digits. |
 | `renew_charged_not_saved` | Your payment went through, but the renewal could not be finished on the phone. Our office has been notified and will complete it. |
 | `renew_confirm_prompt` | To renew now and charge the card on file ending in {card}, press 1. To go back without renewing, press 2. To speak with our office, press 0. |
 | `renew_confirm_prompt_generic` | To renew now and charge the card on file, press 1. To go back without renewing, press 2. To speak with our office, press 0. |
 | `renew_declined` | The card on file could not be charged, so the renewal did not go through. {message} I will transfer you to our office to sort it out. Please hold. |
+| `renew_declined_retry` | That card was declined, and nothing was charged. Let us try another card. |
 | `renew_failed` | We could not renew the subscription. {message} To finish the renewal, please call our office. |
 | `renew_now_prompt` | This subscription has ended and will not renew by itself. Would you like to renew it right away? Press 1 to renew now, or press 2 to hear your other options. |
 | `renew_now_transfer` | Great. {plan}. The renewal price is {price} {currency}, covering {start} to {end}. I will connect you with our office to complete the renewal right now. Please hold. |
@@ -178,12 +167,15 @@ Anything not in this list is not spoken: the flow has no other words.
 | `renew_success` | Your subscription has been renewed. {plan} is now active from {start} to {end}. {warnings} |
 | `renew_unconfirmed` | I could not confirm whether the charge went through. Please do not try again - our office will check it and call you back. |
 | `renewal_card_expired` | The card on file for this subscription has expired, and I cannot take a new card on the phone. Our office can help you update it. |
+| `renewal_card_need_lead` | This subscription needs a card that works, so let's enter one now. Please have the card ready. |
 | `renewal_detail` | To renew the {plan} plan, the price is {price} {currency}. It would run from {start} to {end}. {warnings} |
 | `renewal_no_card` | There is no card on this subscription. To renew, please call our office. |
 | `renewal_not_allowed` | This subscription cannot be renewed on the phone right now. Our office can help. |
 | `repeat_hint` | At any time, press star to hear that again. |
 | `session_expired` | Your session has expired. We need to verify you again. |
 | `signup_address_start` | Now the delivery address. What is the street and house number? |
+| `signup_auto_monthly` | This is a monthly subscription, so it always renews automatically. |
+| `signup_auto_prompt` | Should this subscription renew automatically? Press 1 for yes, or 2 for no. |
 | `signup_card_declined` | That card was declined, and nothing was charged. Let us try another card. |
 | `signup_card_declined_transfer` | That card was declined more than once. Let me put you through to the office. |
 | `signup_card_not_ready` | I can't take a card on this line right now. Let me put you through to the office. |
@@ -195,6 +187,8 @@ Anything not in this list is not spoken: the flow has no other words.
 | `signup_failed` | I couldn't finish the signup just now. Let me put you through to the office. |
 | `signup_name_prompt` | What is your full name, first and last? |
 | `signup_not_charged` | Nothing has been charged, and no order was placed. |
+| `signup_phone_confirm_prompt` | Press 1 to use the number you are calling from, or 2 to enter a different number. |
+| `signup_phone_confirm_readback` | I have {phone} as the number for this account. |
 | `signup_phone_prompt` | What is the best phone number for you? Please key in the ten digits. |
 | `signup_phone_readback` | Thanks. I have {phone}. |
 | `signup_plan_prompt` | Press the number of the plan you would like. |
@@ -209,7 +203,7 @@ Anything not in this list is not spoken: the flow has no other words.
 | `signup_success` | You are all set. Your subscription number is {number}. The first delivery is {start}, and the amount was {price} {currency}. |
 | `signup_success_email` | A confirmation is on its way to {email}. |
 | `signup_success_no_number` | You are all set. The first delivery is {start}, and the amount was {price} {currency}. |
-| `signup_terms_prompt` | Subscriptions can't be canceled or refunded. Do you agree to continue? Press 1 for yes, or 2 to hear the terms. |
+| `signup_terms_prompt` | Subscriptions can't be canceled or refunded. Do you agree to continue? Press 1 for yes, 2 to hear the terms, or 9 to go back. |
 | `signup_terms_text` | Here is the whole agreement. A subscription is paid in advance and cannot be canceled or refunded once it starts. We deliver to the address you gave us, and changes to that address can be made by phone until the cutoff. If a delivery arrives damaged, call the office and we will make it right. |
 | `signup_terms_transfer` | Let me put you through to the office so a person can read the terms with you. |
 | `signup_total` | The total today is {price} {currency}. It covers {plan}. |
@@ -225,14 +219,17 @@ Anything not in this list is not spoken: the flow has no other words.
 | `subscriptions_header` | You have {count} subscriptions on your account. Here they are. |
 | `system_busy` | Our system is very busy right now. |
 | `transfer_to_office` | I will transfer you to our office. Please hold. |
+| `transfer_to_office_hours` | I will transfer you to our office, which is open {hours}. Please hold. |
 | `verification_choose_channel` | To verify you, we will send a 6 digit code. For a text message, press 1. For email, press 2. |
 | `verification_failed` | We could not send a code. I will transfer you to our office. |
-| `verification_locked` | There have been too many incorrect codes. For security, this call cannot continue. |
+| `verification_locked` | There have been too many incorrect codes, so for your security I cannot continue on this call. |
 | `verification_retry` | I could not send a code just now. |
 | `verification_retry_prompt` | Press 1 to try again, or 0 to speak with our office. |
-| `verification_sent_email` | We sent a code by email. Please read it to me. |
-| `verification_sent_sms` | We sent a code by text message. Please read it to me. |
+| `verification_sent_email` | We sent a 6 digit code to the email on your account. Please enter it on your keypad, then press pound. |
+| `verification_sent_sms` | We sent a 6 digit code by text message to the number you are calling from. Please enter it on your keypad, then press pound. |
 | `verification_too_many` | Too many verification codes have been sent to this number. For security, I cannot send another one right now. |
 | `verified` | Thank you, you are verified. |
 | `welcome` | Thank you for calling Dee Voch. |
 | `wrong_code` | That code is not correct. You have {attempts_left} tries left. Please enter the code again. |
+
+231 prompts, English where available.

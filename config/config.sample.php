@@ -574,6 +574,15 @@ return [
     ],
 
     // ------------------------------------------------------------------
+    // Office hours — spoken with every hand-over when filled in, so a caller
+    // sent to a person knows when that person answers. Leave empty and the
+    // transfer line stays as it was.
+    // ------------------------------------------------------------------
+    'office' => [
+        'hours_text' => '', // e.g. '9 to 5, Monday to Thursday, and 9 to 1 on Friday'
+    ],
+
+    // ------------------------------------------------------------------
     // Call flow
     // ------------------------------------------------------------------
     'flow' => [

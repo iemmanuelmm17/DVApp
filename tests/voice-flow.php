@@ -66,12 +66,17 @@ $sim->api->queue('callers/lookup', StubApi::ok(['is_customer' => false]));
 $xml = $sim->dtmf('2125559999');
 check('a second unknown number hands over', hasForward($xml), $xml);
 
-// With signup switched off, an unknown caller is simply handed to the office.
+// With signup switched off, an unknown caller is still asked a question: the
+// office is the second option, not a silent hand-over.
 $sim = new Sim();
 $sim->store->save($sim->key, []);
 $sim->api->queue('callers/lookup', StubApi::ok(['is_customer' => false]));
 $xml = $sim->dtmf('1');
-check('with signup off an unknown caller is transferred', hasForward($xml), $xml);
+eq('with signup off an unknown caller is asked, not transferred', 'not_customer', nextStep($xml));
+check('and the second option is the office', str_contains(said($xml), '2 to speak with our office'), said($xml));
+check('nothing is forwarded before they answer', !hasForward($xml), $xml);
+$xml = $sim->dtmf('2');
+check('pressing 2 hands them over', hasForward($xml), $xml);
 check('the office is offered in one sentence', str_contains(said($xml), 'office'), said($xml));
 
 // ===========================================================================
@@ -632,9 +637,14 @@ $sim->api->queue('verifications', StubApi::ok(['verification_id' => 'v-7']));
 $sim->dtmf('1');
 $sim->dtmf('1');
 eq('one code was sent', 1, count($sim->api->callsTo('verifications')));
+$sim->api->queue('verifications', StubApi::ok(['verification_id' => 'v-8']));
 $xml = $sim->dtmf('*');
-eq('star on the code screen replays it', 'enter_code', nextStep($xml));
-eq('and sends no second code', 1, count($sim->api->callsTo('verifications')));
+eq('star on the code screen sends it again', 2, count($sim->api->callsTo('verifications')));
+eq('and stays on the code screen', 'enter_code', nextStep($xml));
+check('the caller is told the code went out again', str_contains(said($xml), 'text message'), said($xml));
+// The cap still applies: a fourth code is refused, and the office takes over.
+$sim->api->queue('verifications', StubApi::fail(429, 'too_many_codes', 'Too many codes.'));
+check('the resend cap is respected', hasForward($sim->dtmf('*')), 'expected a hand-over');
 
 // "renew it again" is an answer, not a request to repeat: the whole utterance
 // has to be the phrase, not a word inside a sentence.
@@ -645,5 +655,76 @@ $sim->dtmf('2');
 $sim->dtmf('1');
 $sim->speech('renew it again');
 eq('a sentence that merely contains "again" is not a repeat', 0, (int)($sim->state()['repeat_count'] ?? 0));
+
+
+// ===========================================================================
+// 19. The seven contradictions, in order
+// ===========================================================================
+// (1) The code is keypad. Nothing tells the caller to read it out loud, and
+//     star sends a new one (tested in section 18).
+$sim = new Sim();
+$sim->store->save($sim->key, []);
+$sim->api->queue('callers/lookup', StubApi::ok(['is_customer' => true, 'has_email_on_file' => true]));
+$sim->api->queue('verifications', StubApi::ok(['verification_id' => 'v-1']));
+$sim->dtmf('1');
+$xml = $sim->dtmf('1');
+check('the code is entered on the keypad', str_contains(said($xml), 'enter it on your keypad'), said($xml));
+check('and never read out loud', !str_contains(said($xml), 'read it'), said($xml));
+check('the prompt offers star for a new code', str_contains(said($xml), 'press star'), said($xml));
+
+// (6) A locked verification says what happens next, with the office hours.
+$sim = new Sim(['office' => ['hours_text' => '9 to 5, Monday to Thursday']]);
+$sim->store->save($sim->key, ['step' => 'enter_code', 'language' => 'en', 'ani' => '7185550199',
+    'customer_id' => 12345, 'session_token' => 'tok-test', 'verification_id' => 'v-9',
+    'verification_channel' => 'phone', 'verify_attempts' => 9]);
+$xml = $sim->dtmf('123456');
+check('a locked code screen hands over', hasForward($xml), $xml);
+check('and says when the office is open', str_contains(said($xml), '9 to 5'), said($xml));
+
+// (2) An unknown caller is asked, never told "no" and cut off.
+$sim = new Sim(['office' => ['hours_text' => '9 to 5']]);
+$sim->store->save($sim->key, []);
+$sim->api->queue('callers/lookup', StubApi::ok(['is_customer' => false]));
+$xml = $sim->dtmf('1');
+check('an unknown caller is never told we will just transfer', !str_contains(said($xml), 'I do not have an account'), said($xml));
+check('they are asked a question instead', nextStep($xml) === 'not_customer', nextStep($xml));
+
+// (7) The terms come from the API when it will give them.
+$sim = signupSim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD']));
+$sim->api->queue('terms', StubApi::ok(['text' => 'These are the real terms from the office.']));
+$sim->dtmf('7');
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('David Klein');
+$sim->dtmf('7185550100');
+$sim->speech('skip');
+$sim->speech('1312 50th street');
+$sim->speech('skip');
+$xml = $sim->speech('skip');
+eq('the promo check leads to the terms', 'signup_terms', nextStep($xml));
+$xml = $sim->dtmf('2');
+check('the API wording is read out, not an invented one', str_contains(said($xml), 'real terms from the office'), said($xml));
+
+// (7) ...and 9 backs out of the order without agreeing to anything.
+$xml = $sim->dtmf('9');
+check('backing out says nothing was charged', str_contains(said($xml), 'Nothing has been charged'), said($xml));
+check('and the call ends', str_contains($xml, '<Hangup'), $xml);
+
+// (3) A signup outside the delivery area takes a name for a callback.
+$sim = signupSim();
+$sim->api->queue('zones/99999', StubApi::fail(404, 'zip_not_served', 'No zone.'));
+$sim->dtmf('7');
+$xml = $sim->dtmf('99999');
+eq('an unserved ZIP asks for a name', 'callback_name', nextStep($xml));
+$xml = $sim->speech('Moshe Cohen');
+check('and promises the call back', str_contains(said($xml), 'call you back'), said($xml));
+check('then ends the call politely', str_contains($xml, '<Hangup'), $xml);
+
+// Gifts are the office's job, said on the add screen.
+$sim = new Sim(['features' => ['add_subscription_enabled' => true]]);
+$xml = $sim->dtmf('6');
+check('the add screen mentions gifts', str_contains(strtolower(said($xml)), 'gift'), said($xml));
 
 done();
