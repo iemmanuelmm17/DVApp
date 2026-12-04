@@ -2720,5 +2720,11 @@
       "type": "tts",
       "text": "There is no card on file yet, and I cannot take a new one on this call. Press 9 to go back, or 0 for our office."
     }
+  },
+  "repeat_hint": {
+    "en": {
+      "type": "tts",
+      "text": "At any time, press star to hear that again."
+    }
   }
 }

@@ -499,7 +499,10 @@ return [
         // Words that work on every menu.
         'office' => ['office', 'agent', 'person', 'someone', 'representative', 'operator', 'human', 'speak to someone'],
         'main' => ['main menu', 'menu', 'start over', 'go back', 'back'],
-        'repeat' => ['repeat', 'again', 'say that again', 'pardon', 'what did you say'],
+        // Pressing * always repeats; these are the spoken equivalents, and the
+        // whole utterance must match (so "renew it again" is not a repeat).
+        // Add the Yiddish and Hebrew words here — star works on every screen.
+        'repeat' => ['repeat', 'again', 'say that again', 'say it again', 'come again', 'once more', 'pardon', 'what did you say'],
         // Number words are matched before any menu words.
         'number_words' => [
             '0' => ['zero', 'oh'],

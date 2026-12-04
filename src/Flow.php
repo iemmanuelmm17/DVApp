@@ -330,6 +330,34 @@ final class Flow
         return trim(preg_replace('/\s+/u', ' ', $text) ?? $text);
     }
 
+    /**
+     * Did the caller ask to hear that again? Star on the keypad, or a phrase
+     * from `choices.repeat` (an operator can add Yiddish/Hebrew ones). Checked
+     * before any menu mapping, because it is not an answer to the question.
+     */
+    private function wantsRepeat(string $digits, string $speech): bool
+    {
+        if (trim($digits) === '*') {
+            return true;
+        }
+        $text = $this->normaliseSpeech($speech);
+        if ($text === '') {
+            return false;
+        }
+        $phrases = $this->config->get('choices.repeat', [
+            'repeat', 'again', 'say that again', 'say it again', 'come again',
+            'once more', 'pardon', 'what did you say',
+        ]);
+        // Whole utterance only: "renew it again" is an answer to the menu, "again"
+        // on its own is a request to hear the question once more.
+        foreach ((array)$phrases as $phrase) {
+            if ($text === $this->normaliseSpeech((string)$phrase)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Whole-word (or whole-phrase) match, so "card" never matches "cardigan". */
     private function saidPhrase(string $text, string $phrase): bool
     {
@@ -520,6 +548,28 @@ final class Flow
             ]);
         }
 
+        // "Press star to hear that again" — a global key, not a menu option, so
+        // it works on every screen including the ones with no free digit. The
+        // last prompt is replayed verbatim, which means no step runs twice: no
+        // second SMS, no second quote, no second charge.
+        if ($this->wantsRepeat($digits, $speech)) {
+            $replay = (string)($state['last_prompt'] ?? '');
+            $repeats = (int)($state['repeat_count'] ?? 0);
+            if ($replay !== '' && $repeats < 8) {
+                $state['repeat_count'] = $repeats + 1;
+                $this->state->save($key, $state);
+                $this->logger->info($logFile, 'Prompt repeated for the caller', [
+                    'step' => $step,
+                    'repeat' => $repeats + 1,
+                ]);
+                return $replay;
+            }
+            // Nothing to repeat yet, or the caller has heard it enough times:
+            // re-ask the screen exactly as if nothing was said.
+            $digits = '';
+            $speech = '';
+        }
+
         // A menu takes a press or a word. Resolved once, here, so every step
         // sees the same kind of answer.
         $digits = $this->menuChoice($step, $digits, $speech);
@@ -645,6 +695,7 @@ final class Flow
         $promptsBefore = (int)($stored['prompt_count'] ?? 0);
         if ($silent && $promptsBefore >= 1 && preg_match('/<Gather[^>]*input="dtmf speech"[^>]*>/', $xml, $gm) === 1) {
             $xml = str_replace($gm[0], str_replace('input="dtmf speech"', 'input="dtmf"', $gm[0]), $xml);
+            $stored['last_prompt'] = $xml;
             $stored['menu_input'] = 'dtmf';
             $stored['input_misses'] = 0;
             $stored['miss_step'] = $step;
@@ -693,7 +744,9 @@ final class Flow
         // answer that is not silence or a rejection resets it.
         $carried = (string)($stored['miss_step'] ?? '') === $step ? (int)($stored['input_misses'] ?? 0) : 0;
         $prompts = (int)($stored['prompt_count'] ?? 0) + 1;
-        $misses = ($silent || $rejected) ? $carried + 1 : 0;
+        // The first prompt of a call is not a miss: the caller has not had a
+        // chance to answer yet (the opening request arrives with no input).
+        $misses = ($silent || $rejected) && $promptsBefore >= 1 ? $carried + 1 : 0;
         $maxMisses = max(1, (int)$this->config->get('flow.max_input_misses', 3));
         $maxPrompts = max(10, (int)$this->config->get('flow.max_prompts_per_call', 60));
         if ($misses >= $maxMisses || $prompts >= $maxPrompts) {
@@ -707,6 +760,9 @@ final class Flow
         $stored['input_misses'] = $misses;
         $stored['miss_step'] = $step;
         $stored['prompt_count'] = $prompts;
+        // What "*"/"repeat" replays. The response we are about to send is the
+        // one the caller heard, so it is the one to say again.
+        $stored['last_prompt'] = $xml;
         $this->state->save($key, $stored);
         return $xml;
     }
@@ -749,6 +805,11 @@ final class Flow
             $verbs[] = $this->say('invalid_input', $lang);
         }
         $verbs[] = $this->say('welcome', $lang);
+        // Taught once, on the opening screen, so a caller never has to guess
+        // that star works everywhere (prompt_count is 0 only on the first one).
+        if ((int)($state['prompt_count'] ?? 0) === 0 && $this->scriptEntry('repeat_hint', $lang) !== null) {
+            $verbs[] = $this->say('repeat_hint', $lang);
+        }
         $verbs[] = $this->gatherDtmf('language', '1', 'language_menu', $lang, ['options' => $this->languageMenuOptions()]);
         return $this->xml->response($verbs);
     }
@@ -5884,6 +5945,15 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $state['terms_reads']++;
             return $this->xml->response([
                 $this->say('signup_terms_text', $lang),
+                $this->gatherDtmf('signup_terms', '1', 'signup_terms_prompt', $lang),
+            ]);
+        }
+        if ($digits === '') {
+            // Silence is not a wrong answer: ask the same question again rather
+            // than telling the caller they pressed something invalid. The
+            // no-progress guard still counts the miss and hands over after two.
+            $this->save($state, 'signup_terms', $key);
+            return $this->xml->response([
                 $this->gatherDtmf('signup_terms', '1', 'signup_terms_prompt', $lang),
             ]);
         }

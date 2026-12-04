@@ -33,6 +33,31 @@ Cancelling, pausing, refunding, plan changes and delivery-name changes are *not*
 IVR actions: saying "cancel" hands the caller to the office with a sentence that
 says so, and no cancel call exists to make.
 
+## What changed in 1.9.4 (press star to hear that again)
+
+Callers sometimes miss a key — a press during a long prompt, a slow handset, a
+platform that drops a digit. Until now the only way out of that was the
+no-progress transfer. Now:
+
+- **`*` repeats the current prompt**, on every screen, and so do the words in
+  `choices.repeat` (*repeat, again, say that again, pardon…*). The last prompt is
+  **replayed verbatim** — no screen runs twice, so no second SMS, no second
+  quote, no second charge. A repeat is not counted as a miss; eight repeats per
+  call is the cap, after which the screen simply re-asks.
+- **Taught once, on the opening screen** (`repeat_hint`: *"At any time, press
+  star to hear that again."*). It is not repeated on later prompts.
+- **The first prompt of a call is no longer a miss.** The opening request always
+  arrives with no input, so counting it meant a caller who listened for four
+  seconds was already halfway to a transfer. Everyone now gets two real tries.
+- **Silence is not "invalid input".** The terms question used to answer silence
+  with *"that was not a valid entry"*; it now asks the same question again.
+- **The whole script, in English, is a document**: `docs/scripts-en.md` (216
+  prompts), regenerated with `php tools/test-api.php scripts --lang en
+  --markdown`. The command prints Yiddish/Hebrew too.
+
+`Flow::wantsRepeat()` matches the **whole utterance**, so *"renew it again"* is an
+answer to a menu, not a request to repeat.
+
 ## What changed in 1.9.3 (card entry now says *why* it can't run)
 
 `features.card_taking_enabled => true` is **not** enough on its own: the card
@@ -1054,6 +1079,7 @@ would on a call. Use **Logs** to read `storage/logs/*.log`. CLI tester:
 
 ```bat
 php tools/test-api.php check
+php tools/test-api.php scripts --lang en
 php tools/test-api.php lookup 7185550199
 php tools/test-api.php zone 11219
 php tools/test-api.php plans 11219
@@ -1104,8 +1130,8 @@ php tests/regression.php
   (saved cards by brand + last four, `PUT .../card`, removal off/on and
   `card_in_use`, an expired session re-verifying, either signup switch, a
   signup with no card entry, a silent speech menu healing to the keypad, the
-  encryption gate on card entry, a card list that offers no dead key). 159
-  checks.
+  encryption gate on card entry, a card list that offers no dead key, the star
+  repeat and its cap). 171 checks.
 - `tests/regression.php` — address change, renewal, the cancel handoff, the
   `subscription.*` config switches (including `start`), promo notes, a card-free
   quote, the silence cap, and that a call keeps its state across screens.
@@ -1220,7 +1246,8 @@ Everything is configurable — no code edits needed for normal changes:
   keypad for the rest of that call, so the keypad never stops working.
 - `choices.*` — the words that mean a key, per menu (`choices.main_menu`,
   `choices.add_plan`, `choices.addr_confirm`, `choices.contact_menu`,
-  `choices.signup_terms`, …), plus `choices.number_words` ("one"…"nine",
+  `choices.signup_terms`, …), plus `choices.repeat` (the words that mean "say
+  that again" — `*` always works), `choices.number_words` ("one"…"nine",
   "first"…"ninth"), `choices.office` ("agent", "a person", "representative") and
   `choices.main` ("back", "main menu", "start over"). A phrase that matches two
   options counts as not understood: the IVR never guesses. `'C'` is not a key —
@@ -1320,7 +1347,8 @@ Placeholders replaced at runtime: `{name} {phone} {email} {count} {options}
 prompt is then spoken **with the English voice**, so it never comes out as a
 Yiddish reading of English words.
 
-Prompts added in 1.9.0: `greeting` (the opening sentence), `didnt_catch`,
+Prompts added in 1.9.4: `repeat_hint` (the star hint, spoken once on the opening
+screen). Prompts added in 1.9.0: `greeting` (the opening sentence), `didnt_catch`,
 `lookup_failed`, `not_customer` / `not_customer_no_number` / `not_customer_prompt`,
 `other_phone_prompt` / `other_phone_not_found`, the two-page menu
 (`main_menu_intro`, `main_menu_1` … `main_menu_8`, `main_menu_more_line`,

@@ -4,6 +4,8 @@
  * Usage:
  *   php tools/test-api.php lookup 7185550199
  *   php tools/test-api.php send-code phone 7185550199
+ *   php tools/test-api.php scripts [--lang en|yi|he] [--markdown]
+ *       Every prompt, in one language, as the caller hears it. Read-only.
  *   php tools/test-api.php check-code <verification_id> 123456
  *   php tools/test-api.php customer <customer_id> <session_token>
  *   php tools/test-api.php subscriptions <customer_id> <session_token>
@@ -700,6 +702,52 @@ switch ($cmd) {
     case 'terms':
         out($api->getTerms(), $app['logger']);
         break;
+    case 'scripts':
+        // The prompt list, exactly as it would be spoken (one language, the
+        // order of config/scripts.json). --markdown turns it into a table for
+        // docs; the default is "key<TAB>text" for a spreadsheet.
+        $lang = 'en';
+        $markdown = false;
+        $args = array_slice($argv, 2);
+        $count = count($args);
+        for ($i = 0; $i < $count; $i++) {
+            $arg = (string)$args[$i];
+            if ($arg === '--markdown') {
+                $markdown = true;
+            } elseif ($arg === '--lang') {
+                $lang = (string)($args[$i + 1] ?? 'en');
+                $i++;
+            } elseif (str_starts_with($arg, '--lang=')) {
+                $lang = substr($arg, 7);
+            }
+        }
+        $lang = preg_match('/^[a-z]{2}$/', $lang) === 1 ? $lang : 'en';
+        $all = (array)($app['scripts'] ?? []);
+        if ($all === []) {
+            echo "No prompt scripts found in config/.\n";
+            exit(1);
+        }
+        ksort($all);
+        if ($markdown) {
+            echo '| Prompt | ' . strtoupper($lang) . " |\n|---|---|\n";
+        }
+        foreach ($all as $key => $byLang) {
+            $entry = is_array($byLang) ? ($byLang[$lang] ?? $byLang['en'] ?? null) : null;
+            if (!is_array($entry)) {
+                $text = '(not translated: no ' . $lang . ' row)';
+            } elseif ((string)($entry['type'] ?? 'tts') === 'wav' && (string)($entry['file'] ?? '') !== '') {
+                $text = '(audio file: ' . (string)$entry['file'] . ')';
+            } else {
+                $text = (string)($entry['text'] ?? '');
+            }
+            if ($markdown) {
+                echo '| `' . $key . '` | ' . str_replace('|', '\|', $text) . " |\n";
+            } else {
+                echo $key . "\t" . $text . "\n";
+            }
+        }
+        echo "\n" . count($all) . " prompts, " . ($lang === 'en' ? 'English' : $lang) . " where available.\n";
+        break;
     case 'check':
         // "I called from an unregistered number and it did not offer sign up."
         // Mirrors the live decision in Flow::notCustomer(): signup is on when
@@ -893,7 +941,7 @@ switch ($cmd) {
         out($api->request($method, $path, $body, $token === '' ? null : $token), $app['logger']);
         break;
     default:
-        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|session|customer|subscriptions|renewal|renew|plans|zone|add|terms|promo|signup|contact|card-add|check|call> ...\n";
+        echo "Usage: php tools/test-api.php <lookup|send-code|check-code|session|customer|subscriptions|renewal|renew|plans|zone|add|terms|promo|signup|contact|card-add|scripts|check|call> ...\n";
         echo "  call <METHOD> <path> [json] [--session TOKEN] [--confirm]  probe any endpoint\n";
         exit(1);
 }

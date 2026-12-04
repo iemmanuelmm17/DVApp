@@ -595,4 +595,55 @@ $sim->dtmf('2');
 $xml = $sim->dtmf('1');
 check('a usable install still offers 8 to add a card', str_contains(said($xml), '8'), said($xml));
 
+
+// ===========================================================================
+// 18. "Press star to hear that again" — on every screen, without re-running it
+// ===========================================================================
+$sim = new Sim();
+$sim->store->save($sim->key, []);
+$xml = $sim->step([]);
+$first = said($xml);
+check('the opening screen teaches the repeat key', str_contains($first, 'press star'), $first);
+
+$xml = $sim->dtmf('*');
+eq('star replays the same screen', 'language', nextStep($xml));
+check('and the words come back unchanged', said($xml) === $first, said($xml));
+eq('a repeat is not counted as a miss', 0, (int)($sim->state()['input_misses'] ?? 0));
+check('and certainly does not transfer anyone', !hasForward($xml), $xml);
+eq('the repeat is counted so it cannot loop forever', 1, (int)($sim->state()['repeat_count'] ?? 0));
+
+// The hint is taught once, not on every prompt.
+$xml = $sim->step([]);
+check('the hint is not repeated on the second prompt', !str_contains(said($xml), 'press star'), said($xml));
+
+// A spoken "repeat" works too, and is not mistaken for a menu answer.
+$sim = new Sim();
+$sim->store->save($sim->key, []);
+$sim->step([]);
+$xml = $sim->speech('again');
+eq('saying "again" repeats the menu', 'language', nextStep($xml));
+
+// Repeating a screen that has a side effect must not perform it twice: the
+// code screen is the one where that would cost the caller an SMS.
+$sim = new Sim();
+$sim->store->save($sim->key, []);
+$sim->api->queue('callers/lookup', StubApi::ok(['is_customer' => true, 'has_email_on_file' => false]));
+$sim->api->queue('verifications', StubApi::ok(['verification_id' => 'v-7']));
+$sim->dtmf('1');
+$sim->dtmf('1');
+eq('one code was sent', 1, count($sim->api->callsTo('verifications')));
+$xml = $sim->dtmf('*');
+eq('star on the code screen replays it', 'enter_code', nextStep($xml));
+eq('and sends no second code', 1, count($sim->api->callsTo('verifications')));
+
+// "renew it again" is an answer, not a request to repeat: the whole utterance
+// has to be the phrase, not a word inside a sentence.
+$sim = new Sim();
+$sim->api->queue('customers/12345/subscriptions', StubApi::ok(oneSub()));
+$sim->api->queue('customers/12345', StubApi::ok(['cards' => []]));
+$sim->dtmf('2');
+$sim->dtmf('1');
+$sim->speech('renew it again');
+eq('a sentence that merely contains "again" is not a repeat', 0, (int)($sim->state()['repeat_count'] ?? 0));
+
 done();
