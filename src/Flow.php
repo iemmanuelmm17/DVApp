@@ -704,6 +704,7 @@ final class Flow
             'card_choose' => $this->stepCardChoose($state, $digits, $key),
             'card_remove' => $this->stepCardRemove($state, $digits, $key),
             'not_customer' => $this->stepNotCustomer($state, $digits, $key),
+            'caller_number_confirm' => $this->stepCallerNumberConfirm($state, $digits, $key),
             'other_phone' => $this->stepOtherPhone($state, $digits, $key),
             'menu_more' => $this->stepMenuMore($state, $digits, $key),
             'contact_menu' => $this->stepContactMenu($state, $digits, $key),
@@ -714,6 +715,7 @@ final class Flow
             'contact_second_phone' => $this->stepContactSecondPhone($state, $digits, $key),
             'contact_newsletter' => $this->stepContactNewsletter($state, $digits, $key),
             'signup_zip' => $this->stepSignupZip($state, $digits, $key),
+            'signup_zip_unavailable' => $this->stepSignupZipUnavailable($state, $digits, $key),
             'signup_plan' => $this->stepSignupPlan($state, $digits, $key),
             'signup_start' => $this->stepSignupStart($state, $digits, $key),
             'signup_name' => $this->stepSignupName($state, $speech, $key),
@@ -6426,7 +6428,25 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $zone = is_array($res['data']) ? $res['data'] : [];
         $plans = $this->addPlans($zone, $digits);
         if ($plans === []) {
-            return $this->blockedResponse($state, $key, 'add_no_plans');
+            $this->save($state, 'signup_zip_unavailable', $key);
+            $speechLang = $this->config->speechLanguage($lang);
+            $ttsVoice = $this->config->ttsVoice($lang);
+            return $this->xml->response([
+                $this->xml->gather(
+                    $this->xml->actionUrl('signup_zip_unavailable'),
+                    [
+                        'numDigits' => '1',
+                        'input' => $this->menuInput(),
+                        'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+                        'digitEndTimeout' => $this->digitEndTimeout('1'),
+                    ],
+                    $this->xml->say(
+                        'Sorry, we do not deliver to that ZIP code. Press 1 to try a different ZIP code, press 2 for customer service, or press 9 for the main menu.',
+                        $speechLang,
+                        $ttsVoice
+                    )
+                ),
+            ]);
         }
         $city = trim((string)($zone['city'] ?? ''));
         $zoneState = trim((string)($zone['state'] ?? ''));
@@ -6475,6 +6495,45 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         );
         $this->save($state, 'signup_plan', $key);
         return $this->xml->response($verbs);
+    }
+
+    /** @param array<string,mixed> $state */
+    private function stepSignupZipUnavailable(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $digits = trim($digits);
+        if ($digits === '1') {
+            $this->save($state, 'signup_zip', $key);
+            return $this->xml->response([
+                $this->gatherDtmf('signup_zip', '5', 'signup_zip_prompt', $lang),
+            ]);
+        }
+        if ($digits === '2' || $digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($digits === '9') {
+            return $this->goMainMenu($state, $key);
+        }
+        $this->save($state, 'signup_zip_unavailable', $key);
+        $speechLang = $this->config->speechLanguage($lang);
+        $ttsVoice = $this->config->ttsVoice($lang);
+        return $this->xml->response([
+            $this->say('invalid_input', $lang),
+            $this->xml->gather(
+                $this->xml->actionUrl('signup_zip_unavailable'),
+                [
+                    'numDigits' => '1',
+                    'input' => $this->menuInput(),
+                    'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+                    'digitEndTimeout' => $this->digitEndTimeout('1'),
+                ],
+                $this->xml->say(
+                    'Press 1 to try a different ZIP code, press 2 for customer service, or press 9 for the main menu.',
+                    $speechLang,
+                    $ttsVoice
+                )
+            ),
+        ]);
     }
 
     /** @param array<string,mixed> $state */
