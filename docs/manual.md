@@ -38,6 +38,30 @@ says so, and no cancel call exists to make.
 Every finding in `docs/flow-review.md` is applied; that document carries the
 evidence for each one, and this section is the operator's summary.
 
+### The beep, and the caller who talks — 1.13.4 revision
+
+- **"Please speak after the beep" now has a beep.** `<Wait timeout="1"/>` is the
+  beep NetSapiens plays before it listens — no file, no second request, the same
+  on every line. It is emitted at the end of every dictated-field prompt, inside
+  the `<Gather>`, with `bargein="false"` so a key or a word cannot cut it off
+  mid-tone. `gather.beep` chooses the variant: `wait` (default), `wav` (plays
+  `public/audio/beep.wav`, which `php tools/make-beep.php` writes — mono, 8 kHz,
+  16-bit PCM, the only format Core plays), `spoken` (the word "beep" from
+  `scripts.json`, for a switch whose `<Wait>` is silent), or `off`.
+- **The `<Gather timeout>` is capped at 8 seconds.** That is where NetSapiens
+  stops listening whatever the prompt asks for; asking for 15 put the caller in
+  a wait the switch had already abandoned.
+- **A caller who talks is no longer hung up on.** The log from the live line
+  showed `has_speech: true` at the name-confirm screen twice, then
+  *"no input for 2 prompts, transferring"*: the menu was pinned to `dtmf`, so
+  the words could never match, and the guard counted them as silence. After one
+  spoken miss the screen now listens for **both** — `input="dtmf speech"` with
+  the recogniser attributes — and the change carries for the rest of the call.
+  `Flow::menuInput()` now honours the call's learned value (`dtmf` or
+  `dtmf speech`), not just the "pinned to keypad" one.
+- **`choices.signup_name_confirm`** maps *yes / right / correct / okay* to 1 and
+  *no / wrong / again* to 2, so the read-back can be answered with a word.
+
 ### One screen, one Gather — 1.13.3 revision
 
 - **The bug this fixes:** at the name-confirm screen a caller pressed a key,

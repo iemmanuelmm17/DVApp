@@ -260,6 +260,24 @@ final class Flow
     }
 
     /**
+     * "Please speak after the beep" -- so there had better be a beep.
+     *
+     * gather.beep = 'wait' (the default) emits <Wait>, which NetSapiens plays
+     * as its own beep: no file, no second request, identical on every line.
+     * 'wav' plays public/audio/beep.wav (tools/make-beep.php) for a switch
+     * whose <Wait> is silent, and 'spoken' says the word from the scripts.
+     */
+    private function beep(string $lang): string
+    {
+        return match ((string)$this->config->get('gather.beep', 'wait')) {
+            'off', '' => '',
+            'spoken' => $this->say('beep_spoken', $lang),
+            'wav' => $this->xml->play($this->xml->wavUrl((string)$this->config->get('gather.beep_file', 'audio/beep.wav'))),
+            default => $this->xml->wait((string)$this->config->get('gather.beep_seconds', '1')),
+        };
+    }
+
+    /**
      * Build a Say/Play verb for a script key.
      * @param array<string,string> $vars
      */
@@ -469,6 +487,13 @@ final class Flow
             $attrs = array_merge($attrs, $this->speechAttrs($lang));
         }
         $attrs = array_merge($attrs, $attrOverrides);
+        // NetSapiens stops listening after 8 seconds whatever the prompt asks
+        // for, so a longer value is never honoured -- cap it here rather than
+        // send a number the switch ignores.
+        $maxTimeout = (int)$this->config->get('gather.max_timeout', 8);
+        if ($maxTimeout > 0 && (int)($attrs['timeout'] ?? 0) > $maxTimeout) {
+            $attrs['timeout'] = (string)$maxTimeout;
+        }
         // The terms and the charge confirmation must be heard before they are
         // answered: a key pressed against the text is a key that was not
         // listened to.
@@ -488,8 +513,11 @@ final class Flow
      */
     private function menuInput(): string
     {
-        if ($this->menuInputCall === 'dtmf') {
-            return 'dtmf';
+        // A call that failed on a speech menu is pinned to the keypad, and a
+        // call whose caller was heard speaking is widened to both: whichever
+        // the call has learned, it outranks the install's default.
+        if (in_array($this->menuInputCall, ['dtmf', 'dtmf speech'], true)) {
+            return $this->menuInputCall;
         }
         return (string)$this->config->get('gather.menu_input', 'dtmf');
     }
@@ -545,10 +573,12 @@ final class Flow
     /** @param array<string,string> $vars */
     private function gatherSpeech(string $step, string $promptKey, string $lang, array $vars = []): string
     {
-        $attrs = array_merge([
+        // Built by the one builder every other gather uses, so the timeout cap
+        // and the recogniser attributes can never be forgotten here.
+        $attrs = $this->gatherAttrs($step, '', $lang, [
             'input' => 'speech',
             'timeout' => (string)$this->config->get('gather.default_timeout', '3'),
-        ], $this->speechAttrs($lang));
+        ]);
         // The "speak after the beep" hint is a script like every other prompt:
         // inline English here was read by the Yiddish/Hebrew voice on every
         // dictated field, which is exactly what spokenLanguage() prevents.
@@ -558,7 +588,10 @@ final class Flow
         if ($this->scriptEntry('speak_after_beep', $lang) !== null) {
             $lines[] = ['key' => 'speak_after_beep', 'vars' => []];
         }
-        $inner = $this->sayLines($lines, $lang);
+        // The beep is the last thing heard before the recogniser opens, so a
+        // key or a word cannot cut it off mid-tone.
+        $attrs['bargein'] = 'false';
+        $inner = $this->sayLines($lines, $lang) . $this->beep($lang);
         return $this->xml->gather($this->xml->actionUrl($step), $attrs, $inner);
     }
 
@@ -1228,6 +1261,25 @@ final class Flow
             return $this->transfer($stored, $key, 'no input for ' . $misses . ' prompt(s) at ' . $step,
                 false, 'trouble_hearing_transfer');
         }
+        // Someone who talks and is still not understood twice is struggling with
+        // the *input*, not with the question -- and on a menu that only listens
+        // for keys, talking is all they can do. Do not hang up on them after a
+        // third try: listen for words as well, and say so. One press, one word
+        // or the office, on a switch that has Voice Services.
+        if ($misses >= 1 && trim($speech) !== '' && $this->menuInput() === 'dtmf') {
+            if ((int)($stored['speech_menu_tried'] ?? 0) === 0) {
+                $stored['speech_menu_tried'] = 1;
+                $stored['menu_input'] = 'dtmf speech';
+                $stored['input_misses'] = 0;
+                $this->state->save($key, $stored);
+                $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'A caller who talks is offered the speech menu', [
+                    'step' => $step,
+                    'speech_len' => mb_strlen(trim($speech)),
+                ]);
+                $this->menuInputCall = 'dtmf speech';
+                $xml = $this->reenableSpeech($xml);
+            }
+        }
         $stored['input_misses'] = $misses;
         $stored['miss_step'] = $step;
         $stored['prompt_count'] = $prompts;
@@ -1253,6 +1305,34 @@ final class Flow
     private function respond(array $verbs): string
     {
         return $this->xml->response($this->xml->insideGather($verbs));
+    }
+
+    /**
+     * The same screen, listening for words as well as keys: the gather's input
+     * attribute and the recogniser's language are added to the response that is
+     * already built, so a screen never has to be written twice.
+     */
+    private function reenableSpeech(string $xml): string
+    {
+        if (preg_match('/<Gather[^>]*>/', $xml, $m) !== 1) {
+            return $xml;
+        }
+        $tag = $m[0];
+        $new = preg_replace('/input="[^"]*"/', 'input="dtmf speech"', $tag) ?? $tag;
+        if (!str_contains($new, 'input="dtmf speech"')) {
+            $new = str_replace('<Gather', '<Gather input="dtmf speech"', $new);
+        }
+        $attrs = $this->speechAttrs((string)($this->config->defaultLanguageKey()));
+        $extra = '';
+        foreach ($attrs as $name => $value) {
+            if (!str_contains($new, ' ' . $name . '=')) {
+                $extra .= ' ' . $name . '="' . $this->xml->esc((string)$value) . '"';
+            }
+        }
+        // After the last attribute, before the closing bracket: splicing into
+        // the middle of an attribute value produces broken XML.
+        $new = preg_replace('/>$/', $extra . '>', $new, 1) ?? $new;
+        return str_replace($tag, $new, $xml);
     }
 
     /** @param array<string,mixed> $state */

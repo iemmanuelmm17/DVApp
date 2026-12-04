@@ -1,4 +1,18 @@
 {
+  "beep_spoken": {
+    "en": {
+      "type": "tts",
+      "text": "Beep."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "ביפ."
+    },
+    "he": {
+      "type": "tts",
+      "text": "ביפ."
+    }
+  },
   "language_menu": {
     "en": {
       "type": "tts",

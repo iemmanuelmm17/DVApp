@@ -159,6 +159,8 @@ final class Xml
                 }
             } elseif (str_starts_with($verb, '<Say') || str_starts_with($verb, '<Play')) {
                 $kinds[$i] = 'talk';
+            } elseif (str_starts_with($verb, '<Wait')) {
+                $kinds[$i] = 'wait';
             } else {
                 $kinds[$i] = 'other';
             }
@@ -166,28 +168,31 @@ final class Xml
         if ($gatherAt < 0) {
             return $verbs;
         }
-        // Anything that is not talk or the Gather (a <Wait>, another verb the
-        // caller must answer) decides whether moving lines is safe.
+        // Collect what stands in front of the Gather. Only talk and a beep may
+        // be moved; anything else in front (a verb the caller must answer, a
+        // redirect) means the order is deliberate and nothing is touched.
         $lead = [];
         foreach ($verbs as $i => $verb) {
-            if ($i < $gatherAt && $kinds[$i] === 'talk') {
-                $lead[] = trim((string)$verb);
-            } elseif ($i < $gatherAt && $kinds[$i] !== 'talk') {
-                return $verbs; // a <Wait> or another verb: leave the order alone
+            if ($i >= $gatherAt) {
+                break;
             }
+            if ($kinds[$i] === 'talk') {
+                $lead[] = trim((string)$verb);
+                continue;
+            }
+            if ($kinds[$i] === 'wait') {
+                $lead[] = trim((string)$verb);   // the beep belongs with the question
+                continue;
+            }
+            return $verbs;
         }
         if ($lead === []) {
             return $verbs;
         }
         $gather = trim((string)$verbs[$gatherAt]);
-        // The Gather always ends with </Gather>; splice the lines in front of
-        // whatever it already says.
         $closing = strrpos($gather, '</Gather>');
-        if ($closing === false) {
-            return $verbs;
-        }
         $opening = strpos($gather, '>');
-        if ($opening === false) {
+        if ($closing === false || $opening === false) {
             return $verbs;
         }
         $merged = substr($gather, 0, $opening + 1)
@@ -200,7 +205,7 @@ final class Xml
                 $out[] = $merged;
                 continue;
             }
-            if ($i < $gatherAt && $kinds[$i] === 'talk') {
+            if ($i < $gatherAt) {
                 continue; // said inside the Gather now
             }
             $out[] = $verb;

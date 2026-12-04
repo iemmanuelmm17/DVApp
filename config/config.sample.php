@@ -211,6 +211,22 @@ return [
         // (the plans list, the signup questions), so the caller is not cut off
         // while still listening. gatherDtmf() uses default_timeout elsewhere.
         'timeout_seconds' => '8',
+        // NetSapiens stops listening after 8 seconds, whatever the prompt asks
+        // for; a longer <Gather timeout> is ignored (or truncated by the
+        // switch), so the value sent is capped here.
+        'max_timeout' => 8,
+        // "Please speak after the beep" -- so there is a beep. 'wait' emits
+        // <Wait timeout="1"/>, which NetSapiens plays as its own beep (no file,
+        // no extra request, the same on every line). 'spoken' says the word
+        // "beep" from the scripts instead (beep_spoken), for a switch whose
+        // <Wait> is silent. 'off' says nothing -- only for an install whose
+        // prompt does not promise a beep.
+        'beep' => 'wait',
+        'beep_seconds' => '1',
+        // Only for 'beep' => 'wav': a recorded beep, fetched by Core with an
+        // absolute URL (audio.wav_base_url / app.public_base_url). Generate it
+        // with: php tools/make-beep.php  (mono, 8 kHz, 16-bit PCM)
+        'beep_file' => 'audio/beep.wav',
         // digitEndTimeout: how long to wait after the last digit.
         // Menus / single-digit choices end instantly (1s).
         'digit_end_timeout_single' => '1', // single-digit menus, yes/no
@@ -450,6 +466,11 @@ return [
         'not_customer' => [
             '1' => ['subscriber', 'customer', 'already', 'existing', 'account'],
             '2' => ['sign up', 'signup', 'sign me up', 'new', 'new customer', 'join'],
+        ],
+        // The sign-up name read-back: 1 = right, 2 = say it again.
+        'signup_name_confirm' => [
+            '1' => ['yes', 'yeah', 'yep', 'right', 'correct', 'that is right', 'that\'s right', 'ok', 'okay', 'sure'],
+            '2' => ['no', 'nope', 'wrong', 'again', 'say it again', 'not right', 'that is not right'],
         ],
         // The delivery-problem screen: 4 is the fall-through, 0 the office.
         'delivery_issue' => [

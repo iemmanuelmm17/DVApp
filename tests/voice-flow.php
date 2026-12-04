@@ -1586,4 +1586,85 @@ $sim = new Sim();
 $xml = $sim->dtmf('0');
 check('a hand-over still says what it says', str_contains(said($xml), 'office'), said($xml));
 
+// ===========================================================================
+// 30. "Please speak after the beep" -- so there is a beep
+// The report: the name prompt says "after the beep" and no beep is heard.
+// NetSapiens plays <Wait> as its own beep; the gather was emitting none.
+// ===========================================================================
+function speechScreen(array $overrides = []): string
+{
+    $sim = new Sim(array_replace_recursive([
+        'features' => ['new_customer_signup_enabled' => true, 'card_taking_enabled' => true],
+        'cards' => ['allow_unencrypted_state' => true],
+        'signup' => ['enabled' => true],
+    ], $overrides));
+    $sim->store->save($sim->key, ['step' => 'signup_name', 'language' => 'en', 'ani' => '7185550199', 'signup' => []]);
+    return $sim->step([]);
+}
+
+$xml = speechScreen();
+check('the name prompt still promises a beep', str_contains(said($xml), 'after the beep'), said($xml));
+check('and the beep is really there', str_contains($xml, '<Wait'), $xml);
+check('the beep comes last, after the words', strrpos($xml, '<Wait') > strrpos($xml, 'after the beep'), $xml);
+check('speech cannot cut it off mid-tone', str_contains($xml, 'bargein="false"'), $xml);
+oneVoicePerGather('and the beep is inside the Gather, not beside it', $xml);
+
+$xml = speechScreen(['gather' => ['beep' => 'spoken']]);
+check('a switch whose <Wait> is silent can hear the word instead', str_contains(said($xml), 'Beep'), said($xml));
+check('and no <Wait> is sent in that mode', !str_contains($xml, '<Wait'), $xml);
+
+$xml = speechScreen(['gather' => ['beep' => 'wav']]);
+check('a recorded beep is played from public/audio', str_contains($xml, '<Play') && str_contains($xml, 'beep.wav'), $xml);
+
+$xml = speechScreen(['gather' => ['beep' => 'off']]);
+check('an install that does not promise one sends none', !str_contains($xml, '<Wait') && !str_contains($xml, '<Play'), $xml);
+
+// NetSapiens listens for 8 seconds at most; a longer prompt is a dead wait.
+$xml = speechScreen(['gather' => ['default_timeout' => '15']]);
+preg_match('/<Gather[^>]*timeout="(\d+)"/', $xml, $tm);
+eq('the gather timeout never exceeds what the switch honours', '8', $tm[1] ?? '');
+
+// ===========================================================================
+// 31. A caller who talks to a keypad-only menu is not hung up on
+// The report's log: has_speech true twice at a name-confirm screen, then a
+// transfer. The menu was pinned to dtmf, so the words could never match.
+// ===========================================================================
+$sim = signupSim();
+$sim->dtmf('7');
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('Peter Thompson');
+// "Yes" is a word the read-back understands, so the caller who says it gets
+// what they asked for instead of being asked to press a key.
+$xml = $sim->speech('yes');
+eq('a spoken yes answers the read-back', 'signup_phone', nextStep($xml));
+
+// A word the screen does not know: one spoken miss, no hand-over.
+$sim = signupSim();
+$sim->dtmf('7');
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('Peter Thompson');
+$xml = $sim->speech('hm');
+eq('an unrecognised word keeps the caller on the same screen', 'signup_name_confirm', nextStep($xml));
+check('and no hand-over happens on the first spoken miss', !hasForward($xml), $xml);
+check('and the screen now listens for words too', str_contains($xml, 'input="dtmf speech"'), $xml);
+check('and it carries the recogniser language', str_contains($xml, 'language="en-US"'), $xml);
+check('and the caller is told the input was not understood', str_contains(said($xml), 'not understand'), said($xml));
+$xml = $sim->speech('yes');
+eq('and a word is understood on the next try', 'signup_phone', nextStep($xml));
+
+// Without the read-back words, the same caller is widened to speech anyway and
+// presses through -- never hung up on for talking.
+$sim = signupSim();
+$sim->dtmf('7');
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$sim->speech('Peter Thompson');
+$xml = $sim->dtmf('1');
+eq('a press still works on the first try', 'signup_phone', nextStep($xml));
+
 done();
