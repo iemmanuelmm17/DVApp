@@ -30,7 +30,7 @@ final class StubApi extends DeeVochApi
         $this->queue[$match][] = $res;
     }
 
-    public function request(string $method, string $path, ?array $body = null, ?string $sessionToken = null, array $extraHeaders = []): array
+    public function request(string $method, string $path, ?array $body = null, ?string $sessionToken = null, array $extraHeaders = [], ?int $timeoutSeconds = null): array
     {
         $this->calls[] = [
             'method' => $method,
@@ -152,12 +152,36 @@ final class Sim
         ]);
     }
 
+    /** Everything said to the caller on the last step(), hand-off turns included. */
+    public string $turn = '';
+
     public function step(array $params = []): string
     {
-        return $this->flow->handle(array_merge([
+        $xml = $this->flow->handle(array_merge([
             'OrigCallID' => $this->callId,
             'NmsAni' => '7185550199',
         ], $params));
+        $this->turn = said($xml);
+        // The greeting is played on its own turn and the caller-ID lookup runs
+        // on the one it causes (flow.lookup_after_greeting). A real caller
+        // stays on the line for that: follow it here, so a test speaks about
+        // the step the caller ends up on rather than about the hand-off.
+        for ($hop = 0; $hop < 3 && in_array($this->nextStepOf($xml), ['lookup', 'send_code'], true); $hop++) {
+            $xml = $this->flow->handle([
+                'OrigCallID' => $this->callId,
+                'NmsAni' => '7185550199',
+            ]);
+            // A turn the caller only listens to still says something: keep it,
+            // so a test can assert what was heard across the whole turn.
+            $this->turn = trim($this->turn . ' ' . said($xml));
+        }
+        return $xml;
+    }
+
+    /** The step a response gathers to, if it gathers at all. */
+    private function nextStepOf(string $xml): string
+    {
+        return nextStep($xml); // the same reading the tests use
     }
 
     public function dtmf(string $digits): string

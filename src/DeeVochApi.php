@@ -57,7 +57,7 @@ class DeeVochApi
      * @param array<string,string> $extraHeaders
      * @return array{ok:bool,status:int,data:mixed,warnings:list<string>,error:array{code:string,message:string}|null,raw:mixed}
      */
-    public function request(string $method, string $path, ?array $body = null, ?string $sessionToken = null, array $extraHeaders = []): array
+    public function request(string $method, string $path, ?array $body = null, ?string $sessionToken = null, array $extraHeaders = [], ?int $timeoutSeconds = null): array
     {
         // A single retry on timeout / 5xx, but ONLY for read-only calls.
         // Charging calls are never retried blindly; they rely on the caller
@@ -72,7 +72,7 @@ class DeeVochApi
         $result = $this->failure(0, 'server_error', 'Request was not sent.');
         while (true) {
             $attempt++;
-            $result = $this->perform($method, $path, $body, $sessionToken, $extraHeaders);
+            $result = $this->perform($method, $path, $body, $sessionToken, $extraHeaders, $timeoutSeconds);
             $status = (int)$result['status'];
             if ($status === 429 && $limited < $rateLimitRetries) {
                 $limited++;
@@ -121,7 +121,7 @@ class DeeVochApi
      * @param array<string,string> $extraHeaders
      * @return array{ok:bool,status:int,data:mixed,warnings:list<string>,error:array{code:string,message:string}|null,raw:mixed}
      */
-    private function perform(string $method, string $path, ?array $body, ?string $sessionToken, array $extraHeaders): array
+    private function perform(string $method, string $path, ?array $body, ?string $sessionToken, array $extraHeaders, ?int $timeoutSeconds = null): array
     {
         $url = $this->baseUrl . '/' . ltrim($path, '/');
         $headers = [
@@ -161,7 +161,9 @@ class DeeVochApi
             CURLOPT_CUSTOMREQUEST => strtoupper($method),
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_TIMEOUT => (int)$this->config->get('deevoch_api.timeout_seconds', 15),
+            CURLOPT_TIMEOUT => $timeoutSeconds !== null && $timeoutSeconds > 0
+                ? $timeoutSeconds
+                : (int)$this->config->get('deevoch_api.timeout_seconds', 15),
             CURLOPT_SSL_VERIFYPEER => $verifyTls,
             CURLOPT_SSL_VERIFYHOST => $verifyTls ? 2 : 0,
             CURLOPT_FOLLOWLOCATION => false,
@@ -286,9 +288,18 @@ class DeeVochApi
         return $this->request('POST', 'callers/lookup', ['phone' => $phone]);
     }
 
+    /**
+     * A verification send is synchronous inside the web request, and the caller
+     * is sitting in a Gather while it runs. With deevoch_api.timeout_seconds at
+     * 15 and one retry that is up to half a minute of silence, so this call
+     * gets its own shorter budget (deevoch_api.verification_timeout_seconds);
+     * a send that misses it is retried by the caller pressing 1, not by making
+     * them wait twice as long.
+     */
     public function sendVerification(string $type, string $value): array
     {
-        return $this->request('POST', 'verifications', ['type' => $type, 'value' => $value]);
+        return $this->request('POST', 'verifications', ['type' => $type, 'value' => $value], null, [],
+            max(1, (int)$this->config->get('deevoch_api.verification_timeout_seconds', 6)));
     }
 
     public function checkVerification(string $verificationId, string $code): array

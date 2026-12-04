@@ -1,9 +1,15 @@
 flowchart TD
     Start(["Caller arrives<br/>NmsAni = caller ID"]) --> Lang["Language menu<br/>1 English · 2 Yiddish · 3 Hebrew"]
-    Lang --> Greet["Greeting<br/>'Thank you for calling Dee Voch...'"]
+    Lang --> Greet["Greeting<br/>'Thank you for calling Dee Voch...'<br/>played while the lookup runs"]
     Greet --> Lookup["POST /callers/lookup"]
     Lookup --> IsCustomer{"is_customer?"}
-    IsCustomer -- "No" --> SubQ{"Signup switched on?"}
+    IsCustomer -- "Yes" --> Found["'I found your account'<br/>(said once)"]
+    IsCustomer -- "No" --> CallerQ{"Caller ID known?"}
+    CallerQ -- "yes, once per call" --> CallerConfirm["Is this your number?<br/>last four only · 1 No · 2 Continue · 0 Office"]
+    CallerConfirm -- "1 (not my number)" --> OtherPhone
+    CallerConfirm -- "2" --> SubQ
+    CallerConfirm -- "0" --> Office
+    CallerQ -- "no" --> SubQ{"Signup switched on?"}
     SubQ -- "no" --> OfficeUnknown["Say so<br/>→ Office"]
     SubQ -- "yes" --> Which["Subscriber, or signing up?<br/>1 Subscriber · 2 Sign up · 0 Office"]
     Which -- "1" --> OtherPhone["Ask the account phone number<br/>keypad, 10 digits"]
@@ -12,7 +18,7 @@ flowchart TD
     OtherPhoneRetry --> OtherPhone
     PhoneLookup -- "is_customer" --> HasEmail
     Which -- "2" --> SignupZip
-    IsCustomer -- "Yes" --> HasEmail{"Email on file?"}
+    Found --> HasEmail{"Email on file?"}
     HasEmail -- "yes" --> Channel["1 Text me · 2 Email"]
     HasEmail -- "no" --> SendCode
     Channel --> SendCode["POST /verifications<br/>type=phone or email<br/>to the caller ID or the account number<br/>(one retry on timeout/5xx)"]
@@ -32,7 +38,7 @@ flowchart TD
     Multi -- "no" --> MainMenu
     PickCustomer --> MainMenu
 
-    MainMenu["Main menu (page 1)<br/>1 Address · 2 Card · 3 Auto-renew<br/>9 More options · 0 Office<br/>(keys or words)"] -- "9" --> Menu2["Page 2<br/>4 Renew · 5 Contact details · 6 New subscription<br/>7 Sign up · 8 My subscriptions<br/>9 Back · 0 Office"]
+    MainMenu["Main menu (page 1)<br/>1 Address · 2 Card · 3 Auto-renew<br/>9 More options · 0 Office<br/>say 'delivery problem' for a missed delivery<br/>(keys or words)"] -- "9" --> Menu2["Page 2<br/>4 Renew · 5 Contact details · 6 New subscription<br/>7 Sign up · 8 My subscriptions<br/>9 Back · 0 Office"]
     Menu2 -- "9" --> MainMenu
     Menu2 -- "4" --> RenList
     Menu2 -- "5" --> ContactMenu
@@ -90,13 +96,15 @@ flowchart TD
     RenRecheck -- "same" --> RenCharge["POST .../{sid}/renew<br/>expected_amount + fresh key<br/>same key on a timeout retry"]
     RenCharge -- "OK" --> RenDone["Renewed<br/>new start/end → Back"]
     RenCharge -- "409 price_changed" --> RenConfirm
-    RenCharge -- "409 request_in_progress" --> RenCharge
+    RenCharge -- "409 request_in_progress<br/>(up to renewal.in_progress_tries)" --> RenCharge
     RenCharge -- "charged_not_saved" --> RenNotSaved["Payment taken<br/>Office finishes → Office"]
     RenCharge -- "declined / no card" --> RenDeclined["Say why<br/>→ Office"]
     RenConfirm -- "2" --> Back
 
     CardList["Read the saved cards<br/>brand + last four, 1..N"] --> CardPick{"1..N · 8 Add a card<br/>9 Back · 0 Office<br/>say 'remove' to delete one"}
-    CardPick -- "1..N" --> CardPut["PUT .../subscriptions/{sid}/card<br/>card_id only"]
+    CardPick -- "1..N" --> CardConfirm["1 Use that card · 2 Back<br/>(nothing is charged)"]
+    CardConfirm -- "1" --> CardPut["PUT .../subscriptions/{sid}/card<br/>card_id only"]
+    CardConfirm -- "2" --> CardList
     CardPut --> CardChanged["Say which card is used → Main menu"]
     CardPick -- "8 (card entry on)" --> CardNum
     CardPick -- "remove (and enabled)" --> CardRemove["Which card? 1..N"] --> CardDelete["DELETE /customers/{id}/cards/{card_id}"]
@@ -136,7 +144,12 @@ flowchart TD
     NewsQ -- "yes" --> NewsPatch["1 Yes · 2 No<br/>PATCH newsletter"] --> ContactMenu
     ContactMenu -- "9" --> MainMenu
 
-    SignupZip["Ask delivery ZIP (keypad)<br/>GET /zones/{zip}"] --> SignupPlans["Read plans + prices<br/>mention the free gifts"]
+    SignupZip["Ask delivery ZIP (keypad)<br/>GET /zones/{zip}"]
+    SignupZip -- "404 zip_not_served" --> SignupNoZip["Say we do not deliver there<br/>1 Another ZIP · 2 Office · 9 Main menu"]
+    SignupNoZip -- "1" --> SignupZip
+    SignupNoZip -- "2" --> Office
+    SignupNoZip -- "9" --> MainMenu
+    SignupZip -- "plans[]" --> SignupPlans["Read plans + prices<br/>mention the free gifts"]
     SignupPlans -- "1..8" --> SignupStart["Start week, when offered<br/>(Parshas named)"]
     SignupPlans -- "9" --> MainMenu
     SignupStart --> SignupName["Full name (speech)"]
@@ -174,10 +187,21 @@ flowchart TD
     SignupPost -- "other 4xx" --> SignupFail["Say so → Office"]
     SignupConfirm -- "2" --> SignupNo["Nothing charged<br/>→ goodbye"]
 
-    MainMenu -- "0 · or 'agent' / 'cancel'" --> Office["Transfer to office"]
-    OfficeUnknown --> Office
+    MainMenu -- "says 'delivery problem'" --> Issue["1 Missed · 2 Damaged<br/>3 Wrong address · 4 Other · 0 Office"]
+    Issue -- "1..4" --> IssueLog["Written to ivr.log + office alerted<br/>(reason carried into the transfer)"] --> Office
+    MainMenu -- "0 · or 'agent' / 'cancel'" --> HoursQ{"Office open now?<br/>office.hours_*"}
+    OfficeUnknown --> HoursQ
+    HoursQ -- "open, or no hours set" --> Office["Transfer to office<br/>(logged with step + reason)"]
+    HoursQ -- "closed" --> AfterHours["Say when we open<br/>1 Message · 2 Callback · 0 Try anyway"]
+    AfterHours -- "1" --> AHMsg["Message (speech)<br/>kept as text, office alerted"]
+    AfterHours -- "2" --> AHNum["Key the callback number<br/>read back digit by digit"]
+    AHNum --> AHNumOK{"1 Confirm · 2 Again"}
+    AHNumOK -- "2" --> AHNum
+    AHNumOK -- "1" --> AHThanks["Office alerted"] --> End
+    AHMsg --> AHThanks
+    AfterHours -- "0" --> Office
     Office --> End(["End call<br/>DELETE /session"])
-    Back["Anything else?<br/>1 Yes · 2 No, that is all · 0 Office"]
+    Back["Anything else?<br/>1 Yes · 2 No, that is all · 0 Office<br/>(* repeats, up to 3 times)"]
     AddrDone --> Back
     AutoDone --> Back
     RenDone --> Back

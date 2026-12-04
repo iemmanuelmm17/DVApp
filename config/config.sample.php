@@ -42,6 +42,11 @@ return [
         'base_url' => 'https://dev.deevoch.com/api/phone/v1',
         'api_key' => '', // <-- paste the API key here (never in client code)
         'timeout_seconds' => 15,
+        // A verification send happens while the caller is waiting in a Gather,
+        // so it gets a shorter budget than a normal call: a send that misses it
+        // is offered again by the caller pressing 1, rather than making them
+        // sit in silence for 15 seconds and then a retry.
+        'verification_timeout_seconds' => 6,
         // Keep this true in production. Setting it false disables certificate
         // checking (traffic can be intercepted); the dashboard then shows a
         // red warning and the API log gets a warning line on every request.
@@ -184,7 +189,6 @@ return [
         // Steps where the caller must hear the words before answering: the
         // terms and the charge confirmation. Sent as bargein="false".
         'no_barge_in' => ['signup_terms', 'signup_confirm', 'add_confirm', 'renew_confirm'],
-        'default_input' => 'dtmf', // 'dtmf' | 'speech' | 'dtmf speech'
         // Menus take a keypad press OR a spoken answer ("address", "renew",
         // "two"). menu_num_digits is the numDigits sent with menu gathers
         // ('1' = one key; '' = wait for #).
@@ -203,6 +207,10 @@ return [
         'menu_input' => 'dtmf',
         'menu_num_digits' => '1',
         'default_timeout' => '3', // seconds to start entering digits
+        // The longer timeout for a one-key screen that follows a long read-out
+        // (the plans list, the signup questions), so the caller is not cut off
+        // while still listening. gatherDtmf() uses default_timeout elsewhere.
+        'timeout_seconds' => '8',
         // digitEndTimeout: how long to wait after the last digit.
         // Menus / single-digit choices end instantly (1s).
         'digit_end_timeout_single' => '1', // single-digit menus, yes/no
@@ -278,6 +286,12 @@ return [
         'timeout_retry_wait_seconds' => 1,
         // 409 request_in_progress: wait, then retry with the same key.
         'in_progress_wait_seconds' => 2,
+        // How many times a renewal still "in progress" is polled before the
+        // caller is handed to the office (the charge is never re-sent blind).
+        'in_progress_tries' => 3,
+        // A dropped renewal resolved after hang-up is retried with the same
+        // idempotency key this many times, then reported as unresolved.
+        'dropped_retry_tries' => 3,
     ],
 
     // ------------------------------------------------------------------
@@ -407,6 +421,11 @@ return [
         'timeout_retry_wait_seconds' => 1,
         // 409 request_in_progress: wait, then retry with the same key.
         'in_progress_wait_seconds' => 2,
+        // How many times an add/subscription request still "in progress" is
+        // polled (after hang-up too) before the office is alerted.
+        'in_progress_tries' => 3,
+        // How many times a total that keeps moving may be re-quoted.
+        'max_price_changes' => 2,
     ],
 
     // ------------------------------------------------------------------
@@ -432,11 +451,31 @@ return [
             '1' => ['subscriber', 'customer', 'already', 'existing', 'account'],
             '2' => ['sign up', 'signup', 'sign me up', 'new', 'new customer', 'join'],
         ],
+        // The delivery-problem screen: 4 is the fall-through, 0 the office.
+        'delivery_issue' => [
+            '1' => ['missed', 'did not arrive', 'never arrived', 'late', 'missing'],
+            '2' => ['damaged', 'broken', 'crushed', 'spoiled'],
+            '3' => ['wrong address', 'wrong door', 'not my address'],
+            '4' => ['something else', 'other', 'another problem'],
+        ],
+        'after_hours' => [
+            '1' => ['message', 'leave a message', 'voicemail'],
+            '2' => ['callback', 'call me back', 'call back', 'phone me'],
+        ],
+        // "Is this the number on your account?" — 1 means it is NOT.
+        'caller_number_confirm' => [
+            '1' => ['no', 'different number', 'not my number', 'another number', 'work phone'],
+            '2' => ['yes', 'that is my number', 'correct', 'carry on', 'continue'],
+        ],
         'main_menu' => [
             '1' => ['address', 'delivery address', 'change address', 'change my address', 'move'],
             '2' => ['card', 'credit card', 'payment', 'payment card', 'update my card'],
-            '3' => ['auto renew', 'auto-renew', 'automatic renewal', 'renewal', 'auto'],
-            '4' => ['renew', 'renew it', 'renew subscription', 'renewal'],
+            // No word may appear under two keys: a phrase that matches two
+            // options is answered with "I did not understand" (spokenChoice),
+            // so "renewal" under both 3 and 4 made the most natural answer to
+            // option 4 impossible. tools/flow-check.php fails on a collision.
+            '3' => ['auto renew', 'auto-renew', 'automatic renewal', 'automatic', 'auto'],
+            '4' => ['renew', 'renewal', 'renew it', 'renew subscription', 'ended'],
             '5' => ['contact', 'contact details', 'details', 'email', 'phone number', 'newsletter'],
             '6' => ['new subscription', 'add subscription', 'another subscription', 'buy', 'order', 'gift'],
             '7' => ['sign up', 'signup', 'sign me up', 'new customer', 'join'],
@@ -447,6 +486,11 @@ return [
             // cancel endpoint), so saying it hands over with the right words
             // instead of "I did not understand".
             'C' => ['cancel', 'cancel my subscription', 'cancel a subscription', 'cancel the subscription', 'refund', 'pause', 'stop my subscription'],
+            // 'I' is the other "something the IVR cannot do on this screen"
+            // route: a delivery problem is not a subscription change, so it is
+            // reached by what the caller says — the main menu line invites
+            // exactly these words — and the caller then picks what went wrong.
+            'I' => ['delivery problem', 'missing delivery', 'delivery issue', 'damaged', 'not delivered', 'did not arrive', 'missed delivery'],
         ],
         'sub_action' => [
             '1' => ['what it includes', 'includes', 'what do i get', 'contents'],
@@ -480,6 +524,17 @@ return [
             '8' => ['add', 'add a card', 'new card', 'another card'],
             'R' => ['remove', 'delete', 'remove a card', 'take off a card'],
         ],
+        // A ZIP we serve but cannot sell in: the same three ways out as every
+        // other dead end, so a spoken answer works here too.
+        'card_change_confirm' => [
+            '1' => ['yes', 'confirm', 'go ahead', 'that is right'],
+            '2' => ['no', 'different card', 'another card', 'go back'],
+        ],
+        'signup_zip_unavailable' => [
+            '1' => ['different zip', 'another zip', 'try again', 'different zip code', 'another zip code'],
+            '2' => ['office', 'customer service', 'person', 'representative'],
+            '9' => ['main menu', 'menu', 'start over', 'back'],
+        ],
         'contact_menu' => [
             '1' => ['email', 'mail'],
             '2' => ['phone', 'phone number', 'telephone'],
@@ -499,7 +554,10 @@ return [
             '2' => ['no', 'stop', 'do not'],
         ],
         'anything_else' => [
-            '1' => ['yes', 'main menu', 'something else'],
+            // "main menu" is deliberately NOT here: choices.main already routes
+            // it to 9 on every menu, and having it here too made the hottest
+            // global answer match two options (and so mean nothing).
+            '1' => ['yes', 'something else', 'another question', 'more help'],
             '2' => ['no', 'nothing', 'no thanks', 'that is all', 'done', 'goodbye'],
         ],
         // Words that work on every menu.
@@ -567,8 +625,8 @@ return [
         'promo_path' => 'promos/{code}',
         'promo_query' => true,
         'promo_body_field' => 'promo_code',
-        // Terms: say them, then require a clear yes.
-        'require_terms_agreement' => true,
+        // Terms: say them, then require a clear yes (the gate is the
+        // signup_terms step itself, not a flag).
         'terms_path' => 'terms',
         // Gift fields are reserved: the IVR does not collect a recipient name
         // or a gift note yet (a custom-text gift is the office's job), so these
@@ -602,6 +660,24 @@ return [
     // ------------------------------------------------------------------
     'office' => [
         'hours_text' => '', // e.g. '9 to 5, Monday to Thursday, and 9 to 1 on Friday'
+        // When the office is closed, a caller who asks for a person can leave
+        // their name and number instead of being forwarded into a voicemail
+        // nobody checks. Empty start/end = always open (the default: nothing
+        // changes for an install that has not set its hours).
+        //
+        // The window is local time, 24-hour, in the office timezone. A window
+        // that ends before it starts (22:00-06:00) is read as overnight. Days
+        // are 1=Monday .. 7=Sunday; '' or all seven = every day.
+        'timezone' => 'America/New_York',
+        'hours_start' => '', // e.g. '09:00'
+        'hours_end' => '',   // e.g. '17:00'
+        'hours_days' => [],  // e.g. [1, 2, 3, 4] for Monday to Thursday
+        // After hours: 1 leaves a message (spoken, kept as text — this app never
+        // records audio), 2 leaves a callback number, 0 asks for a person
+        // anyway. Set enabled to false to keep forwarding at all hours.
+        'after_hours' => [
+            'enabled' => true,
+        ],
     ],
 
     // ------------------------------------------------------------------
@@ -626,7 +702,6 @@ return [
         'code_gather_timeout' => 8,
         'code_digit_end_timeout' => 6,
         'max_menu_loops' => 5, // then offer transfer
-        'max_address_attempts' => 3,
         // Bound every screen, not just the main menu: this many silent or
         // rejected answers in a row (a partial code counts as progress, not a
         // miss) and the caller is transferred. Two is the voice-agent rule:
@@ -642,12 +717,23 @@ return [
         // Hard cap on prompts in one call, whatever the step. Catches a caller
         // left off the hook before it costs a line of TTS.
         'max_prompts_per_call' => 60,
-        // Verification channel: 'phone' (SMS) or 'email'
-        'verification_channel' => 'phone',
+        // A wall-clock cap for the whole call. Screens reset the miss counter
+        // when they change, so a caller looping between the two menu pages
+        // would otherwise never reach the prompt budget; at the limit the call
+        // is handed to a person with a sentence that says why.
+        'max_call_minutes' => 20,
         // If true, offer email verification when SMS fails / landline.
         'offer_email_verification' => true,
         // End the Dee Voch session when the call ends (DELETE /session).
         'close_session_on_hangup' => true,
+        // The caller-ID lookup is the one slow thing that happens before the
+        // caller has been told anything. With this on, the greeting is played
+        // in the same response as the lookup, so the words cover the wait
+        // instead of four seconds of silence followed by them. Turn it off on
+        // an API that must not be called before a response has gone back (some
+        // proxies time out a request that does both): the greeting then plays
+        // alone and the lookup happens on the next turn.
+        'lookup_after_greeting' => true,
         // Reuse a subscription read for this many seconds instead of asking the
         // API again on every menu hop (0 = always fetch).
         'subscription_cache_seconds' => 60,

@@ -189,9 +189,18 @@ final class StateStore
             unset($data[$key]);
         }
         // Keep individual scalar fields short: a state file must stay tiny.
+        // last_prompt / replayable_prompt are whole XML responses (a menu with
+        // six prompts and a real action URL is ~700 bytes), and truncating XML
+        // mid-tag is worse than storing it: they are exempt and capped by the
+        // field's own limit instead.
+        $keepWhole = ['last_prompt' => 4096, 'replayable_prompt' => 4096];
         foreach ($data as $key => $value) {
-            if (is_string($value) && strlen($value) > 500) {
-                $data[$key] = substr($value, 0, 500);
+            if (!is_string($value)) {
+                continue;
+            }
+            $limit = $keepWhole[(string)$key] ?? 500;
+            if (strlen($value) > $limit) {
+                $data[$key] = substr($value, 0, $limit);
             }
         }
         return $data;

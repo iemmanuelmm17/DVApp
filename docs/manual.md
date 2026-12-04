@@ -33,6 +33,116 @@ Cancelling, pausing, refunding, plan changes and delivery-name changes are *not*
 IVR actions: saying "cancel" hands the caller to the office with a sentence that
 says so, and no cancel call exists to make.
 
+## What changed in 1.13.0 (the call-flow review)
+
+Every finding in `docs/flow-review.md` is applied; that document carries the
+evidence for each one, and this section is the operator's summary.
+
+### The first ten seconds
+
+- **The greeting now covers the caller-ID lookup.** The lookup used to run
+  *before* the response, so a slow API meant seconds of silence and then
+  "Thank you for calling". The greeting is played on its own turn and the lookup
+  runs on the turn it causes. `flow.lookup_after_greeting = false` restores the
+  old single turn for an API that must not be called while a response is still
+  being returned.
+- **"I found your account" is said, once.** `lookup_found` existed and was never
+  used; it is now spoken on the turn the lookup succeeds.
+- **An unknown caller is asked about the number before being asked who they
+  are.** New screen `caller_number_confirm`: *"Is the number you are calling
+  from, ending in 0199, the number on your account? Press 1 if it is not, or 2 to
+  continue."* It is asked once per call, only when there is a caller ID, and 1
+  goes straight to the account-number screen. This is the commonest reason a
+  subscriber hears "I don't see an account for this number".
+
+### The office
+
+- **After hours, nobody is forwarded into an empty room.** With
+  `office.hours_start` / `hours_end` / `hours_days` / `timezone` set, a hand-over
+  outside those hours offers 1 = leave a message, 2 = leave a callback number,
+  0 = try the office anyway. A message is kept as text (this app never records
+  audio); a callback number is keyed twice-checked — read back before it is
+  kept — and both are alerted to the office. Empty hours = always open, so an
+  install that never configured them forwards exactly as before.
+- **Every hand-over is logged**, with the step, the reason, the caller ID and
+  whether a transfer number was configured. A transfer with no
+  `flow.transfer_number` now alerts instead of silently hanging up.
+- **Silence is explained.** A caller who stopped answering hears *"I'm having
+  trouble hearing you, so I'll pass you to a person"* before the office line,
+  not only the office line.
+
+### Answers, and what a key means
+
+- **"*" repeats and "**" is one key away.** A repeated prompt is replayed from
+  what the caller actually heard, never re-rendered with new numbers, and a
+  replay cannot itself be replayed. The third repeat is capped with
+  `repeat_limit_reached` and the caller is offered the office.
+- **"renew" and "auto renew" are no longer the same answer.** On the main menu,
+  3 is *auto renew* (`automatic renewal`, `auto`) and 4 is *renew now*
+  (`renewal`, `renew subscription`, `ended`). "main menu" is no longer a spoken
+  answer to "anything else?"; 1 is.
+- **A different card is confirmed before it is charged.** Choosing another card
+  now asks `card_change_confirm` first (1 = use that card, 2 = back), instead of
+  putting the card on the order the moment it is chosen. `card_added` ends
+  "Nothing has been charged."
+
+### Saying the right thing
+
+- **Nothing is spelled back when there is nothing to spell.** An empty email no
+  longer produces *"I have . Is that right?"* on the contact, verification or
+  signup screens; the screen asks again instead.
+- **A ZIP with no service says so as a step**, not as an inline paragraph:
+  `signup_zip_unavailable` (1 = another ZIP, 2/0 = office, 9 = main menu).
+- **Address changes are only offered when they can be done.** Both
+  `features.address_change_enabled` and `features.address_change_needs_speech`
+  must allow it; when speech is needed and not available, the menu says so
+  instead of starting a flow that cannot finish.
+- **A renewal is only charged when the caller said so.** `finishAutoRenew()`
+  acts only on a real on/off answer; a stray key opens the auto-renew menu
+  rather than flipping the setting.
+
+### Time, and saying what is happening
+
+- **"One moment, I am sending that now."** A verification send used to run inside
+  the response with the caller listening to nothing — up to 30 seconds on the
+  default 15s timeout plus a retry. Sends now have their own shorter budget
+  (`deevoch_api.verification_timeout_seconds`, 6) and a screen that says so while
+  it happens. A send that misses the budget is offered again by pressing 1.
+- **A call has a clock.** `flow.max_call_minutes` (20) caps the whole call. The
+  per-screen miss counter resets whenever the screen changes, so a caller
+  bouncing between the two menu pages never reached the prompt budget; now they
+  are handed to a person, with a sentence that says why.
+- **A renewal's success screen leads with the date** ("paid through 14 March")
+  before the price, because that is the question a renewing caller has. An added
+  or new subscription leads with the first delivery.
+- **The terms say where the confirmation goes** ("Your confirmation will go to
+  d a v i d at example dot com"), so it is part of what the caller agrees to.
+
+### A delivery problem is a ticket, not a transfer
+
+The main menu used to invite *"for a missed or damaged delivery, press 0"* — the
+office, with no record of what went wrong. The caller now says **"delivery
+problem"** (there is no free digit on either menu page, so this one route is
+spoken, and the menu says the words), picks 1 missed / 2 damaged / 3 wrong
+address / 4 other, and the reason is written to `ivr.log`, alerted to the office,
+and carried into the hand-over.
+
+### Config and tests
+
+- Four settings that nothing read are gone: `gather.default_input`,
+  `flow.max_address_attempts`, `flow.verification_channel`,
+  `signup.require_terms_agreement`. If your `config/config.php` still has them,
+  they are simply ignored.
+- `tests/flow-map.php` is new: it reads the source and fails the build on the
+  exact seam behind every bug in the review — a step dispatched without a
+  method, a call to a method a class does not have, a prompt the flow asks for
+  that `scripts.sample.json` lacks, one phrase mapped to two keys of one menu, a
+  config key the code reads that the sample does not show, and a step in the
+  registry that cannot run.
+- `tests/admin-sim.php` is new: it runs every step the admin simulator offers
+  through a real `Flow`, so the dropdown can no longer list a screen that
+  fatals.
+
 ## What changed in 1.12.0 (the money, and the first ten seconds)
 
 ### A dropped call is resolved, not just remembered
@@ -1629,9 +1739,20 @@ Placeholders replaced at runtime: `{name} {phone} {email} {count} {options}
 prompt is then spoken **with the English voice**, so it never comes out as a
 Yiddish reading of English words.
 
+Prompts added in **2.0** (the flow review, `docs/flow-review.md`):
+`speak_after_beep`, `repeat_limit_reached`, `trouble_hearing_transfer`,
+`address_needs_speech`, `caller_number_confirm_prompt` /
+`caller_number_other_lead` (the "is this the number on your account?" screen an
+unknown caller now sees first), `card_change_confirm` (choosing a different card
+asks before the card is changed), `signup_zip_unavailable` /
+`signup_zip_unavailable_again` / `signup_zip_unavailable_prompt`, and the
+after-hours set: `after_hours_intro` / `after_hours_prompt` /
+`after_hours_message_*` / `after_hours_callback_*`. Copy them from
+`config/scripts.sample.json` into `config/scripts.json` (or re-upload the sample).
+
 Prompts added in 1.9.4: `repeat_hint` (the star hint, spoken once on the opening
 screen). Prompts added in 1.9.0: `greeting` (the opening sentence), `didnt_catch`,
-`lookup_failed`, `not_customer` / `not_customer_no_number` / `not_customer_prompt`,
+`lookup_checking`, `lookup_found`, `lookup_failed`, `not_customer` / `not_customer_no_number` / `not_customer_prompt`,
 `other_phone_prompt` / `other_phone_not_found`, the two-page menu
 (`main_menu_intro`, `main_menu_1` … `main_menu_8`, `main_menu_more_line`,
 `main_menu_page2`, `main_menu_back_line`), the anything-else ending (`back_menu`

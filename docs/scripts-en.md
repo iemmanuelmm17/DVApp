@@ -36,7 +36,7 @@
 | `add_start_item` | Starting the week of {date}, press {number}. |
 | `add_start_item_named` | {label}, starting the week of {date}. Press {number}. |
 | `add_start_prompt` | Press the number of the week you would like to start. Press 9 to choose a different plan, or 0 to speak with our office. |
-| `add_success` | Your {plan} subscription has been added. It runs from {start} to {end}. {warnings} |
+| `add_success` | Your {plan} subscription has been added. The first delivery is {start}, and it runs to {end}. {warnings} |
 | `add_success_order` | Your order number is {order}. |
 | `add_success_simple` | Your {plan} subscription has been added. {warnings} |
 | `add_success_start` | Your {plan} subscription has been added. It starts on {start}. {warnings} |
@@ -177,7 +177,7 @@
 | `renew_now_transfer_simple` | Great. I will connect you with our office to renew this subscription right now. Please hold. |
 | `renew_pending` | Your renewal is still being processed. Nothing has been charged twice. |
 | `renew_price_changed` | The price for this renewal has just changed, so nothing has been charged. The new total is {price} {currency}, covering {start} through {end}. Press 1 to renew at the new price, 2 for the main menu, or 0 to speak with our office. |
-| `renew_success` | Your subscription has been renewed. {plan} is now active from {start} to {end}. {warnings} |
+| `renew_success` | Your subscription has been renewed. {plan} is now paid through {end}, and the charge was {price} {currency}. {warnings} |
 | `renew_unconfirmed` | I could not confirm whether the charge went through. Please do not try again - our office will check it and call you back. |
 | `renewal_card_expired` | The card on file for this subscription has expired, and I cannot take a new card on the phone. Our office can help you update it. |
 | `renewal_card_need_lead` | This subscription needs a card that works, so let's enter one now. Please have the card ready. |

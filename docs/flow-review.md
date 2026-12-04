@@ -5,24 +5,35 @@ steps), the scripts and config that feed it, the classes it calls, and the tests
 that pin it down. Every finding names file and line, says how I know, and says what
 to change. Severity is about what a caller hears, not about code tidiness.
 
-| # | Severity | Finding |
-|---|----------|---------|
-| 1 | **Blocker** | Two calls to methods `Config` does not have → fatal on **every dictated field** and on **two ZIP screens** |
-| 2 | **Blocker** | `caller_number_confirm` dispatches to a method that does not exist → fatal on that step |
-| 3 | **High** | `*` presses itself up on the code screen (the repeat *is* the prompt) |
-| 4 | **High** | "Renewal" is a spoken word for both menu keys 3 and 4 → never understood |
-| 5 | **High** | Silent transfers, and an empty `flow.transfer_number` hangs up on the caller with no log and no alert |
-| 6 | Medium | Leaked verification/repeat counters lock a caller out of the *next* verification |
-| 7 | Medium | Which-card change has no confirmation; `finishAutoRenew` invents an "off" intent |
-| 8 | Medium | `signup_zip_unavailable` has no scripts, no `choices`, no registry entry, no test |
-| 9 | Medium | Prompt registry vs. code drift; `address_change_needs_speech` documented but dead |
-| 10 | Low | `#` encouraged and never swallowed; 500-byte `last_prompt` truncation; silent guard transfer |
+| # | Severity | Finding | Status |
+|---|----------|---------|--------|
+| 1 | **Blocker** | Two calls to methods `Config` does not have → fatal on **every dictated field** and on **two ZIP screens** | **fixed** |
+| 2 | **Blocker** | `caller_number_confirm` dispatches to a method that does not exist → fatal on that step | **fixed** |
+| 3 | **High** | `*` presses itself up on the code screen (the repeat *is* the prompt) | **fixed** |
+| 4 | **High** | "Renewal" is a spoken word for both menu keys 3 and 4 → never understood | **fixed** |
+| 5 | **High** | Silent transfers, and an empty `flow.transfer_number` hangs up on the caller with no log and no alert | **fixed** |
+| 6 | Medium | Leaked verification/repeat counters lock a caller out of the *next* verification | **fixed** |
+| 7 | Medium | Which-card change has no confirmation; `finishAutoRenew` invents an "off" intent | **fixed** |
+| 8 | Medium | `signup_zip_unavailable` has no scripts, no `choices`, no registry entry, no test | **fixed** |
+| 9 | Medium | Prompt registry vs. code drift; `address_change_needs_speech` documented but dead | **fixed** |
+| 10 | Low | `#` encouraged and never swallowed; 500-byte `last_prompt` truncation; silent guard transfer | **fixed** |
 
-> **The tests do not catch #1 and #2 because they cannot.** This environment has no
-> PHP binary, and I could not install one (no root, no network to php.net). The
-> suite *would* have caught both — the fatal paths are exercised by
-> `tests/voice-flow.php` — which means **CI is red on this commit**, or the code
-> that is committed is not the code that was tested.
+All ten are applied on `arena/45e8c54e-dvapp`, plus the additions in §6 below.
+Every fix is pinned by a test that fails without it, and two new suites catch the
+class of bug rather than the instance:
+
+* `tests/flow-map.php` reads the source and fails on a dispatched step with no
+  method, a call to an undefined method, a prompt key missing from the scripts,
+  one phrase mapped to two keys of a menu, a config key the code reads that the
+  sample does not document, and a step in the registry that cannot run. I checked
+  it is not vacuous by re-introducing each original bug one at a time: it caught
+  all five.
+* `tests/admin-sim.php` drives every step the admin simulator offers through a
+  real `Flow`, so the dropdown can never list a screen that fatals.
+
+> **Note on the original text below.** Findings are preserved as written, with the
+> line numbers they had at 1.12.0; the file has moved since. The status table is
+> the authority on what is done.
 
 ---
 
@@ -451,6 +462,28 @@ of what they are agreeing to. A reorder, not a new screen.
 Every success screen reads plan → dates → price. Add the delivery date (not just
 the start date) for delivery products, and for a **renewal** say the *new end date*
 before the price — that is the question a renewing caller actually has.
+
+### 6.8 Applied beyond this list
+
+Found while applying the above, and fixed because they are the same kind of bug:
+
+* `sessionExpired()` re-looked-up the caller ID and lost `verify_phone` — a
+  subscriber who rang from a work phone was asked for their account number
+  twice. (§5.5, now fixed and pinned.)
+* The greeting carried the lookup in one turn, so the caller waited in silence
+  before hearing anything. `flow.lookup_after_greeting` splits it.
+* `lookup_found` was defined and never spoken.
+* A verification send ran inline under a 15s timeout plus a retry: up to 30s of
+  a caller listening to nothing. Sends now get
+  `deevoch_api.verification_timeout_seconds` (6s) and a "one moment, I am
+  sending that now" screen that carries the send on its own turn.
+* `flow.max_prompts_per_call` was the only budget, and the menu pages reset the
+  per-screen miss counter, so page-1 ↔ page-2 looping was unbounded in practice.
+  `flow.max_call_minutes` (20) now caps the call, with a sentence that says why.
+* `renew_success` and `add_success` now lead with the date a caller actually
+  asked about (paid-through / first delivery) before the price.
+* The terms screen names the address the confirmation goes to, so it is part of
+  what the caller agrees to.
 
 ### 6.7 A registry self-test (the test that would have caught #1, #2, #8, #9)
 

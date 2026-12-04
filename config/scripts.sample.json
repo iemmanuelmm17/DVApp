@@ -608,7 +608,7 @@
   "renew_success": {
     "en": {
       "type": "tts",
-      "text": "Your subscription has been renewed. {plan} is now active from {start} to {end}. {warnings}"
+      "text": "Your subscription has been renewed. {plan} is now paid through {end}, and the charge was {price} {currency}. {warnings}"
     },
     "yi": {
       "type": "tts",
@@ -1006,7 +1006,7 @@
   "add_success": {
     "en": {
       "type": "tts",
-      "text": "Your {plan} subscription has been added. It runs from {start} to {end}. {warnings}"
+      "text": "Your {plan} subscription has been added. The first delivery is {start}, and it runs to {end}. {warnings}"
     },
     "yi": {
       "type": "tts",
@@ -1640,7 +1640,7 @@
   "card_added": {
     "en": {
       "type": "tts",
-      "text": "The card ending in {card} has been added to your account."
+      "text": "The card ending in {card} has been added to your account. Nothing has been charged."
     },
     "yi": {
       "type": "tts",
@@ -2738,7 +2738,7 @@
   "main_menu_issue_line": {
     "en": {
       "type": "tts",
-      "text": "For a missed or damaged delivery, press 0 for our office."
+      "text": "For a missed or damaged delivery, say delivery problem."
     }
   },
   "add_card_need_lead": {
@@ -2967,6 +2967,162 @@
     "en": {
       "type": "tts",
       "text": "Our office has been told, and will call you back."
+    }
+  },
+  "speak_after_beep": {
+    "en": {
+      "type": "tts",
+      "text": "Please speak after the beep, and press pound when finished."
+    }
+  },
+  "repeat_limit_reached": {
+    "en": {
+      "type": "tts",
+      "text": "I have read that for you several times. Press 0 to speak with our office, or key the code again and press pound."
+    }
+  },
+  "signup_zip_unavailable": {
+    "en": {
+      "type": "tts",
+      "text": "Sorry, we have no plans to order in that ZIP code right now."
+    }
+  },
+  "signup_zip_unavailable_again": {
+    "en": {
+      "type": "tts",
+      "text": "Let us try a different ZIP code."
+    }
+  },
+  "signup_zip_unavailable_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press 1 to try a different ZIP code, press 2 to speak with our office, or press 9 for the main menu."
+    }
+  },
+  "card_change_confirm": {
+    "en": {
+      "type": "tts",
+      "text": "From now on, this subscription will be charged to the card ending in {last_four}. Press 1 to confirm, 2 for a different card, or 0 for our office."
+    }
+  },
+  "address_needs_speech": {
+    "en": {
+      "type": "tts",
+      "text": "I cannot take an address change on this line. Let me put you through to our office."
+    }
+  },
+  "caller_number_confirm_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Is the number you are calling from, ending in {last_four}, the number on your account? Press 1 if it is not, or 2 to continue."
+    }
+  },
+  "caller_number_other_lead": {
+    "en": {
+      "type": "tts",
+      "text": "No problem. Let us find your account another way."
+    }
+  },
+  "after_hours_intro": {
+    "en": {
+      "type": "tts",
+      "text": "Our office is closed right now. We are open {hours}."
+    }
+  },
+  "after_hours_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press 1 to leave a message, 2 to leave a number for a callback, or 0 to try the office anyway."
+    }
+  },
+  "after_hours_message_intro": {
+    "en": {
+      "type": "tts",
+      "text": "Go ahead after the tone. Please include your name and the reason for your call."
+    }
+  },
+  "after_hours_message_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Please say your message now."
+    }
+  },
+  "after_hours_message_empty": {
+    "en": {
+      "type": "tts",
+      "text": "I did not catch that."
+    }
+  },
+  "after_hours_message_thanks": {
+    "en": {
+      "type": "tts",
+      "text": "Thank you. Your message has been passed to the office and someone will get back to you."
+    }
+  },
+  "after_hours_callback_intro": {
+    "en": {
+      "type": "tts",
+      "text": "I can take a number and the office will call you back."
+    }
+  },
+  "after_hours_callback_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Please key in the ten digit number, starting with the area code."
+    }
+  },
+  "after_hours_callback_readback": {
+    "en": {
+      "type": "tts",
+      "text": "I have {number}. Press 1 if that is right, or 2 to key it in again."
+    }
+  },
+  "after_hours_callback_thanks": {
+    "en": {
+      "type": "tts",
+      "text": "Thank you. The office will call you back."
+    }
+  },
+  "after_hours_callback_key": {
+    "en": {
+      "type": "tts",
+      "text": "Key in the ten digit number now."
+    }
+  },
+  "trouble_hearing_transfer": {
+    "en": {
+      "type": "tts",
+      "text": "I'm having trouble hearing you, so I'll pass you to a person."
+    }
+  },
+  "delivery_issue_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "For a delivery that did not arrive, press 1. For a damaged delivery, press 2. For the wrong address, press 3. For anything else, press 4, or press 0 for our office."
+    }
+  },
+  "delivery_issue_reported": {
+    "en": {
+      "type": "tts",
+      "text": "Thank you. I will pass that to our office now."
+    }
+  },
+  "verification_sending": {
+    "en": {
+      "type": "tts",
+      "text": "One moment, I am sending that now."
+    }
+  },
+  "signup_terms_email_line": {
+    "en": {
+      "type": "tts",
+      "text": "Your confirmation will go to {email}."
+    }
+  },
+  "call_time_limit": {
+    "en": {
+      "type": "tts",
+      "text": "We have been on the line a while, so I'll pass you to a person who can finish this with you."
     }
   }
 }

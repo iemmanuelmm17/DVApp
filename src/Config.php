@@ -87,6 +87,37 @@ final class Config
         return $voice;
     }
 
+    /**
+     * Speech-recogniser language for a language key ("en-US"): what the
+     * <Gather language> attribute and the spoken hints are set to.
+     *
+     * The language row wins (its `speech_language`), then audio.speech_default_language,
+     * then the TTS default. This used to be a call to a method that did not
+     * exist (Config::speechLanguage), which made every dictated field — the
+     * verification email, every address line, the signup name — a fatal error.
+     */
+    public function speechLanguage(string $langKey): string
+    {
+        $lang = $this->languageByKey($langKey);
+        $language = trim((string)($lang['speech_language'] ?? ''));
+        if ($language === '') {
+            $language = trim((string)$this->get('audio.speech_default_language', ''));
+        }
+        if ($language === '') {
+            $language = trim((string)$this->get('audio.tts_default_language', ''));
+        }
+        return $language !== '' ? $language : 'en-US';
+    }
+
+    /**
+     * Voice for a language's TTS rows. Same rule as voiceFor(); kept as its own
+     * name because call sites read "the voice we speak this language with".
+     */
+    public function ttsVoice(string $langKey): string
+    {
+        return $this->voiceFor($langKey);
+    }
+
     /** Effective <Say> language: the row's `tts_language`, else the default. */
     public function ttsLanguageFor(string $langKey): string
     {
