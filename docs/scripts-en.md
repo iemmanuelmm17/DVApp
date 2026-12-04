@@ -3,7 +3,7 @@
 | `add_address_start` | Please say the street address for this delivery. |
 | `add_card_expired` | The card on file has expired, and I cannot take a new card on the phone. Our office can help you add the subscription. |
 | `add_card_header` | You have more than one card on this account. |
-| `add_card_item` | Card ending in {card}, press {number}. |
+| `add_card_item` | Press {number} for the {brand} ending in {last_four}. |
 | `add_card_item_plain` | Another card on file, press {number}. |
 | `add_card_menu` | Press the number of the card you would like to charge. Press 9 to choose a different plan, or 0 to speak with our office. |
 | `add_card_need_lead` | The card on file has expired, so let's enter a new one first. Please have the card ready. |
@@ -57,15 +57,20 @@
 | `address_zip_not_served` | I am sorry, ZIP code {zip} is outside our delivery area, so the address cannot be changed to that ZIP. Our office can help. |
 | `address_zip_prompt` | Please enter the 5 digit zip code. |
 | `address_zip_unknown` | I could not look that zip code up, so I will ask for the city and state. |
+| `auto_renew_card_lead` | Alright. Let's add the card, then I will turn auto renew on. |
+| `auto_renew_card_required` | There is no card on this subscription that can be charged, so auto renew can't be turned on yet. Let's add a card first. |
 | `auto_renew_current` | Auto renew is currently {status}. |
 | `auto_renew_done` | Auto renew is now {status}. {warnings} |
+| `auto_renew_ended` | This subscription has ended, so auto renew can't be changed. |
 | `auto_renew_failed` | We could not change auto renew. {message} |
 | `auto_renew_menu` | To turn auto renew on, press 1. To turn it off, press 2. To go back to the main menu, press 3. To speak with our office, press 0. |
 | `auto_renew_not_allowed` | Auto renew cannot be changed for this subscription. Our office can help. |
+| `auto_renew_price_line` | It renews on {date} for {price} {currency}. |
+| `auto_renew_required` | This subscription renews automatically every month, so auto renew can't be turned off. |
 | `back_menu` | Is there anything else I can help you with? Press 1 for yes, 2 if that is all, or 0 for our office. |
-| `callback_name_prompt` | Please say your name, and our office will call you back at this number. |
-| `callback_saved` | Thank you. Our office will call you back at the number you are calling from. |
-| `cancel_office` | Cancelling a subscription is handled by our office, so it is recorded correctly and no further issue is sent. I will transfer you now. |
+| `callback_name_prompt` | Please say your name, and our office will call you back at this number, ending in {last_four}. |
+| `callback_saved` | Thank you, {name}. I have your name and this number, ending in {last_four}. Our office will call you back when it opens in your area. Nothing has been charged. |
+| `cancel_office` | Cancelling a subscription is handled by our office, which can review your account with you. Nothing has been cancelled on this call. I will transfer you now. |
 | `card_added` | The card ending in {card} has been added to your account. |
 | `card_change_failed` | I couldn't change the card just now. Nothing was changed. |
 | `card_changed` | Done. That subscription will be charged to the card ending in {last_four}. |
@@ -73,13 +78,16 @@
 | `card_choose_prompt_no_add` | Press the number of the card you want, or 9 to go back. |
 | `card_choose_prompt_none` | There is no card on file yet, and I cannot take a new one on this call. Press 9 to go back, or 0 for our office. |
 | `card_cvv_invalid` | That security code was not accepted. Please key it in again. You have {attempts_left} tries left. |
-| `card_cvv_prompt` | Please key in the 3 digit security code from the back of the card. For American Express, the 4 digits on the front. |
+| `card_cvv_prompt` | Please key in the 3 digit security code from the back of the card, then press pound. |
+| `card_cvv_prompt_amex` | Please key in the 4 digit security code from the front of the card, then press pound. |
 | `card_entry_failed` | We could not take the card details on this call. |
+| `card_expired_noted` | One card on the account has expired, so it is not offered for a charge. |
 | `card_expiry_invalid` | That expiration date was not accepted. Please key it in again. You have {attempts_left} tries left. |
 | `card_expiry_prompt` | Please key in the expiration date: two digits for the month, then two digits for the year. For example, 0 4 2 9 for April 2029. |
 | `card_in_use` | That card is still being used by another subscription, so I can't remove it. |
 | `card_list_header` | These are the cards on your account. |
 | `card_list_item` | Press {number} for the {brand} ending in {last_four}. |
+| `card_list_item_expired` | Press {number} for the {brand} ending in {last_four}, which has expired. |
 | `card_menu_prompt` | Press 1 to add a card, 2 to remove a card, or 9 to go back. |
 | `card_none_on_file` | There is no card on file yet. |
 | `card_not_ready` | We cannot take card details on this call. |
@@ -99,6 +107,7 @@
 | `card_zip_prompt` | What is the billing ZIP code for the card? Please key in five digits. |
 | `choose_customer` | This phone number has more than one account. {options} |
 | `code_expired` | The code has expired. We will send a new code. |
+| `contact_change_notice` | I've saved that change, and our office will be told about it. |
 | `contact_email_in_use` | That email address is already used by another account, so I couldn't save it. |
 | `contact_email_invalid` | I didn't get a complete email address. Please say it again, spelled out. |
 | `contact_email_prompt` | What is your email address? Please spell it for me. |
@@ -153,6 +162,7 @@
 | `office_hours_line` | Our office is open {hours}. |
 | `other_phone_not_found` | I don't see an account for that number either. |
 | `other_phone_prompt` | What is the phone number on your account? Please key in the ten digits. |
+| `plan_not_offered` | That plan is no longer available. Let me read the plans again. |
 | `renew_charged_not_saved` | Your payment went through, but the renewal could not be finished on the phone. Our office has been notified and will complete it. |
 | `renew_confirm_prompt` | To renew now and charge the card on file ending in {card}, press 1. To go back without renewing, press 2. To speak with our office, press 0. |
 | `renew_confirm_prompt_generic` | To renew now and charge the card on file, press 1. To go back without renewing, press 2. To speak with our office, press 0. |
@@ -182,17 +192,22 @@
 | `signup_charged_not_saved` | The card was charged, but the order didn't finish saving. The office has been told and will finish it. Please don't try again. |
 | `signup_confirm_prompt` | I'll charge {price} {currency} to the card ending in {last_four}. Shall I go ahead? Press 1 for yes, or 2 for no. |
 | `signup_customer_exists` | There is already an account for that phone number. Let me verify you, and then we can add the subscription there. |
+| `signup_discount_line` | That is after a {discount} {currency} discount. |
 | `signup_email_prompt` | Would you like a confirmation by email? Spell the address, or say skip. |
 | `signup_email_spell` | Please spell the email address, including the part after the at sign. |
 | `signup_failed` | I couldn't finish the signup just now. Let me put you through to the office. |
+| `signup_name_confirm_prompt` | Press 1 if that is right, or 2 to say it again. |
 | `signup_name_prompt` | What is your full name, first and last? |
+| `signup_name_readback` | I have the name {name}. |
 | `signup_not_charged` | Nothing has been charged, and no order was placed. |
+| `signup_pending` | Your order has been received, but it isn't finished yet. Nothing more will be charged on this call, and please don't place the order again. Our office will follow it up for you. |
 | `signup_phone_confirm_prompt` | Press 1 to use the number you are calling from, or 2 to enter a different number. |
 | `signup_phone_confirm_readback` | I have {phone} as the number for this account. |
 | `signup_phone_prompt` | What is the best phone number for you? Please key in the ten digits. |
 | `signup_phone_readback` | Thanks. I have {phone}. |
 | `signup_plan_prompt` | Press the number of the plan you would like. |
 | `signup_plans_header` | These are the plans in your area. |
+| `signup_price_changed` | The total has changed to {price} {currency}. Nothing has been charged yet. |
 | `signup_promo_applied` | Good, I applied that code. |
 | `signup_promo_invalid_code` | That code didn't work, so I'll continue without it. |
 | `signup_promo_prompt` | Do you have a promo code? Say it, or say skip. |
@@ -206,30 +221,45 @@
 | `signup_terms_prompt` | Subscriptions can't be canceled or refunded. Do you agree to continue? Press 1 for yes, 2 to hear the terms, or 9 to go back. |
 | `signup_terms_text` | Here is the whole agreement. A subscription is paid in advance and cannot be canceled or refunded once it starts. We deliver to the address you gave us, and changes to that address can be made by phone until the cutoff. If a delivery arrives damaged, call the office and we will make it right. |
 | `signup_terms_transfer` | Let me put you through to the office so a person can read the terms with you. |
-| `signup_total` | The total today is {price} {currency}. It covers {plan}. |
+| `signup_total` | The total today is {price} {currency}. It covers {plan}, from {start} to {end}. |
+| `signup_total_simple` | The total today is {price} {currency}. It covers {plan}. |
+| `signup_total_start` | The total today is {price} {currency}. It covers {plan}, starting {start}. |
+| `signup_unconfirmed` | I couldn't confirm whether the order went through. Please don't try again. Our office will check before anything is charged. |
 | `signup_zip_not_served` | We don't deliver to {zip} yet. I can take your name for the office, or press 0 to speak with them. |
 | `signup_zip_prompt` | What is the ZIP code we would deliver to? Please key in five digits. |
+| `start_week_not_offered` | That start week is no longer available. Let me read the start weeks again. |
 | `sub_action_menu` | What would you like to do with this subscription? Press 1 to hear what it includes. Press 2 to change the delivery address. Press 3 to change auto renew. Press 4 to hear the renewal price. Press 5 to go back to the main menu. Press 0 to speak with our office. |
+| `sub_action_menu_active` | What would you like to do with this subscription? Press 1 to hear what it includes. Press 2 to change the delivery address. Press 3 to change auto renew. Press 5 for the main menu, or 0 for our office. |
+| `sub_action_renewal_line` | It renews on {date} for {price} {currency}. |
 | `subscription_detail` | Subscription {plan}. Status {status}. From {start} to {end}. Delivery address: {address}. Auto renew is {auto_renew}. Card on file ends in {card}. |
 | `subscription_detail_no_card` | Subscription {plan}. Status {status}. From {start} to {end}. Delivery address: {address}. Auto renew is {auto_renew}. There is no card on file for this subscription. |
+| `subscription_list_ended_header` | These subscriptions have ended. |
 | `subscription_list_item` | Subscription {number}. {plan}. It is {status}. {end_note} |
+| `subscription_list_more_ended` | Press 9 to hear the subscriptions that have already ended. |
 | `subscription_not_found` | I could not find that subscription. |
 | `subscription_purpose` | This subscription is for: {purpose}. |
 | `subscription_select` | Press the number of the subscription you would like, or press 0 to speak with our office. |
+| `subscription_select_ended` | Press the number of the subscription you would like, press 9 for the ended ones, or press 0 for our office. |
 | `subscriptions_header` | You have {count} subscriptions on your account. Here they are. |
+| `switch_person_prompt` | Press 8 to switch to a different person on this phone, or 0 for our office. |
 | `system_busy` | Our system is very busy right now. |
 | `transfer_to_office` | I will transfer you to our office. Please hold. |
 | `transfer_to_office_hours` | I will transfer you to our office, which is open {hours}. Please hold. |
 | `verification_choose_channel` | To verify you, we will send a 6 digit code. For a text message, press 1. For email, press 2. |
 | `verification_failed` | We could not send a code. I will transfer you to our office. |
 | `verification_locked` | There have been too many incorrect codes, so for your security I cannot continue on this call. |
+| `verification_no_email` | I can't send a code to the phone on your account, and there is no email on file, so let me put you through to our office. |
+| `verification_resend_limit` | I can't send another code on this call. Let me put you through to our office. |
 | `verification_retry` | I could not send a code just now. |
 | `verification_retry_prompt` | Press 1 to try again, or 0 to speak with our office. |
 | `verification_sent_email` | We sent a 6 digit code to the email on your account. Please enter it on your keypad, then press pound. |
 | `verification_sent_sms` | We sent a 6 digit code by text message to the number you are calling from. Please enter it on your keypad, then press pound. |
+| `verification_sms_failed_switch` | I couldn't send the text message, so I will send the code to the email on your account instead. |
 | `verification_too_many` | Too many verification codes have been sent to this number. For security, I cannot send another one right now. |
 | `verified` | Thank you, you are verified. |
+| `verify_email_prompt` | Please spell the email address on your account, a letter at a time. |
+| `verify_email_readback` | I have {email}. Is that right? Press 1 for yes, or 2 to spell it again. |
 | `welcome` | Thank you for calling Dee Voch. |
 | `wrong_code` | That code is not correct. You have {attempts_left} tries left. Please enter the code again. |
 
-231 prompts, English where available.
+261 prompts, English where available.

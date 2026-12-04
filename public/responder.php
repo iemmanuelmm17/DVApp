@@ -76,7 +76,7 @@ if ($secret !== '') {
 // NetSapiens posts parameters in the URL (GET) or POST body depending on
 // the HttpMethod token. Accept both, plus a JSON body for testing.
 $params = [];
-foreach (['NmsAni', 'NmsDnis', 'AccountUser', 'AccountDomain', 'AccountLastDial', 'Digits', 'SpeechResult', 'OrigCallID', 'TermCallID', 'ToUser', 'ToDomain', 'step', 'dv_session'] as $name) {
+foreach (['NmsAni', 'NmsDnis', 'AccountUser', 'AccountDomain', 'AccountLastDial', 'Digits', 'SpeechResult', 'OrigCallID', 'TermCallID', 'ToUser', 'ToDomain', 'step', 'dv_session', 'Event', 'CallState'] as $name) {
     // POST body first, then query string; never cookies.
     if (isset($_POST[$name]) && is_scalar($_POST[$name])) {
         $params[$name] = (string)$_POST[$name];

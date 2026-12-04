@@ -33,6 +33,108 @@ Cancelling, pausing, refunding, plan changes and delivery-name changes are *not*
 IVR actions: saying "cancel" hands the caller to the office with a sentence that
 says so, and no cancel call exists to make.
 
+## What changed in 1.11.0 (the second review: trust, gaps, and the money)
+
+A second read of the live call found places where the IVR promised something the
+API does not do, places where an answer had no words, and places where the
+script would have looped. All of the must-fixes are in.
+
+**The eight must-fixes**
+
+1. **A cancellation is a review, not a promise.** `cancel_office` said the
+   office records it "so no further issue is sent" — which contradicts the terms
+   the same call reads out. It now says the office *can review your account*,
+   that nothing has been cancelled on this call, and transfers. No word in it
+   promises a cancellation.
+2. **Email verification can work.** `POST /verifications` needs the address
+   itself, so choosing email now asks the caller to **spell it**, reads it back
+   letter by letter, and only then sends (`verify_email` →
+   `verify_email_confirm`). Sending an email code can never fall back to the
+   ANI. And a text that fails no longer loops on "press 1 to try again": on
+   `sms_failed` the call **goes straight to the email**
+   (`verification_sms_failed_switch`) when there is one on file, and to the
+   office with `verification_no_email` when there is not.
+3. **Signup has words for every answer it can get**: `signup_price_changed`
+   (re-reads the new total, nothing charged, capped at
+   `subscription.max_price_changes`), `signup_pending` for `complete: false`
+   ("don't place the order again; the office will follow it up"),
+   `signup_unconfirmed` for a timeout after the retry ("do not try again"),
+   `plan_not_offered` and `start_week_not_offered` (which re-read the list that
+   still has a choice in it), and a **name read-back** (`signup_name_readback` +
+   `signup_name_confirm`, 1 = yes, 2 = say it again) before the name becomes the
+   account.
+4. **The security code says how to finish.** `card_cvv_prompt` now ends with
+   *"then press pound"*, and American Express gets its own prompt
+   (`card_cvv_prompt_amex`: 4 digits on the front). The brand is already known
+   from the number, so the words match the card in the caller's hand.
+5. **Changing the phone or the email is an account event.** Every change is
+   written to `logging.admin_log` as `SECURITY: contact detail changed from the
+   phone`, with the masked value, the ANI, the call and the time; the caller is
+   told *"our office will be told about it"* (`contact_change_notice`). The
+   number and the address are the two things a later call is verified with, so
+   the office is the one who hears about a change, not only the log.
+6. **Auto renew has words for what the API actually says.**
+   `auto_renew_required` (Monthly always renews), `auto_renew_ended` (the
+   subscription has ended), and `card_required`, which now **opens card entry,
+   puts the card on the subscription and finishes the change** the caller asked
+   for (`card_after = auto`). The screen also reads what the subscription
+   already knows: `renewal_price` and `next_renewal_date`.
+7. **"Hear the renewal price" is only offered when it can work.** A live
+   subscription says *"It renews on 7 December for 399 USD"* inline from its own
+   record (`sub_action_renewal_line`) and gets `sub_action_menu_active` — no
+   option 4. An ended one keeps the menu with 4, and 4 on a live subscription
+   repeats the price instead of calling an endpoint that would refuse.
+8. **The subscription list is readable.** Live subscriptions (active, upcoming,
+   paused) are read first and numbered from 1; anything that has ended is
+   mentioned once (`subscription_list_more_ended`) and read only when the caller
+   presses **9**, numbered on from the live list so the same key selects either
+   page. Nothing is hidden and nothing buries the subscription the call is
+   about.
+
+**Worth fixing, fixed**
+
+- **Two resends, then the office** (`flow.max_resends_per_call`, default 2, on
+  top of the API's 3-per-15-minutes): `verification_resend_limit` instead of a
+  third SMS that would be refused. A resend goes to the account number or the
+  address the caller confirmed — never the ANI.
+- **An expired card is named, not hidden**: it is still never offered for a
+  charge, and `card_expired_noted` says one is on file and expired.
+  `add_card_item` now names the brand as well as the last four.
+- **The signup total carries the dates and the discount**:
+  `signup_total` / `_start` / `_simple` (whichever the quote supports) plus
+  `signup_discount_line` when the API sends a discount.
+- **A hangup closes the session.** `Event`/`CallState` = `hangup` now runs
+  `Flow::disconnect()`: `DELETE /session`, state removed, and — if a charge was
+  in the air — `Call dropped while a charge was in the air` in the log with the
+  idempotency key, so the office can finish or unwind it.
+- **"We'll call you back" names the number**: the callback prompt and the
+  confirmation say *ending in 0100*, read from the ANI (`lastFour`).
+- **Idempotency, checked rather than changed**: the key is minted at the
+  confirmation, reused only for timeout retries of the same attempt, and thrown
+  away on any 4xx — a decline is a new attempt with a new key. A second press of
+  1 cannot charge twice because the charge screen is left by the same request
+  that starts the charge.
+
+**Config**
+
+```php
+'flow' => [
+    'max_resends_per_call' => 2, // a third "send it again" is the office
+],
+'subscription' => [
+    'max_price_changes' => 2,    // re-quotes before a hand-over
+],
+```
+
+**Still not in the call** (said out loud rather than dropped): the auto-renew
+question asked during signup and add, the apartment line, the email read-back at
+signup, the phone confirmation at signup, escalating re-prompts and a silence
+prompt per screen, the menu key standardisation (`9` back / `0` office / `*`
+repeat / `#` done), the language menu before the greeting, resuming a dropped
+call, currency/date/digit TTS helpers, barge-in off during the charge and the
+terms, "press X to switch person" on a shared phone, and a post-success
+confirmation by text or email.
+
 ## What changed in 1.10.0 (the call stops contradicting itself)
 
 A review of the live call found places where the IVR said one thing and did
@@ -1093,6 +1195,10 @@ d:/www/dvapp/
    - `flow.transfer_number` — office number for `<Forward>`.
    - `office.hours_text` — spoken with every hand-over when filled in (*"9 to 5,
      Monday to Thursday"*); empty keeps the plain wording.
+   - `flow.max_resends_per_call` — how many times `*` at the code screen will
+     send a new code before the office takes over (default 2).
+   - `subscription.max_price_changes` — how many re-quotes a price that keeps
+     moving gets before the caller is handed over (default 2).
    - `audio.wav_base_url` — base URL for WAV files (if you use WAV prompts).
 6. Create `config/users.txt` (copy from `users.txt.example`) — one login per
    line, `username:password`:

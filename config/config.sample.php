@@ -269,6 +269,9 @@ return [
         // A timeout has an unknown outcome, so retry ONCE with the same
         // Idempotency-Key rather than telling the caller it failed.
         'retry_on_unknown_outcome' => 1,
+        // How many times a total that keeps moving may be re-quoted before the
+        // caller is handed to the office (a charge decision each time).
+        'max_price_changes' => 2,
         'timeout_retry_wait_seconds' => 1,
         // 409 request_in_progress: wait, then retry with the same key.
         'in_progress_wait_seconds' => 2,
@@ -595,6 +598,9 @@ return [
         // Codes sent per call (the API also caps 3 per number/email per 15 min).
         // Together these stop the IVR being used to spray SMS.
         'max_codes_per_call' => 3,
+        // Resends of the same code from the code screen before the office takes
+        // over. The API allows three codes per number per quarter of an hour.
+        'max_resends_per_call' => 2,
         // The code screen is more forgiving than a menu: callers type slowly,
         // and a short pause must not cut the code in half. A partial entry is
         // kept and completed on the next gather (never counted as a wrong try).

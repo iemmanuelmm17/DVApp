@@ -65,6 +65,8 @@ final class Flow
             'language' => '1. Language menu (start of call)',
             'lookup' => '2. Lookup caller (NmsAni)',
             'verify_channel' => '3. Verification channel (1 text / 2 email)',
+            'verify_email' => '3a. Verification: spell the email address',
+            'verify_email_confirm' => '3b. Verification: read the email back',
             'enter_code' => '4. Enter the verification code',
             'verify_retry' => '4b. Code could not be sent: try again',
             'choose_customer' => '5. Choose which customer account',
@@ -109,6 +111,7 @@ final class Flow
             'signup_plan' => '43. Sign up: choose a plan',
             'signup_start' => '44. Sign up: choose the start week',
             'signup_name' => '45. Sign up: full name',
+            'signup_name_confirm' => '45a. Sign up: read the name back',
             'signup_phone' => '46. Sign up: phone number',
             'signup_email' => '47. Sign up: email (optional)',
             'signup_email_confirm' => '48. Sign up: read the email back',
@@ -507,6 +510,35 @@ final class Flow
         return $this->xml->response($verbs);
     }
 
+    /**
+     * The caller hung up. Nothing is said (there is nobody listening), but the
+     * session is closed and, if a charge was still in the air, the office gets
+     * a line it can act on instead of a half-finished order nobody knows about.
+     */
+    private function disconnect(string $key): string
+    {
+        $logFile = (string)$this->config->get('logging.ivr_log', 'ivr.log');
+        $state = $this->state->load($key) ?? [];
+        if ($state === []) {
+            return $this->xml->response([$this->xml->hangup()]);
+        }
+        if (!empty($state['charge_in_flight'])) {
+            $this->logger->error($logFile, 'Call dropped while a charge was in the air', [
+                'step' => (string)($state['step'] ?? ''),
+                'customer_id' => (int)($state['customer_id'] ?? 0),
+                'subscription_id' => (int)($state['subscription_id'] ?? 0),
+                'idempotency' => (string)$state['charge_in_flight'],
+                'ani' => (string)($state['ani'] ?? ''),
+                'at' => gmdate('c'),
+            ]);
+        }
+        if ((bool)$this->config->get('flow.close_session_on_hangup', true)) {
+            $this->closeSession($state);
+        }
+        $this->state->delete($key);
+        return $this->xml->response([$this->xml->hangup()]);
+    }
+
     /** @param array<string,mixed> $state */
     private function closeSession(array $state): void
     {
@@ -532,6 +564,15 @@ final class Flow
         }
 
         $key = StateStore::keyFromParams($params);
+
+        // Some switches post a final event when the caller hangs up. It is the
+        // only chance to close the session and to flag a call that dropped
+        // while a charge was in the air — before the state file is swept.
+        $event = strtolower(trim((string)($params['Event'] ?? $params['CallState'] ?? '')));
+        if (in_array($event, ['hangup', 'disconnect', 'disconnected', 'call ended', 'call_ended', 'terminated', 'bye'], true)) {
+            return $this->disconnect($key);
+        }
+
         $state = $this->state->load($key) ?? [];
         $state['_key'] = $key;
         $state['language'] = (string)($state['language'] ?? $this->config->defaultLanguageKey());
@@ -603,6 +644,8 @@ final class Flow
             'language' => $this->stepLanguage($state, $digits, $key),
             'lookup' => $this->stepLookup($state, $key),
             'verify_channel' => $this->stepVerifyChannel($state, $digits, $key),
+            'verify_email' => $this->stepVerifyEmail($state, $speech, $key),
+            'verify_email_confirm' => $this->stepVerifyEmailConfirm($state, $digits, $key),
             'enter_code' => $this->stepEnterCode($state, $digits, $key),
             'verify_retry' => $this->stepVerifyRetry($state, $digits, $key),
             'choose_customer' => $this->stepChooseCustomer($state, $digits, $key),
@@ -646,6 +689,7 @@ final class Flow
             'signup_plan' => $this->stepSignupPlan($state, $digits, $key),
             'signup_start' => $this->stepSignupStart($state, $digits, $key),
             'signup_name' => $this->stepSignupName($state, $speech, $key),
+            'signup_name_confirm' => $this->stepSignupNameConfirm($state, $digits, $key),
             'signup_phone' => $this->stepSignupPhone($state, $digits, $key),
             'signup_email' => $this->stepSignupEmail($state, $speech, $key),
             'signup_email_confirm' => $this->stepSignupEmailConfirm($state, $digits, $key),
@@ -1015,7 +1059,9 @@ final class Flow
             return $this->sendCode($state, 'phone', $key);
         }
         if ($digits === '2' && (bool)($state['has_email_on_file'] ?? false)) {
-            return $this->sendCode($state, 'email', $key);
+            // POST /verifications wants the address itself, not just "there is
+            // one on file": ask the caller to spell it, read it back, then send.
+            return $this->beginEmailVerification($state, $key, []);
         }
         $this->save($state, 'verify_channel', $key);
         return $this->xml->response([
@@ -1029,6 +1075,75 @@ final class Flow
      * @param string $value the number/address to send to ('' = the caller ID)
      * @param list<string> $lead verbs already spoken in this response
      */
+    /**
+     * "Spell the email address on your account." A code cannot be sent to an
+     * address nobody said out loud, and a caller who cannot spell it gets the
+     * office rather than an SMS that never arrives.
+     * @param array<string,mixed> $state
+     * @param list<string> $lead what this response has said already
+     */
+    private function beginEmailVerification(array $state, string $key, array $lead = []): string
+    {
+        $lang = (string)$state['language'];
+        $state['verify_email'] = '';
+        $this->save($state, 'verify_email', $key);
+        $lead[] = $this->gatherSpeech('verify_email', 'verify_email_prompt', $lang);
+        return $this->xml->response($lead);
+    }
+
+    /** @param array<string,mixed> $state */
+    private function stepVerifyEmail(array $state, string $speech, string $key): string
+    {
+        $lang = (string)$state['language'];
+        if (trim($speech) === '') {
+            $this->save($state, 'verify_email', $key);
+            return $this->xml->response([
+                $this->say('didnt_catch', $lang),
+                $this->gatherSpeech('verify_email', 'verify_email_prompt', $lang),
+            ]);
+        }
+        $email = $this->normaliseEmail($speech);
+        if ($email === '') {
+            $this->save($state, 'verify_email', $key);
+            return $this->xml->response([
+                $this->say('contact_email_invalid', $lang),
+                $this->gatherSpeech('verify_email', 'verify_email_prompt', $lang),
+            ]);
+        }
+        // The address is kept for this call only, and only so the code can be
+        // sent to it: it is dropped as soon as the code is out.
+        $state['verify_email'] = $email;
+        $this->save($state, 'verify_email_confirm', $key);
+        return $this->xml->response([
+            $this->gatherDtmf('verify_email_confirm', '1', 'verify_email_readback', $lang, [
+                'email' => $this->spellOut($email),
+            ]),
+        ]);
+    }
+
+    /** @param array<string,mixed> $state */
+    private function stepVerifyEmailConfirm(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($digits === '2') {
+            return $this->beginEmailVerification($state, $key, []);
+        }
+        $email = (string)($state['verify_email'] ?? '');
+        if ($digits !== '1' || $email === '') {
+            $this->save($state, 'verify_email_confirm', $key);
+            return $this->xml->response([
+                $this->say('invalid_input', $lang),
+                $this->gatherDtmf('verify_email_confirm', '1', 'verify_email_readback', $lang, [
+                    'email' => $this->spellOut($email),
+                ]),
+            ]);
+        }
+        return $this->sendCode($state, 'email', $key, $email);
+    }
+
 private function sendCode(array $state, string $channel, string $key, string $value = '', array $lead = []): string
     {
         $lang = (string)$state['language'];
@@ -1048,9 +1163,19 @@ private function sendCode(array $state, string $channel, string $key, string $va
 
         // Ringing from another phone: the code goes to the account number the
         // caller gave us, never to the phone they happen to be holding.
-        $ani = $value !== '' ? $value : (string)($state['verify_phone'] ?? '');
-        if ($ani === '') {
-            $ani = (string)($state['ani'] ?? '');
+        $ani = '';
+        if ($channel === 'email') {
+            // An email code is sent to an address, never to a phone number:
+            // POST /verifications takes the value it should reach.
+            $ani = $value !== '' ? $value : (string)($state['verify_email'] ?? '');
+            if ($ani === '') {
+                return $this->beginEmailVerification($state, $key, $lead);
+            }
+        } else {
+            $ani = $value !== '' ? $value : (string)($state['verify_phone'] ?? '');
+            if ($ani === '') {
+                $ani = (string)($state['ani'] ?? '');
+            }
         }
         $logFile = (string)$this->config->get('logging.ivr_log', 'ivr.log');
         $res = $this->api->sendVerification($channel, $ani);
@@ -1077,12 +1202,17 @@ private function sendCode(array $state, string $channel, string $key, string $va
                 'status' => $status,
                 'error_code' => $code,
             ]);
-            if ($code === 'sms_failed' && $channel === 'phone' && (bool)($state['has_email_on_file'] ?? false)) {
-                $this->save($state, 'verify_channel', $key);
-                return $this->xml->response(array_merge($lead, [
-                    $this->say('verification_failed', $lang),
-                    $this->gatherDtmf('verify_channel', '1', 'verification_choose_channel', $lang),
-                ]));
+            // A text that cannot be delivered is not a retry loop: go to the
+            // email on the account, and to the office when there is none.
+            if ($code === 'sms_failed' && $channel === 'phone') {
+                if ((bool)($state['has_email_on_file'] ?? false)
+                    && (bool)$this->config->get('flow.offer_email_verification', true)) {
+                    $this->logger->info($logFile, 'Verification switched from SMS to email', ['reason' => 'sms_failed']);
+                    $emailLead = $lead;
+                    $emailLead[] = $this->say('verification_sms_failed_switch', $lang);
+                    return $this->beginEmailVerification($state, $key, $emailLead);
+                }
+                return $this->blockedResponse($state, $key, 'verification_no_email');
             }
             // The API throttles codes per number/email: stop, do not retry.
             if ($code === 'too_many_codes') {
@@ -1150,12 +1280,28 @@ private function sendCode(array $state, string $channel, string $key, string $va
             return $this->blockedResponse($state, $key, 'verification_locked');
         }
         $channel = (string)($state['verification_channel'] ?? 'phone');
+        // The API allows three codes per number per quarter of an hour; the
+        // caller gets two resends on a call, then the office. A third resend
+        // would only be refused (or cost an SMS that never arrives).
+        $maxResends = max(0, (int)$this->config->get('flow.max_resends_per_call', 2));
+        if ((int)($state['resends'] ?? 0) >= $maxResends) {
+            $this->logger->info((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'Verification resend cap reached', [
+                'resends' => (int)($state['resends'] ?? 0),
+            ]);
+            return $this->blockedResponse($state, $key, 'verification_resend_limit');
+        }
         $maxCodes = max(1, (int)$this->config->get('flow.max_codes_per_call', 3));
         if ((int)($state['codes_sent'] ?? 0) >= $maxCodes) {
-            return $this->blockedResponse($state, $key, 'verification_too_many');
+            return $this->blockedResponse($state, $key, 'verification_resend_limit');
         }
         $lead = $leadKey !== '' ? [$this->say($leadKey, $lang), $this->xml->wait('1')] : [];
-        $resend = $this->api->sendVerification($channel, (string)($state['ani'] ?? ''));
+        $resendTo = $channel === 'email'
+            ? (string)($state['verify_email'] ?? '')
+            : (string)(($state['verify_phone'] ?? '') !== '' ? $state['verify_phone'] : ($state['ani'] ?? ''));
+        if ($channel === 'email' && $resendTo === '') {
+            return $this->beginEmailVerification($state, $key, $lead);
+        }
+        $resend = $this->api->sendVerification($channel, $resendTo);
         if (!$resend['ok']) {
             $resendCode = (string)($resend['error']['code'] ?? '');
             if ($resendCode === 'too_many_codes' || $this->isRateLimited($resend)) {
@@ -1171,6 +1317,7 @@ private function sendCode(array $state, string $channel, string $key, string $va
         $data = is_array($resend['data']) ? $resend['data'] : [];
         $state['verification_id'] = (string)($data['verification_id'] ?? '');
         $state['codes_sent'] = (int)($state['codes_sent'] ?? 0) + 1;
+        $state['resends'] = (int)($state['resends'] ?? 0) + 1;
         $state['code_buffer'] = '';
         $this->save($state, 'enter_code', $key);
         $prompt = $channel === 'email' ? 'verification_sent_email' : 'verification_sent_sms';
@@ -1554,8 +1701,26 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             return $this->transfer($state, $key);
         }
         $subs = is_array($res['data']) ? array_values($res['data']) : [];
+        // The API returns every subscription, including ones that ended years
+        // ago. The live ones are read first, the ended ones only when asked
+        // for: nothing is hidden, and nothing buries the subscription the
+        // caller actually called about.
+        $current = [];
+        $ended = [];
+        foreach ($subs as $sub) {
+            if (!is_array($sub)) {
+                continue;
+            }
+            if ($this->isEndedStatus((string)($sub['status'] ?? ''))) {
+                $ended[] = $sub;
+            } else {
+                $current[] = $sub;
+            }
+        }
+        $ordered = array_merge($current, $ended);
+        $state['subscriptions_ended_from'] = count($current);
         // Only what the list prompts read is kept on disk.
-        $state['subscriptions'] = $this->slimSubscriptions($subs);
+        $state['subscriptions'] = $this->slimSubscriptions($ordered);
         if ($subs === []) {
             // The gather below answers to `back`, so that is the saved step:
             // the step in the state is what runs, not the URL.
@@ -1565,20 +1730,25 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                 $this->gatherDtmf('back', '1', 'back_menu', $lang),
             ]);
         }
-        // Friendly: say how many there are, then read each one out, then ask.
+        // Friendly: say how many there are, then read the live ones out, then
+        // ask. The ended ones are one key away, never read unasked.
         $verbs = [$this->say('subscriptions_header', $lang, ['count' => (string)count($subs)])];
-        foreach ($subs as $i => $sub) {
-            $end = $this->fmtDate((string)($sub['end'] ?? ''));
+        $read = $current !== [] ? $current : $ended;
+        foreach (array_values($read) as $i => $sub) {
             $verbs[] = $this->say('subscription_list_item', $lang, [
                 'number' => (string)($i + 1),
                 'plan' => $this->planName($sub),
                 'status' => $this->statusWord((string)($sub['status'] ?? '')),
-                'end_note' => $end === '' ? 'It has no end date.' : 'It ends on ' . $end . '.',
+                'end_note' => $this->subscriptionEndNote($sub),
             ]);
+        }
+        $hasEnded = $current !== [] && $ended !== [];
+        if ($hasEnded) {
+            $verbs[] = $this->say('subscription_list_more_ended', $lang);
         }
         // One key is enough for up to 9 subscriptions.
         $numDigits = count($subs) > 9 ? '2' : '1';
-        $verbs[] = $this->gatherDtmf('sub_select', $numDigits, 'subscription_select', $lang);
+        $verbs[] = $this->gatherDtmf('sub_select', $numDigits, $hasEnded ? 'subscription_select_ended' : 'subscription_select', $lang);
         $this->save($state, 'sub_select', $key);
         return $this->xml->response($verbs);
     }
@@ -1716,6 +1886,54 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             || (bool)$this->config->get('features.card_on_file_enabled', true);
     }
 
+    /** Has this subscription finished? The API's own statuses, not a guess. */
+    private function isEndedStatus(string $status): bool
+    {
+        return in_array($this->statusWord($status), ['inactive', 'canceled'], true);
+    }
+
+    /** "It ends on 12 March." — or nothing at all when the API gave no date. */
+    private function subscriptionEndNote(array $sub): string
+    {
+        $end = $this->fmtDate((string)($sub['end'] ?? ''));
+        if ($end === '') {
+            return '';
+        }
+        return $this->isEndedStatus((string)($sub['status'] ?? '')) ? 'It ended on ' . $end . '.' : 'It ends on ' . $end . '.';
+    }
+
+    /**
+     * "Press 9 for the ones that have ended": read them, numbered on from the
+     * live list so the same key selects either page.
+     * @param array<string,mixed> $state
+     */
+    private function showEndedSubscriptions(array $state, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $subs = is_array($state['subscriptions'] ?? null) ? $state['subscriptions'] : [];
+        $from = (int)($state['subscriptions_ended_from'] ?? 0);
+        $ended = array_slice($subs, $from);
+        if ($ended === []) {
+            $this->save($state, 'sub_select', $key);
+            return $this->xml->response([
+                $this->say('no_subscriptions', $lang),
+                $this->gatherDtmf('sub_select', '1', 'subscription_select', $lang),
+            ]);
+        }
+        $verbs = [$this->say('subscription_list_ended_header', $lang)];
+        foreach (array_values($ended) as $i => $sub) {
+            $verbs[] = $this->say('subscription_list_item', $lang, [
+                'number' => (string)($from + $i + 1),
+                'plan' => $this->planName($sub),
+                'status' => $this->statusWord((string)($sub['status'] ?? '')),
+                'end_note' => $this->subscriptionEndNote($sub),
+            ]);
+        }
+        $verbs[] = $this->gatherDtmf('sub_select', '1', 'subscription_select', $lang);
+        $this->save($state, 'sub_select', $key);
+        return $this->xml->response($verbs);
+    }
+
     /** @param array<string,mixed> $state */
     private function stepSubSelect(array $state, string $digits, string $key): string
     {
@@ -1723,6 +1941,9 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         $subs = is_array($state['subscriptions'] ?? null) ? $state['subscriptions'] : [];
         if ($digits === '0') {
             return $this->transfer($state, $key);
+        }
+        if ($digits === '9' && (int)($state['subscriptions_ended_from'] ?? 0) > 0 && (int)($state['subscriptions_ended_from'] ?? 0) < count($subs)) {
+            return $this->showEndedSubscriptions($state, $key);
         }
         $index = (int)$digits - 1;
         if (!isset($subs[$index])) {
@@ -1826,6 +2047,12 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
                 'start' => (string)($sub['start'] ?? ''),
                 'end' => (string)($sub['end'] ?? ''),
                 'auto_renew' => !empty($sub['auto_renew']),
+                // The subscription already knows what the next delivery costs
+                // and when it is: never make the caller ask for a quote to
+                // hear it.
+                'renewal_price' => (string)($sub['renewal_price'] ?? ''),
+                'next_renewal_date' => (string)($sub['next_renewal_date'] ?? ''),
+                'currency' => (string)($sub['currency'] ?? ''),
             ];
         }
         return $out;
@@ -1874,6 +2101,9 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             'start' => (string)($sub['start'] ?? ''),
             'end' => (string)($sub['end'] ?? ''),
             'auto_renew' => !empty($sub['auto_renew']),
+            'renewal_price' => (string)($sub['renewal_price'] ?? ''),
+            'next_renewal_date' => (string)($sub['next_renewal_date'] ?? ''),
+            'currency' => (string)($sub['currency'] ?? ''),
             // The API's own eligibility flags — never re-implemented here.
             'can' => is_array($sub['can'] ?? null) ? [
                 'renew_now' => (bool)($sub['can']['renew_now'] ?? false),
@@ -1941,10 +2171,49 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         }
 
         $this->save($state, 'sub_action', $key);
-        return $this->xml->response([
-            $this->say($detailKey, $lang, $vars),
-            $this->gatherDtmf('sub_action', '1', 'sub_action_menu', $lang),
+        $verbs = [$this->say($detailKey, $lang, $vars)];
+        // A live subscription already knows what the next delivery costs and
+        // when it is: say that, then offer the choices that can actually run.
+        // "Hear the renewal price" is only a real option once it has ended.
+        $renewLine = $this->renewalLineVerb($sub, $lang);
+        if ($renewLine !== null) {
+            $verbs[] = $renewLine;
+        }
+        $verbs[] = $this->gatherDtmf('sub_action', '1', $this->subActionMenuKey($sub), $lang);
+        return $this->xml->response($verbs);
+    }
+
+    /**
+     * "It renews on 7 December for 399 USD" from the subscription itself, so
+     * a caller never has to ask for a quote to hear what is coming.
+     * @param array<string,mixed> $sub
+     */
+    private function renewalLineVerb(array $sub, string $lang): ?string
+    {
+        $date = $this->fmtDate((string)($sub['next_renewal_date'] ?? ''));
+        $price = $this->fmtMoney($sub['renewal_price'] ?? '');
+        $currency = (string)($sub['currency'] ?? '');
+        if ($date === '' || $price === '') {
+            return null;
+        }
+        if ($this->scriptEntry('sub_action_renewal_line', $lang) === null) {
+            return null;
+        }
+        return $this->say('sub_action_renewal_line', $lang, [
+            'date' => $date,
+            'price' => $price,
+            'currency' => $currency,
         ]);
+    }
+
+    /**
+     * Which "what would you like to do" menu this subscription can honour:
+     * the one with "hear the renewal price" only when it has ended.
+     * @param array<string,mixed> $sub
+     */
+    private function subActionMenuKey(array $sub): string
+    {
+        return $this->isEndedStatus((string)($sub['status'] ?? '')) ? 'sub_action_menu' : 'sub_action_menu_active';
     }
 
     /**
@@ -1966,10 +2235,13 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             $sub = is_array($state['subscription_detail'] ?? null) ? $state['subscription_detail'] : [];
             $vars = $this->subDetailVars($sub);
             $detailKey = (string)($vars['card'] ?? '') === '' ? 'subscription_detail_no_card' : 'subscription_detail';
-            return $this->xml->response([
-                $this->say($detailKey, $lang, $vars),
-                $this->gatherDtmf('sub_action', '1', 'sub_action_menu', $lang),
-            ]);
+            $verbs = [$this->say($detailKey, $lang, $vars)];
+            $renewLine = $this->renewalLineVerb($sub, $lang);
+            if ($renewLine !== null) {
+                $verbs[] = $renewLine;
+            }
+            $verbs[] = $this->gatherDtmf('sub_action', '1', $this->subActionMenuKey($sub), $lang);
+            return $this->xml->response($verbs);
         }
         $this->save($state, 'renew_now', $key);
         return $this->xml->response([
@@ -2033,12 +2305,14 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
             return $this->transfer($state, $key);
         }
         $this->save($state, 'sub_action', $key);
-        $verb = $this->say('subscription_purpose', $lang, ['purpose' => $purpose]);
+        $verbs = [$this->say('subscription_purpose', $lang, ['purpose' => $purpose])];
+        $renewLine = $this->renewalLineVerb($sub, $lang);
+        if ($renewLine !== null) {
+            $verbs[] = $renewLine;
+        }
         // Replay the menu after the description so the caller isn't stranded.
-        return $this->xml->response([
-            $verb,
-            $this->gatherDtmf('sub_action', '1', 'sub_action_menu', $lang),
-        ]);
+        $verbs[] = $this->gatherDtmf('sub_action', '1', $this->subActionMenuKey($sub), $lang);
+        return $this->xml->response($verbs);
     }
 
     /** @param array<string,mixed> $state */
@@ -2068,8 +2342,23 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if ($digits === '3') {
             return $this->showAutoMenu($state, $key);
         }
-        // 4 = renewal price
+        // 4 = renewal price. Only a subscription that has ended can be quoted;
+        // for a live one the price was already said, so it is repeated rather
+        // than sent to an endpoint that would refuse.
         if ($digits === '4') {
+            if (!$this->isEndedStatus((string)($sub['status'] ?? ''))) {
+                $this->save($state, 'sub_action', $key);
+                $verbs = [];
+                $renewLine = $this->renewalLineVerb($sub, $lang);
+                if ($renewLine !== null) {
+                    $verbs[] = $this->say('subscription_purpose', $lang, ['purpose' => $this->describeSubscription($sub)]);
+                    $verbs[] = $renewLine;
+                } else {
+                    $verbs[] = $this->say('renewal_not_allowed', $lang);
+                }
+                $verbs[] = $this->gatherDtmf('sub_action', '1', $this->subActionMenuKey($sub), $lang);
+                return $this->xml->response($verbs);
+            }
             return $this->showRenewal($state, $key);
         }
         if ($digits === '0') {
@@ -2079,7 +2368,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $this->save($state, 'sub_action', $key);
             return $this->xml->response([
                 $this->say('invalid_input', $lang),
-                $this->gatherDtmf('sub_action', '1', 'sub_action_menu', $lang),
+                $this->gatherDtmf('sub_action', '1', $this->subActionMenuKey($sub), $lang),
             ]);
         }
         return $this->goMainMenu($state, $key);
@@ -2650,6 +2939,9 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             'end' => (string)($data['end'] ?? ($first['end'] ?? '')),
             // Does the API want a card for this subscription? Absent = yes.
             'card_required' => !array_key_exists('card_required', $data) || (bool)$data['card_required'],
+            // A discount is spoken as its own line, not folded silently into
+            // the total the caller is asked to agree to.
+            'discount' => (string)($data['discount'] ?? ($first['discount'] ?? '')),
             'warnings' => $notes,
             'address' => '',
             'card' => '',
@@ -2927,10 +3219,14 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         foreach (array_values($usable) as $index => $card) {
             $lastFour = trim((string)($card['last_four'] ?? ''));
             $state['add_card_options'][] = ['id' => (int)$card['id'], 'last_four' => $lastFour];
+            // The brand is part of how a person recognises their card; a bare
+            // "ending in 4242" makes the caller guess.
             $key2 = $lastFour === '' ? 'add_card_item_plain' : 'add_card_item';
             $verbs[] = $this->say($key2, $lang, [
                 'number' => (string)($index + 1),
                 'card' => $lastFour,
+                'last_four' => $lastFour,
+                'brand' => $this->cardBrandName((string)($card['brand'] ?? '')),
             ]);
         }
         $verbs[] = $this->gatherDtmf('add_card', '1', 'add_card_menu', $lang);
@@ -3207,7 +3503,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if ((bool)$this->config->get('cards.require_cvv', false)) {
             $this->save($state, 'card_cvv', $key);
             return $this->xml->response([
-                $this->gatherCardDigits('card_cvv', 'card_cvv_prompt', $lang, '4', ['brand' => (string)($entry['brand'] ?? '')]),
+                $this->gatherCardDigits('card_cvv', $this->cvvPromptKey((string)($entry['brand'] ?? '')), $lang, '4', ['brand' => (string)($entry['brand'] ?? '')]),
             ]);
         }
         return $this->submitCard($state, $key);
@@ -3232,7 +3528,8 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         // 4 digits only for American Express.
         $lengths = $brand === 'amex' ? [4] : [3, 4];
         if (!in_array(strlen($cvv), $lengths, true)) {
-            return $this->cardRetry($state, $key, 'card_cvv', 'card_cvv_prompt', 'card_cvv_invalid');
+            $entry = is_array($state['card_entry'] ?? null) ? $state['card_entry'] : [];
+            return $this->cardRetry($state, $key, 'card_cvv', $this->cvvPromptKey((string)($entry['brand'] ?? '')), 'card_cvv_invalid');
         }
         $entry['cvv'] = $cvv;
         $state['card_entry'] = $entry;
@@ -3368,6 +3665,12 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             // charged.
             return $this->showRenewal($state, $key);
         }
+        if ($after === 'auto') {
+            // "Auto renew can't be turned on without a card": the card is on
+            // the account and, from here, on the subscription — then the change
+            // the caller asked for is finished, not abandoned.
+            return $this->finishAutoRenew($state, $key, $cardId, $storedLastFour);
+        }
         if ($after === 'add') {
             $quote = is_array($state['add_quote'] ?? null) ? $state['add_quote'] : [];
             if ($quote !== []) {
@@ -3378,6 +3681,36 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             return $this->goMainMenu($state, $key, 'card_added', ['card' => $storedLastFour]);
         }
         return $this->goMainMenu($state, $key, 'card_added', ['card' => $storedLastFour]);
+    }
+
+    /**
+     * After a card was added for "turn auto renew on": put it on the
+     * subscription, then run the change again through the same handler, so a
+     * second refusal is answered with the same words as the first.
+     * @param array<string,mixed> $state
+     */
+    private function finishAutoRenew(array $state, string $key, int $cardId, string $lastFour): string
+    {
+        $logFile = (string)$this->config->get('logging.ivr_log', 'ivr.log');
+        $customerId = (int)($state['customer_id'] ?? 0);
+        $subId = (int)($state['subscription_id'] ?? 0);
+        $token = (string)($state['session_token'] ?? '');
+        $pending = (string)($state['auto_pending'] ?? 'on');
+        $state['auto_pending'] = '';
+        if ($cardId > 0 && $subId > 0 && $token !== '') {
+            $res = $this->api->setSubscriptionCard($customerId, $subId, $cardId, $token);
+            if (!$res['ok']) {
+                $this->logger->warning($logFile, 'Card not put on the subscription', [
+                    'customer_id' => $customerId,
+                    'subscription_id' => $subId,
+                    'card_id' => $cardId,
+                    'last_four' => $lastFour,
+                    'status' => (int)$res['status'],
+                    'error_code' => (string)($res['error']['code'] ?? ''),
+                ]);
+            }
+        }
+        return $this->stepAutoMenu($state, $pending === 'off' ? '2' : '1', $key);
     }
 
     /** 13–19 digits with a valid Luhn check digit. */
@@ -3562,7 +3895,10 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $state['add_key'] = $idempotencyKey;
         }
         $body = $this->subscriptionBody($state);
+        $this->markCharge($state, $key, $idempotencyKey);
         $res = $this->api->createSubscription($customerId, $token, $idempotencyKey, $body);
+        $state['charge_in_flight'] = '';
+        $this->state->save($key, $state);
 
         // One retry with the SAME key on a timeout or while an earlier request
         // for this subscription is still being processed.
@@ -4079,17 +4415,34 @@ private function showAutoMenu(array $state, string $key): string
             return $this->transfer($state, $key);
         }
         // The API decides whether auto renew may change (ended/canceled plans
-        // and always-on Monthly plans say no). Do not offer what would fail.
+        // and always-on Monthly plans say no). Do not offer what would fail —
+        // and say which of the two reasons it is, because they need different
+        // answers from the caller.
         if ($this->canDo($sub, 'change_auto_renew') === false) {
-            return $this->blockedResponse($state, $key, 'auto_renew_not_allowed');
+            return $this->blockedResponse($state, $key, $this->autoRenewBlockedKey($sub));
         }
         $current = !empty($sub['auto_renew']) ? 'on' : 'off';
         $this->save($state, 'auto_menu', $key);
         $vars = ['status' => $current];
-        return $this->xml->response([
-            $this->say('auto_renew_current', $lang, $vars),
-            $this->gatherDtmf('auto_menu', '1', 'auto_renew_menu', $lang),
-        ]);
+        $verbs = [$this->say('auto_renew_current', $lang, $vars)];
+        // What it renews for, and when: already on the subscription.
+        $renewLine = $this->renewalLineVerb($sub, $lang);
+        if ($renewLine !== null) {
+            $verbs[] = $renewLine;
+        }
+        $verbs[] = $this->gatherDtmf('auto_menu', '1', 'auto_renew_menu', $lang);
+        return $this->xml->response($verbs);
+    }
+
+    /**
+     * Why auto renew cannot change here: the subscription has ended, or the
+     * plan renews by itself every month. "Cannot be changed" alone leaves the
+     * caller guessing which.
+     * @param array<string,mixed> $sub
+     */
+    private function autoRenewBlockedKey(array $sub): string
+    {
+        return $this->isEndedStatus((string)($sub['status'] ?? '')) ? 'auto_renew_ended' : 'auto_renew_required';
     }
 
     /** @param array<string,mixed> $state */
@@ -4118,7 +4471,29 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $message = (string)($res['error']['message'] ?? 'Please call our office.');
             // Always-on plans refuse the change; say so instead of "failed".
             if ($code === 'auto_renew_required' || $code === 'cannot_change') {
-                return $this->blockedResponse($state, $key, 'auto_renew_not_allowed');
+                return $this->blockedResponse($state, $key, 'auto_renew_required');
+            }
+            if (in_array($code, ['cannot_change_auto_renew', 'auto_renew_not_allowed', 'ended', 'subscription_ended'], true)) {
+                return $this->blockedResponse($state, $key, 'auto_renew_ended');
+            }
+            // No usable card on the subscription: take one, then come back and
+            // finish the change the caller asked for.
+            if ($code === 'card_required' && $this->cardEntryReady()) {
+                // Take the card, then finish the change — and say both, so the
+                // caller knows why a card is suddenly being asked for.
+                $state['auto_pending'] = $digits === '1' ? 'on' : 'off';
+                $state['card_entry'] = [];
+                $state['card_attempts'] = 0;
+                $state['card_after'] = 'auto';
+                $this->save($state, 'card_number', $key);
+                return $this->xml->response([
+                    $this->say('auto_renew_card_required', $lang),
+                    $this->say('auto_renew_card_lead', $lang),
+                    $this->gatherCardDigits('card_number', 'card_number_prompt', $lang),
+                ]);
+            }
+            if ($code === 'card_required') {
+                return $this->blockedResponse($state, $key, 'auto_renew_card_required');
             }
             if ($code === 'session_required') {
                 return $this->sessionExpired($state, $key);
@@ -4440,7 +4815,10 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
 
         // 4. Charge — one retry with the SAME key on a timeout or while another
         //    request for this renewal is still in progress.
+        $this->markCharge($state, $key, $idempotencyKey);
         $res = $this->api->renewSubscription($customerId, $subId, $token, $idempotencyKey, $expected);
+        $state['charge_in_flight'] = '';
+        $this->state->save($key, $state);
         $retries = max(0, (int)$this->config->get('renewal.retry_on_unknown_outcome', 1));
         $attempt = 0;
         while ($attempt < $retries) {
@@ -4887,6 +5265,11 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         } else {
             $verbs[] = $this->say('card_none_on_file', $lang);
         }
+        // An expired card is not offered for a charge, but it is not made
+        // invisible either: "where is my card?" has an answer.
+        if ($choices['expired'] > 0 && $this->scriptEntry('card_expired_noted', $lang) !== null) {
+            $verbs[] = $this->say('card_expired_noted', $lang);
+        }
         $state['card_options'] = $choices['cards'];
         $this->save($state, 'card_choose', $key);
         $verbs[] = $this->gatherDtmf('card_choose', '1', $this->cardChoosePrompt($choices['cards'] !== [], $lang), $lang, [
@@ -4903,7 +5286,14 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     private function savedCardChoices(array &$state): array
     {
         $usable = $this->usableCards($state);
-        return ['cards' => $usable['cards'], 'reason' => $usable['reason']];
+        $all = is_array($state['cards_cache'] ?? null) ? $state['cards_cache'] : [];
+        $expired = 0;
+        foreach ($all as $card) {
+            if (!empty($card['expired'])) {
+                $expired++;
+            }
+        }
+        return ['cards' => $usable['cards'], 'reason' => $usable['reason'], 'expired' => $expired];
     }
 
     /**
@@ -4925,6 +5315,16 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     }
 
     /** "Visa" / "Mastercard" / "American Express" / "card" */
+    /**
+     * The security code is 3 digits on the back, except on American Express
+     * where it is 4 on the front — so the words and the count match the card
+     * the caller is holding, and the prompt always says how to finish.
+     */
+    private function cvvPromptKey(string $brand): string
+    {
+        return strtolower($brand) === 'amex' ? 'card_cvv_prompt_amex' : 'card_cvv_prompt';
+    }
+
     private function cardBrandName(string $brand): string
     {
         return match (strtolower($brand)) {
@@ -5123,7 +5523,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ((bool)$this->config->get('cards.require_cvv', false)) {
             $this->save($state, 'card_cvv', $key);
             return $this->xml->response([
-                $this->gatherCardDigits('card_cvv', 'card_cvv_prompt', $lang, '4', ['brand' => (string)($entry['brand'] ?? '')]),
+                $this->gatherCardDigits('card_cvv', $this->cvvPromptKey((string)($entry['brand'] ?? '')), $lang, '4', ['brand' => (string)($entry['brand'] ?? '')]),
             ]);
         }
         return $this->submitCard($state, $key);
@@ -5478,10 +5878,68 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             'customer_id' => $customerId,
             'field' => $fieldName,
         ]);
+        // The phone number and the email are the identity every later call is
+        // verified with, so changing one is an account event: it goes in the
+        // admin log with the call id and the ANI, not only in the call log.
+        // (There is no API to tell the old address or number — the office is
+        // the one who can.)
+        if (in_array($field, ['email', 'phone'], true)) {
+            $mask = $field === 'email' ? $this->maskEmail($value) : $this->maskPhone($value);
+            $this->logger->warning(
+                (string)$this->config->get('logging.admin_log', 'admin.log'),
+                'SECURITY: contact detail changed from the phone',
+                [
+                    'customer_id' => $customerId,
+                    'field' => $fieldName,
+                    'new_value' => $mask,
+                    'ani' => (string)($state['ani'] ?? ''),
+                    'call_key' => substr((string)($state['_key'] ?? ''), 0, 12),
+                    'at' => gmdate('c'),
+                ]
+            );
+            $state['contact_changes'] = (int)($state['contact_changes'] ?? 0) + 1;
+        }
         // The account record changed: the cached copy is stale.
         unset($state['customer_detail']);
         $state['contact_draft'] = [];
-        return $this->showContactMenu($state, $key, $doneKey);
+        // Said out loud, so nobody believes a changed number is invisible.
+        $notice = in_array($field, ['email', 'phone'], true) ? 'contact_change_notice' : $doneKey;
+        return $this->showContactMenu($state, $key, $notice);
+    }
+
+    /** "d***d@example.com": enough for the office to recognise, not to reuse. */
+    private function maskEmail(string $email): string
+    {
+        [$user, $domain] = array_pad(explode('@', $email, 2), 2, '');
+        $first = mb_substr($user, 0, 1);
+        $last = $user === '' ? '' : mb_substr($user, -1);
+        return $first . '***' . $last . '@' . $domain;
+    }
+
+    /**
+     * "A charge is in the air right now." Written to state before the request
+     * leaves, so a call that drops mid-charge leaves a line the office can
+     * follow (idempotency key, step, who) instead of a silent half-order.
+     * @param array<string,mixed> $state
+     */
+    private function markCharge(array $state, string $key, string $idempotencyKey): void
+    {
+        $state['charge_in_flight'] = $idempotencyKey;
+        $this->state->save($key, $state);
+    }
+
+    /** The last four digits of a number, or "" when there is nothing to say. */
+    private function lastFour(string $number): string
+    {
+        $digits = (string)preg_replace('/\D/', '', $number);
+        return strlen($digits) >= 4 ? substr($digits, -4) : '';
+    }
+
+    /** "***-***-0100": the last four only, same as a card. */
+    private function maskPhone(string $phone): string
+    {
+        $digits = (string)preg_replace('/\D/', '', $phone);
+        return $digits === '' ? '***' : '***' . substr($digits, -4);
     }
 
     /** Lower-case, one @, a dot after it: anything else is not an address. */
@@ -5588,9 +6046,13 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
                 $this->logger->info($logFile, 'Signup refused: ZIP not served', ['zip' => $digits]);
                 $state['signup_zip_outside'] = $digits;
                 $this->save($state, 'callback_name', $key);
+                // "We'll call you back" names the number it will call, so the
+                // office never rings a line the caller did not expect.
                 return $this->xml->response([
                     $this->say('signup_zip_not_served', $lang, ['zip' => $digits]),
-                    $this->gatherSpeech('callback_name', 'callback_name_prompt', $lang),
+                    $this->gatherSpeech('callback_name', 'callback_name_prompt', $lang, [
+                        'last_four' => $this->lastFour((string)($state['ani'] ?? '')),
+                    ]),
                 ]);
             }
             $this->logger->warning($logFile, 'Could not read the zone for signup', [
@@ -5680,6 +6142,44 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     }
 
     /** @param array<string,mixed> $state */
+    /**
+     * "That plan is no longer available": say it, then read the list again.
+     * A vanished start week reads the weeks again; a vanished plan goes back
+     * to the plans (and from there to the weeks).
+     * @param array<string,mixed> $state
+     */
+    private function reReadSignupPlans(array $state, string $key, string $reasonKey): string
+    {
+        $lang = (string)$state['language'];
+        $verbs = [$this->say($reasonKey, $lang)];
+        $weeks = is_array($state['add_start_weeks'] ?? null) ? $state['add_start_weeks'] : [];
+        if ($reasonKey === 'start_week_not_offered' && $weeks !== []) {
+            $cap = max(0, (int)$this->config->get('subscription.max_start_weeks', 0));
+            if ($cap > 0) {
+                $weeks = array_slice($weeks, 0, min(8, $cap));
+            }
+            $verbs[] = $this->say('signup_start_header', $lang);
+            foreach (array_values($weeks) as $index => $week) {
+                $vars = ['number' => (string)($index + 1), 'date' => $this->fmtDate($week['date'])];
+                $verbs[] = $this->say($week['label'] !== '' ? 'add_start_item_named' : 'add_start_item', $lang, $vars);
+            }
+            $verbs[] = $this->gatherDtmf('signup_start', '1', 'signup_start_prompt', $lang);
+            $this->save($state, 'signup_start', $key);
+            return $this->xml->response($verbs);
+        }
+        $plans = is_array($state['add_plans'] ?? null) ? $state['add_plans'] : [];
+        if ($plans === []) {
+            return $this->startSignup($state, $key);
+        }
+        $verbs[] = $this->say('signup_plans_header', $lang);
+        foreach ($plans as $index => $plan) {
+            $verbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
+        }
+        $verbs[] = $this->gatherDtmf('signup_plan', '1', 'signup_plan_prompt', $lang);
+        $this->save($state, 'signup_plan', $key);
+        return $this->xml->response($verbs);
+    }
+
     private function showSignupPlans(array $state, string $key): string
     {
         $lang = (string)$state['language'];
@@ -5766,6 +6266,37 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $signup = is_array($state['signup'] ?? null) ? $state['signup'] : [];
         $signup['name'] = $name;
         $state['signup'] = $signup;
+        // The account is created under exactly this text, so it is read back
+        // before anything else is asked.
+        $this->save($state, 'signup_name_confirm', $key);
+        return $this->xml->response([
+            $this->say('signup_name_readback', $lang, ['name' => $name]),
+            $this->gatherDtmf('signup_name_confirm', '1', 'signup_name_confirm_prompt', $lang),
+        ]);
+    }
+
+    /** @param array<string,mixed> $state */
+    private function stepSignupNameConfirm(array $state, string $digits, string $key): string
+    {
+        $lang = (string)$state['language'];
+        $signup = is_array($state['signup'] ?? null) ? $state['signup'] : [];
+        if ($digits === '0') {
+            return $this->transfer($state, $key);
+        }
+        if ($digits === '2') {
+            $this->save($state, 'signup_name', $key);
+            return $this->xml->response([
+                $this->gatherSpeech('signup_name', 'signup_name_prompt', $lang),
+            ]);
+        }
+        if ($digits !== '1') {
+            $this->save($state, 'signup_name_confirm', $key);
+            return $this->xml->response([
+                $this->say('invalid_input', $lang),
+                $this->say('signup_name_readback', $lang, ['name' => (string)($signup['name'] ?? '')]),
+                $this->gatherDtmf('signup_name_confirm', '1', 'signup_name_confirm_prompt', $lang),
+            ]);
+        }
         $this->save($state, 'signup_phone', $key);
         return $this->xml->response([
             $this->gatherDtmf('signup_phone', '10', 'signup_phone_prompt', $lang),
@@ -5969,12 +6500,21 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         $res = $this->api->quote($body, null);
         if (!$res['ok']) {
+            $quoteCode = (string)($res['error']['code'] ?? '');
             $this->logger->warning($logFile, 'Signup quote failed', [
                 'status' => (int)$res['status'],
-                'error_code' => (string)($res['error']['code'] ?? ''),
+                'error_code' => $quoteCode,
             ]);
             if ($this->isRateLimited($res)) {
                 return $this->blockedResponse($state, $key, 'system_busy');
+            }
+            // The plan or the week is gone: read the list again rather than
+            // ending the call on an error the caller cannot act on.
+            if (in_array($quoteCode, ['plan_not_offered', 'plan_unavailable', 'plan_not_found', 'cycle_unavailable'], true)) {
+                return $this->reReadSignupPlans($state, $key, 'plan_not_offered');
+            }
+            if (in_array($quoteCode, ['start_week_not_offered', 'start_not_offered', 'start_unavailable'], true)) {
+                return $this->reReadSignupPlans($state, $key, 'start_week_not_offered');
             }
             return $this->blockedResponse($state, $key, 'signup_quote_failed');
         }
@@ -5982,7 +6522,16 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $state['signup_quote'] = $quote;
         $vars = $this->addQuoteVars($quote, $cycle);
         $vars['warnings'] = implode(' ', $res['warnings']);
-        $verbs[] = $this->say('signup_total', $lang, $vars);
+        // The dates are part of what the money buys, so they are read with the
+        // money — and a discount is never silent.
+        $verbs[] = $this->say($this->addDatesScript('signup_total', $quote), $lang, $vars);
+        $discount = (string)($quote['discount'] ?? '');
+        if ($discount !== '' && $this->moneyKey($discount) !== '' && $this->moneyKey($discount) !== '0') {
+            $verbs[] = $this->say('signup_discount_line', $lang, [
+                'discount' => $this->fmtMoney($discount),
+                'currency' => (string)($quote['currency'] ?? ''),
+            ]);
+        }
         $this->save($state, 'signup_terms', $key);
         $verbs[] = $this->gatherDtmf('signup_terms', '1', 'signup_terms_prompt', $lang);
         return $this->xml->response($verbs);
@@ -6043,7 +6592,10 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $state['callback_saved'] = true;
         $this->save($state, 'goodbye', $key);
         return $this->xml->response([
-            $this->say('callback_saved', $lang),
+            $this->say('callback_saved', $lang, [
+                'name' => $name,
+                'last_four' => $this->lastFour((string)($state['ani'] ?? '')),
+            ]),
             $this->say('goodbye', $lang),
             $this->xml->hangup(),
         ]);
@@ -6190,7 +6742,10 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $state['signup_key'] = $this->newIdempotencyKey((string)$this->config->get('signup.idempotency_key_prefix', 'ivr-signup'));
         }
         $idempotencyKey = (string)$state['signup_key'];
+        $this->markCharge($state, $key, $idempotencyKey);
         $res = $this->api->createSignup($body, $idempotencyKey);
+        $state['charge_in_flight'] = '';
+        $this->state->save($key, $state);
         $status = (int)$res['status'];
         $code = (string)($res['error']['code'] ?? '');
         $retries = max(0, (int)$this->config->get('subscription.retry_on_unknown_outcome', 1));
@@ -6211,6 +6766,20 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $code = (string)($res['error']['code'] ?? '');
         }
         $data = is_array($res['data']) ? $res['data'] : [];
+        // `complete: false` is a real answer, not a success: the order is not
+        // finished, and saying "you're all set" would be a lie.
+        if ($res['ok'] && array_key_exists('complete', $data) && !$data['complete']) {
+            $this->logger->warning($logFile, 'Signup received but not complete', [
+                'complete' => false,
+                'idempotency' => $idempotencyKey,
+            ]);
+            $this->save($state, 'goodbye', $key);
+            return $this->xml->response([
+                $this->say('signup_pending', $lang),
+                $this->say('transfer_to_office', $lang),
+                $this->transferNumberVerb(),
+            ]);
+        }
         if ($res['ok']) {
             $created = $this->listOfArrays($data['subscriptions'] ?? []);
             $order = $created[0] ?? $data;
@@ -6236,6 +6805,23 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         // A definite answer uses the key up; a new attempt needs a new one.
         if ($status >= 400 && $status < 500) {
             $state['signup_key'] = '';
+        }
+        if ($code === 'price_changed') {
+            // The total moved between the quote and the charge: read the new
+            // one and ask again. Nothing has been charged.
+            $tries = (int)($state['signup_price_tries'] ?? 0) + 1;
+            $state['signup_price_tries'] = $tries;
+            $this->logger->info($logFile, 'Signup price changed', [
+                'attempt' => $tries,
+                'idempotency' => $idempotencyKey,
+            ]);
+            if ($tries > max(1, (int)$this->config->get('subscription.max_price_changes', 2))) {
+                return $this->blockedResponse($state, $key, 'signup_price_changed_transfer');
+            }
+            return $this->showSignupQuote($state, $key, 'signup_price_changed', [
+                'price' => (string)($this->fmtMoney($res['error']['data']['total'] ?? '')),
+                'currency' => (string)($quote['currency'] ?? ''),
+            ]);
         }
         if ($code === 'customer_exists') {
             $this->logger->info($logFile, 'Signup refused: the customer already exists', [
@@ -6277,6 +6863,11 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             'error_code' => $code,
             'idempotency' => $idempotencyKey,
         ]);
+        // A timeout after the retry is an unknown outcome, not a failure: the
+        // order may exist. Say "do not try again", never "try again".
+        if ($status === 0 || $code === 'request_in_progress' || $code === 'timeout' || $code === 'unconfirmed') {
+            return $this->blockedResponse($state, $key, 'signup_unconfirmed');
+        }
         return $this->blockedResponse($state, $key, 'signup_failed');
     }
 

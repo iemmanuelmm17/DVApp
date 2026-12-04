@@ -1244,15 +1244,7 @@
   "cancel_office": {
     "en": {
       "type": "tts",
-      "text": "Cancelling a subscription is handled by our office, so it is recorded correctly and no further issue is sent. I will transfer you now."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "אפזאגן אן אבאנעמענט ווערט געטאן דורך אונזער אפיס, אז עס זאל ווערן ריכטיג פארשריבן. איך וועל אייך אריבערפירן."
-    },
-    "he": {
-      "type": "tts",
-      "text": "ביטול מנוי מתבצע דרך המשרד שלנו, כדי שיירשם כראוי. אעביר אותך כעת."
+      "text": "Cancelling a subscription is handled by our office, which can review your account with you. Nothing has been cancelled on this call. I will transfer you now."
     }
   },
   "renew_unconfirmed": {
@@ -1398,15 +1390,7 @@
   "add_card_item": {
     "en": {
       "type": "tts",
-      "text": "Card ending in {card}, press {number}."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "קארט וואס ענדיגט זיך מיט {card}, דריקט {number}."
-    },
-    "he": {
-      "type": "tts",
-      "text": "כרטיס המסתיים ב-{card}, לחץ {number}."
+      "text": "Press {number} for the {brand} ending in {last_four}."
     }
   },
   "add_card_item_plain": {
@@ -1636,15 +1620,7 @@
   "card_cvv_prompt": {
     "en": {
       "type": "tts",
-      "text": "Please key in the 3 digit security code from the back of the card. For American Express, the 4 digits on the front."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "ביטע קליקט איין די 3 ציפערדיקע זיכערהייט קאד פון דער הינטערזייט פון דער קארט. פאר אמעריקען עקספרעס, די 4 ציפערן פון דער פארזייט."
-    },
-    "he": {
-      "type": "tts",
-      "text": "נא להקליד את קוד האבטחה בן 3 הספרות מגב הכרטיס. לאמריקן אקספרס, 4 הספרות מהחזית."
+      "text": "Please key in the 3 digit security code from the back of the card, then press pound."
     }
   },
   "card_cvv_invalid": {
@@ -2466,11 +2442,7 @@
   "signup_total": {
     "en": {
       "type": "tts",
-      "text": "The total today is {price} {currency}. It covers {plan}."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "דער סה\"כ היינט איז {price} {currency}. עס דעקט {plan}."
+      "text": "The total today is {price} {currency}. It covers {plan}, from {start} to {end}."
     }
   },
   "signup_quote_failed": {
@@ -2748,13 +2720,13 @@
   "callback_name_prompt": {
     "en": {
       "type": "tts",
-      "text": "Please say your name, and our office will call you back at this number."
+      "text": "Please say your name, and our office will call you back at this number, ending in {last_four}."
     }
   },
   "callback_saved": {
     "en": {
       "type": "tts",
-      "text": "Thank you. Our office will call you back at the number you are calling from."
+      "text": "Thank you, {name}. I have your name and this number, ending in {last_four}. Our office will call you back when it opens in your area. Nothing has been charged."
     }
   },
   "add_gift_line": {
@@ -2779,6 +2751,186 @@
     "en": {
       "type": "tts",
       "text": "This subscription needs a card that works, so let's enter one now. Please have the card ready."
+    }
+  },
+  "verification_sms_failed_switch": {
+    "en": {
+      "type": "tts",
+      "text": "I couldn't send the text message, so I will send the code to the email on your account instead."
+    }
+  },
+  "verification_no_email": {
+    "en": {
+      "type": "tts",
+      "text": "I can't send a code to the phone on your account, and there is no email on file, so let me put you through to our office."
+    }
+  },
+  "verify_email_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Please spell the email address on your account, a letter at a time."
+    }
+  },
+  "verify_email_readback": {
+    "en": {
+      "type": "tts",
+      "text": "I have {email}. Is that right? Press 1 for yes, or 2 to spell it again."
+    }
+  },
+  "signup_price_changed": {
+    "en": {
+      "type": "tts",
+      "text": "The total has changed to {price} {currency}. Nothing has been charged yet."
+    }
+  },
+  "signup_pending": {
+    "en": {
+      "type": "tts",
+      "text": "Your order has been received, but it isn't finished yet. Nothing more will be charged on this call, and please don't place the order again. Our office will follow it up for you."
+    }
+  },
+  "signup_unconfirmed": {
+    "en": {
+      "type": "tts",
+      "text": "I couldn't confirm whether the order went through. Please don't try again. Our office will check before anything is charged."
+    }
+  },
+  "signup_name_readback": {
+    "en": {
+      "type": "tts",
+      "text": "I have the name {name}."
+    }
+  },
+  "signup_name_confirm_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press 1 if that is right, or 2 to say it again."
+    }
+  },
+  "plan_not_offered": {
+    "en": {
+      "type": "tts",
+      "text": "That plan is no longer available. Let me read the plans again."
+    }
+  },
+  "start_week_not_offered": {
+    "en": {
+      "type": "tts",
+      "text": "That start week is no longer available. Let me read the start weeks again."
+    }
+  },
+  "signup_discount_line": {
+    "en": {
+      "type": "tts",
+      "text": "That is after a {discount} {currency} discount."
+    }
+  },
+  "card_cvv_prompt_amex": {
+    "en": {
+      "type": "tts",
+      "text": "Please key in the 4 digit security code from the front of the card, then press pound."
+    }
+  },
+  "contact_change_notice": {
+    "en": {
+      "type": "tts",
+      "text": "I've saved that change, and our office will be told about it."
+    }
+  },
+  "auto_renew_required": {
+    "en": {
+      "type": "tts",
+      "text": "This subscription renews automatically every month, so auto renew can't be turned off."
+    }
+  },
+  "auto_renew_ended": {
+    "en": {
+      "type": "tts",
+      "text": "This subscription has ended, so auto renew can't be changed."
+    }
+  },
+  "auto_renew_card_required": {
+    "en": {
+      "type": "tts",
+      "text": "There is no card on this subscription that can be charged, so auto renew can't be turned on yet. Let's add a card first."
+    }
+  },
+  "auto_renew_card_lead": {
+    "en": {
+      "type": "tts",
+      "text": "Alright. Let's add the card, then I will turn auto renew on."
+    }
+  },
+  "auto_renew_price_line": {
+    "en": {
+      "type": "tts",
+      "text": "It renews on {date} for {price} {currency}."
+    }
+  },
+  "sub_action_menu_active": {
+    "en": {
+      "type": "tts",
+      "text": "What would you like to do with this subscription? Press 1 to hear what it includes. Press 2 to change the delivery address. Press 3 to change auto renew. Press 5 for the main menu, or 0 for our office."
+    }
+  },
+  "sub_action_renewal_line": {
+    "en": {
+      "type": "tts",
+      "text": "It renews on {date} for {price} {currency}."
+    }
+  },
+  "subscription_list_more_ended": {
+    "en": {
+      "type": "tts",
+      "text": "Press 9 to hear the subscriptions that have already ended."
+    }
+  },
+  "subscription_list_ended_header": {
+    "en": {
+      "type": "tts",
+      "text": "These subscriptions have ended."
+    }
+  },
+  "subscription_select_ended": {
+    "en": {
+      "type": "tts",
+      "text": "Press the number of the subscription you would like, press 9 for the ended ones, or press 0 for our office."
+    }
+  },
+  "verification_resend_limit": {
+    "en": {
+      "type": "tts",
+      "text": "I can't send another code on this call. Let me put you through to our office."
+    }
+  },
+  "card_list_item_expired": {
+    "en": {
+      "type": "tts",
+      "text": "Press {number} for the {brand} ending in {last_four}, which has expired."
+    }
+  },
+  "signup_total_start": {
+    "en": {
+      "type": "tts",
+      "text": "The total today is {price} {currency}. It covers {plan}, starting {start}."
+    }
+  },
+  "switch_person_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Press 8 to switch to a different person on this phone, or 0 for our office."
+    }
+  },
+  "signup_total_simple": {
+    "en": {
+      "type": "tts",
+      "text": "The total today is {price} {currency}. It covers {plan}."
+    }
+  },
+  "card_expired_noted": {
+    "en": {
+      "type": "tts",
+      "text": "One card on the account has expired, so it is not offered for a charge."
     }
   }
 }
