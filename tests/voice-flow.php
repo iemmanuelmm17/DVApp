@@ -1344,4 +1344,128 @@ check('inside the budget the menu still works', !hasForward($xml), $xml);
 check('and the start time is only set once', (int)($sim->state()['call_started'] ?? 0) <= time());
 
 
+// ===========================================================================
+// 27. One Gather, one thing said
+// A Gather whose body is several <Say> verbs is unplayable on a platform that
+// plays only the first verb of a Gather: the caller hears "These are the plans
+// in your area." and then nothing, and the plans never come. Every screen this
+// flow builds therefore has to put all of its words in one <Say> (or one
+// <Play>) per Gather.
+// ===========================================================================
+function gatherBodies(string $xml): array
+{
+    preg_match_all('#<Gather[^>]*>(.*?)</Gather>#s', $xml, $m);
+    return $m[1];
+}
+
+function verbCount(string $body): int
+{
+    preg_match_all('#<(?:Say|Play)\b#', $body, $m);
+    return count($m[0]);
+}
+
+/** No Gather in this response says its piece in more than one verb. */
+function oneVoicePerGather(string $name, string $xml): void
+{
+    $bodies = gatherBodies($xml);
+    $worst = 0;
+    $worstBody = '';
+    foreach ($bodies as $body) {
+        $n = verbCount($body);
+        if ($n > $worst) {
+            $worst = $n;
+            $worstBody = $body;
+        }
+    }
+    check($name, $bodies !== [] && $worst === 1, $worst . ' verbs: ' . substr($worstBody, 0, 200));
+}
+
+$sim = signupSim();
+$sim->dtmf('7');
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+// The plans screen: header, four plans and the prompt, all in one Gather.
+$xml = $sim->dtmf('11219');
+oneVoicePerGather('the plan list is said as one sentence, not four', $xml);
+check('and it still names every plan', substr_count(said($xml), 'dollars') === 4, said($xml));
+check('and ends with the question', str_ends_with(said($xml), 'Press the number of the plan you would like.'), said($xml));
+
+// The name read-back: read-back plus question in one Gather.
+$xml = $sim->dtmf('2');
+$xml = $sim->speech('David Klein');
+oneVoicePerGather('the name read-back and its question are said as one', $xml);
+check('the read-back is actually spoken, not just the question', str_contains(said($xml), 'David Klein'), said($xml));
+
+// The start-week list, when the install asks which week: same shape.
+$sim = signupSim(['subscription' => ['ask_start' => true]]);
+$sim->dtmf('7');
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->dtmf('11219');
+$xml = $sim->dtmf('2');
+oneVoicePerGather('the start-week list is said as one sentence, not four', $xml);
+check('and it names a week with its date', str_contains(said($xml), 'week of'), said($xml));
+check('and it ends with the week question', str_contains(said($xml), 'Press the number of the week'), said($xml));
+
+// And going back to the plans (9) rebuilds the same single sentence.
+$xml = $sim->dtmf('9');
+oneVoicePerGather('re-reading the plans is still one sentence', $xml);
+check('the re-read list is not empty', str_contains(said($xml), 'These are the plans in your area'), said($xml));
+
+// "Add a subscription" reads its list the same way.
+$sim = new Sim();
+$sim->dtmf('6');
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$xml = $sim->dtmf('11219');
+oneVoicePerGather('the add-a-subscription plan list is one sentence too', $xml);
+check('and it names the plans', str_contains(said($xml), 'dollars'), said($xml));
+
+// A script row with no text must never be played as silence.
+$sim = signupSim(['audio' => ['default_type' => 'tts']]);
+$scripts = (array)json_decode((string)file_get_contents(__DIR__ . '/../config/scripts.sample.json'), true);
+unset($scripts['signup_plans_header'], $scripts['add_plan_item'], $scripts['signup_plan_prompt']);
+$config = new Config(dv_merge_config(require __DIR__ . '/../config/config.sample.php', [
+    'deevoch_api' => ['base_url' => 'http://stub.invalid/v1', 'retry_readonly' => 0],
+    'state' => ['dir' => sys_get_temp_dir() . '/dvapp-test-state'],
+    'logging' => ['dir' => sys_get_temp_dir() . '/dvapp-test-logs', 'ivr_log' => 'ivr.log', 'error_log' => 'error.log', 'admin_log' => 'admin.log'],
+    'flow' => ['transfer_number' => '15550001111'],
+    'features' => ['add_subscription_enabled' => true, 'new_customer_signup_enabled' => true, 'card_taking_enabled' => true],
+    'cards' => ['allow_unencrypted_state' => true],
+    'signup' => ['enabled' => true],
+    'netsapiens' => ['require_call_id' => true, 'http_secret' => ''],
+]));
+$logger = new Logger($config);
+$api = new StubApi($config, $logger);
+$store = new StateStore($config);
+$flow = new Flow($config, $scripts, $api, $store, $logger, new Xml($config), new ZipLookup($config, $api, $logger));
+$key = StateStore::keyFromParams(['OrigCallID' => 'test-missing-keys']);
+$store->save($key, ['step' => 'signup_zip', 'language' => 'en', 'ani' => '7185550199']);
+$api->queue('zones/11219', StubApi::ok(zonePayload()));
+$xml = $flow->handle(['OrigCallID' => 'test-missing-keys', 'NmsAni' => '7185550199', 'Digits' => '11219']);
+check('a missing prompt key is read out, not dropped', str_contains(said($xml), 'signup_plans_header'), said($xml));
+oneVoicePerGather('and a screen of missing keys is still one verb', $xml);
+
+// A row with no text at all used to play an empty <Say>: nothing heard. The
+// caller must still hear the question, so the blank row falls back to the
+// plain line.
+$blank = (array)json_decode((string)file_get_contents(__DIR__ . '/../config/scripts.sample.json'), true);
+$blank['signup_plan_prompt']['yi'] = ['type' => 'tts', 'text' => ''];
+$config2 = new Config(dv_merge_config(require __DIR__ . '/../config/config.sample.php', [
+    'deevoch_api' => ['base_url' => 'http://stub.invalid/v1', 'retry_readonly' => 0],
+    'state' => ['dir' => sys_get_temp_dir() . '/dvapp-test-state'],
+    'logging' => ['dir' => sys_get_temp_dir() . '/dvapp-test-logs', 'ivr_log' => 'ivr.log', 'error_log' => 'error.log', 'admin_log' => 'admin.log'],
+    'features' => ['new_customer_signup_enabled' => true, 'card_taking_enabled' => true],
+    'cards' => ['allow_unencrypted_state' => true],
+    'signup' => ['enabled' => true],
+    'netsapiens' => ['require_call_id' => true, 'http_secret' => ''],
+]));
+$logger2 = new Logger($config2);
+$api2 = new StubApi($config2, $logger2);
+$store2 = new StateStore($config2);
+$flow2 = new Flow($config2, $blank, $api2, $store2, $logger2, new Xml($config2), new ZipLookup($config2, $api2, $logger2));
+$key2 = StateStore::keyFromParams(['OrigCallID' => 'test-blank-row']);
+$store2->save($key2, ['step' => 'signup_zip', 'language' => 'yi', 'ani' => '7185550199']);
+$api2->queue('zones/11219', StubApi::ok(zonePayload()));
+$xml = $flow2->handle(['OrigCallID' => 'test-blank-row', 'NmsAni' => '7185550199', 'Digits' => '11219']);
+check('a blank prompt row still asks the question', str_contains(said($xml), 'Press the number of the plan you would like.'), said($xml));
+oneVoicePerGather('and a screen with one blank row is still one verb', $xml);
+
 done();

@@ -161,6 +161,7 @@ final class Sim
             'OrigCallID' => $this->callId,
             'NmsAni' => '7185550199',
         ], $params));
+        $GLOBALS['dv_responses'][] = $xml;
         $this->turn = said($xml);
         // The greeting is played on its own turn and the caller-ID lookup runs
         // on the one it causes (flow.lookup_after_greeting). A real caller
@@ -171,6 +172,7 @@ final class Sim
                 'OrigCallID' => $this->callId,
                 'NmsAni' => '7185550199',
             ]);
+            $GLOBALS['dv_responses'][] = $xml;
             // A turn the caller only listens to still says something: keep it,
             // so a test can assert what was heard across the whole turn.
             $this->turn = trim($this->turn . ' ' . said($xml));
@@ -318,9 +320,56 @@ function ivr_log_since(int $offset): string
     return substr($all, $offset);
 }
 
+// Every response the suites produce, so the whole flow can be checked for the
+// one defect no single test would notice: a <Gather> that tries to say two
+// things at once. A platform that plays only the first verb of a Gather goes
+// silent on those screens, which on a live line is indistinguishable from "the
+// plans are not playing".
+$GLOBALS['dv_responses'] = [];
+
+/**
+ * The <Say>/<Play> verbs that sit directly inside each <Gather> of a response.
+ * @return list<list<string>> one list of verbs per Gather
+ */
+function gatherVerbs(string $xml): array
+{
+    preg_match_all('#<Gather[^>]*>(.*?)</Gather>#s', $xml, $m);
+    $out = [];
+    foreach ($m[1] as $body) {
+        preg_match_all('#<(?:Say|Play)\b#', $body, $v);
+        $out[] = $v[0];
+    }
+    return $out;
+}
+
+/** Count the <Say>/<Play> verbs of every Gather in every response recorded so far. */
+function checkEveryGatherSaysOneThing(): void
+{
+    $checked = 0;
+    foreach ((array)$GLOBALS['dv_responses'] as $xml) {
+        foreach (gatherVerbs((string)$xml) as $verbs) {
+            $checked++;
+            if (count($verbs) <= 1) {
+                continue;
+            }
+            $GLOBALS['dv_checks']++;
+            $GLOBALS['dv_failures']++;
+            echo 'FAIL a Gather says ' . count($verbs) . ' verbs, not one :: ' . substr((string)$xml, 0, 300) . "\n";
+            return;
+        }
+    }
+    // Suites that never build a response (the flow map, the admin simulator)
+    // have nothing to check: say so instead of passing or failing on nothing.
+    if ($checked === 0) {
+        return;
+    }
+    check('every Gather in the run says one thing, in one verb (' . $checked . ' gathers)', true);
+}
+
 /** Print the totals; exits non-zero when anything failed. */
 function done(): void
 {
+    checkEveryGatherSaysOneThing();
     $failed = (int)$GLOBALS['dv_failures'];
     echo "\n" . ($failed === 0 ? 'PASSED' : 'FAILED') . ' — ' . (int)$GLOBALS['dv_checks'] . ' checks, ' . $failed . " failed\n";
     if ($failed !== 0) {

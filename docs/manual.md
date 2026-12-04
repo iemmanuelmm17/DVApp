@@ -38,6 +38,25 @@ says so, and no cancel call exists to make.
 Every finding in `docs/flow-review.md` is applied; that document carries the
 evidence for each one, and this section is the operator's summary.
 
+### One screen, one sentence — 1.13.2 revision
+
+- **A list is said in one `<Say>`, not one `<Say>` per line.** The plan list
+  (header, every plan, *"Press the number of the plan you would like."*) used to
+  be built as four or five `<Say>` verbs inside a single `<Gather>`. A platform
+  that plays the first verb of a `<Gather>` and drops the rest then plays *"These
+  are the plans in your area."* and stops: the caller waits for plans that never
+  come. Signup, add-a-subscription and the start-week list all speak their list
+  now as **one** sentence in **one** verb. The same rule is applied to the two
+  other screens that read back and then asked: the name read-back and the
+  dictated-field prompt plus its "speak after the beep" hint.
+- **A blank line is no longer a silent line.** A script row with no text, a WAV
+  row with no file, and the plan-item fallbacks now say their fallback line
+  instead of playing an empty `<Say>`; a key the install does not have is still
+  read out as its own name and logged (`Prompt is missing from the scripts`).
+- **A test now guards the whole call**, not one screen: `tests/harness.php`
+  records every response a suite builds and `done()` fails the run if any
+  `<Gather>` anywhere contains more than one `<Say>`/`<Play>`.
+
 ### The first ten seconds — 1.13.1 revision
 
 - **A new call hears the language menu, and nothing else.** The greeting

@@ -174,6 +174,56 @@ final class Flow
         return null;
     }
 
+    /**
+     * The words of a script key, or '' when there are none to say.
+     *
+     * A row with no text (or an empty WAV slot) and a key the install does not
+     * have both used to be played as a blank <Say>: the caller heard nothing
+     * and the screen went silent. A missing key still reads its own name, which
+     * is a bug report, not silence, and is logged as such.
+     * @param array<string,string> $vars
+     */
+    private function scriptText(string $key, string $lang, array $vars = []): string
+    {
+        $logFile = (string)$this->config->get('logging.ivr_log', 'ivr.log');
+        $entry = $this->scriptEntry($key, $lang);
+        if ($entry === null || (string)($entry['type'] ?? '') === 'wav') {
+            if ($entry === null) {
+                $this->logger->warning($logFile, 'Prompt is missing from the scripts', [
+                    'key' => $key,
+                    'language' => $this->spokenLanguage($key, $lang),
+                ]);
+            }
+            // Nothing to say: a missing key reads its own name (that is a bug
+            // report, not silence) and a WAV row is spoken by the caller as a
+            // <Play> instead.
+            return $entry === null ? trim($this->renderText($key, $vars)) : '';
+        }
+        $text = trim($this->renderText((string)($entry['text'] ?? ''), $vars));
+        if ($text !== '') {
+            return $text;
+        }
+        // A translated row saved with no text is a mistake, not an instruction
+        // to stop talking: English is understood better than a missing
+        // sentence, and a missing one is noticed in this log.
+        $en = $this->scripts[$key]['en'] ?? null;
+        if (is_array($en) && (string)($en['type'] ?? '') !== 'wav') {
+            $fallback = trim($this->renderText((string)($en['text'] ?? ''), $vars));
+            if ($fallback !== '') {
+                $this->logger->warning($logFile, 'Prompt is blank in this language: reading English', [
+                    'key' => $key,
+                    'language' => (string)$lang,
+                ]);
+                return $fallback;
+            }
+        }
+        $this->logger->warning($logFile, 'Prompt is missing from the scripts', [
+            'key' => $key,
+            'language' => (string)$lang,
+        ]);
+        return trim($this->renderText($key, $vars));
+    }
+
     /** @param array<string,string> $vars */
     private function renderText(string $template, array $vars): string
     {
@@ -224,18 +274,29 @@ final class Flow
                 'key' => $key,
                 'language' => $lang,
             ]);
-            $text = $this->renderText($key, $vars);
-            return $this->xml->say(
+        }
+        $type = (string)($entry['type'] ?? $this->config->get('audio.default_type', 'tts'));
+        if ($type === 'wav') {
+            $file = (string)($entry['file'] ?? '');
+            if ($file !== '') {
+                return $this->xml->play($this->xml->wavUrl($file));
+            }
+            // A WAV row whose file is missing or blank says nothing; a blank
+            // <Play> is dead air, so fall through to the key's text if it has
+            // one, and say nothing at all if it does not.
+            $text = $this->scriptText($key, $lang, $vars);
+            return $text === '' ? '' : $this->xml->say(
                 $text,
                 $this->config->ttsLanguageFor($lang),
                 $this->config->voiceFor($lang)
             );
         }
-        $type = (string)($entry['type'] ?? $this->config->get('audio.default_type', 'tts'));
-        if ($type === 'wav' && !empty($entry['file'])) {
-            return $this->xml->play($this->xml->wavUrl((string)$entry['file']));
+        // A row saved with no text falls back to English, then to its key, so a
+        // screen never plays a blank <Say>.
+        $text = $this->scriptText($key, $lang, $vars);
+        if ($text === '') {
+            return '';
         }
-        $text = $this->renderText((string)($entry['text'] ?? $key), $vars);
         // Voice and language come from config only: the language row wins, and
         // an empty value there falls through to audio.tts_default_*.
         // Values left over in a script entry are ignored on purpose.
@@ -261,10 +322,134 @@ final class Flow
     }
 
     /**
+     * A screen made of several script lines, spoken as one.
+     *
+     * A list of plans (header, one line per plan, the "press the number"
+     * prompt) inside a single Gather is one thing said to the caller, not four:
+     * a platform that plays the first verb of a Gather and treats the rest as
+     * unreachable hears only the header, and the caller waits for a plan list
+     * that never comes. Joining the lines into one Say also gives TTS the
+     * whole sentence to phrase, instead of four clipped fragments.
+     *
+     * Lines keep their own language row, so a list with an untranslated item
+     * still reads the item in English; a run of consecutive lines in the same
+     * (effective) language becomes one Say, and a WAV row stays its own Play.
+     *
+     * @param list<array{key:string,vars:array<string,string>}> $lines
+     */
+    private function sayLines(array $lines, string $lang): string
+    {
+        $verbs = [];
+        $run = '';
+        $runLang = '';
+        // <Say> requires its language; a run is only ever started with one.
+        foreach ($lines as $line) {
+            $key = (string)($line['key'] ?? '');
+            $vars = (array)($line['vars'] ?? []);
+            $entry = $this->scriptEntry($key, $lang);
+            $spoken = $this->spokenLanguage($key, $lang);
+            if ($entry !== null && (string)($entry['type'] ?? '') === 'wav' && !empty($entry['file'])) {
+                // A recorded line cannot be merged into text: close the text
+                // run and let the WAV play on its own.
+                if ($run !== '') {
+                    $verbs[] = $this->xml->say($run, $this->config->ttsLanguageFor($runLang), $this->config->voiceFor($runLang));
+                    $run = '';
+                }
+                $verbs[] = $this->xml->play($this->xml->wavUrl((string)$entry['file']));
+                continue;
+            }
+            $text = $this->scriptText($key, $lang, $vars);
+            if ($text === '') {
+                continue;
+            }
+            if ($spoken !== $runLang && $run !== '') {
+                $verbs[] = $this->xml->say($run, $this->config->ttsLanguageFor($runLang), $this->config->voiceFor($runLang));
+                $run = '';
+            }
+            $runLang = $spoken;
+            // A space between lines: every script line already ends in its own
+            // punctuation, so a sentence break is not added twice.
+            $run = $run === '' ? $text : rtrim($run) . ' ' . $text;
+        }
+        if ($run !== '') {
+            $verbs[] = $this->xml->say($run, $this->config->ttsLanguageFor($runLang), $this->config->voiceFor($runLang));
+        }
+        return implode('', $verbs);
+    }
+
+    /**
+     * A list screen as one spoken sentence: header, one line per item, prompt.
+     * @param list<array<string,mixed>> $items
+     * @param array{header:string,item:string,named:string,prompt:string} $keys
+     */
+    private function listLines(array $items, array $keys, callable $vars, string $lang): string
+    {
+        $lines = [['key' => $keys['header'], 'vars' => []]];
+        foreach (array_values($items) as $index => $item) {
+            $itemVars = $vars($item, $index);
+            $named = (string)($itemVars['label'] ?? '') !== '';
+            $lines[] = ['key' => $named ? $keys['named'] : $keys['item'], 'vars' => $itemVars];
+        }
+        $lines[] = ['key' => $keys['prompt'], 'vars' => []];
+        return $this->sayLines($lines, $lang);
+    }
+
+    /**
+     * The start weeks as one spoken list: header, a line per week, the prompt.
+     * @param list<array<string,mixed>> $weeks
+     */
+    private function startWeekLines(array $weeks, string $lang, string $headerKey = 'signup_start_header', string $promptKey = 'signup_start_prompt'): string
+    {
+        return $this->listLines($weeks, [
+            'header' => $headerKey,
+            'item' => 'add_start_item',
+            'named' => 'add_start_item_named',
+            'prompt' => $promptKey,
+        ], function (array $week, int $index): array {
+            return [
+                'number' => (string)($index + 1),
+                'date' => $this->fmtDate((string)($week['date'] ?? '')),
+                'label' => (string)($week['label'] ?? ''),
+            ];
+        }, $lang);
+    }
+
+    /**
+     * The cycles a zone sells, as one spoken list. Shared by signup and by
+     * "add a subscription", so the two can never read the list differently.
+     * @param list<array<string,mixed>> $plans
+     */
+    private function planLines(array $plans, string $headerKey, string $promptKey, string $lang): string
+    {
+        $lines = [['key' => $headerKey, 'vars' => []]];
+        foreach (array_values($plans) as $index => $plan) {
+            $lines[] = [
+                'key' => $this->planItemVerb($plan, $index + 1, $lang),
+                'vars' => $this->planVars($plan, $index + 1),
+            ];
+        }
+        $lines[] = ['key' => $promptKey, 'vars' => []];
+        return $this->sayLines($lines, $lang);
+    }
+
+    /**
      * @param array<string,string> $vars
      * @param array<string,string> $attrOverrides
      */
     private function gatherDtmf(string $step, string $numDigits, string $promptKey, string $lang, array $vars = [], array $extra = [], array $attrOverrides = []): string
+    {
+        $attrs = $this->gatherAttrs($step, $numDigits, $lang, $attrOverrides);
+        return $this->xml->gather($this->xml->actionUrl($step, $extra), $attrs, $this->say($promptKey, $lang, $vars));
+    }
+
+    /**
+     * The attributes every Gather of this flow is built with. A list screen
+     * that says several lines and then gathers to a step reuses this, so it
+     * can never drift from the single-prompt gathers beside it.
+     * @param array<string,string> $attrOverrides
+     * @return array<string,string>
+     */
+    private function gatherAttrs(string $step, string $numDigits, string $lang, array $attrOverrides = []): array
     {
         // A one-key gather is a menu, and menus also listen for words. Anything
         // longer (a code, a ZIP, a card number) stays keypad-only: speech is
@@ -291,7 +476,7 @@ final class Flow
         if (is_array($noBargeIn) && in_array($step, array_map('strval', $noBargeIn), true)) {
             $attrs['bargein'] = 'false';
         }
-        return $this->xml->gather($this->xml->actionUrl($step, $extra), $attrs, $this->say($promptKey, $lang, $vars));
+        return $attrs;
     }
 
     /**
@@ -367,10 +552,13 @@ final class Flow
         // The "speak after the beep" hint is a script like every other prompt:
         // inline English here was read by the Yiddish/Hebrew voice on every
         // dictated field, which is exactly what spokenLanguage() prevents.
-        $inner = $this->say($promptKey, $lang, $vars)
-            . ($this->scriptEntry('speak_after_beep', $lang) !== null
-                ? $this->say('speak_after_beep', $lang)
-                : '');
+        // Prompt and hint in one <Say>: a Gather whose second verb is never
+        // reached tells the caller nothing at all.
+        $lines = [['key' => $promptKey, 'vars' => $vars]];
+        if ($this->scriptEntry('speak_after_beep', $lang) !== null) {
+            $lines[] = ['key' => 'speak_after_beep', 'vars' => []];
+        }
+        $inner = $this->sayLines($lines, $lang);
         return $this->xml->gather($this->xml->actionUrl($step), $attrs, $inner);
     }
 
@@ -3048,11 +3236,13 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if ($city !== '' && $zoneState !== '') {
             $verbs[] = $this->say('address_zip_found', $lang, ['zip' => $digits, 'city' => $city, 'state' => $zoneState]);
         }
-        $verbs[] = $this->say('add_plans_header', $lang);
-        foreach ($plans as $index => $plan) {
-            $verbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
-        }
-        $verbs[] = $this->gatherDtmf('add_plan', '1', 'add_plan_prompt', $lang);
+        $verbs[] = $this->xml->gather(
+            $this->xml->actionUrl('add_plan'),
+            $this->gatherAttrs('add_plan', '1', $lang, [
+                'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+            ]),
+            $this->planLines($plans, 'add_plans_header', 'add_plan_prompt', $lang)
+        );
         $this->save($state, 'add_plan', $key);
         return $this->xml->response($verbs);
     }
@@ -3227,12 +3417,13 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             // 8 weeks is all the keypad has room for beside 9 and 0.
             $weeks = array_slice($weeks, 0, min(8, $cap));
         }
-        $verbs = [$this->say('add_start_header', $lang)];
-        foreach (array_values($weeks) as $index => $week) {
-            $vars = ['number' => (string)($index + 1), 'date' => $this->fmtDate($week['date'])];
-            $verbs[] = $this->say($week['label'] !== '' ? 'add_start_item_named' : 'add_start_item', $lang, $vars);
-        }
-        $verbs[] = $this->gatherDtmf('add_start', '1', 'add_start_prompt', $lang);
+        $verbs = [$this->xml->gather(
+            $this->xml->actionUrl('add_start'),
+            $this->gatherAttrs('add_start', '1', $lang, [
+                'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+            ]),
+            $this->startWeekLines($weeks, $lang, 'add_start_header', 'add_start_prompt')
+        )];
         $this->save($state, 'add_start', $key);
         return $this->xml->response($verbs);
     }
@@ -3304,11 +3495,13 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if ($plans === []) {
             return $this->showAddZip($state, $key);
         }
-        $verbs = [$this->say('add_plans_header', $lang)];
-        foreach ($plans as $index => $plan) {
-            $verbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
-        }
-        $verbs[] = $this->gatherDtmf('add_plan', '1', 'add_plan_prompt', $lang);
+        $verbs = [$this->xml->gather(
+            $this->xml->actionUrl('add_plan'),
+            $this->gatherAttrs('add_plan', '1', $lang, [
+                'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+            ]),
+            $this->planLines($plans, 'add_plans_header', 'add_plan_prompt', $lang)
+        )];
         $this->save($state, 'add_plan', $key);
         return $this->xml->response($verbs);
     }
@@ -6992,20 +7185,13 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($city !== '' && $zoneState !== '') {
             $verbs[] = $this->say('address_zip_found', $lang, ['zip' => $digits, 'city' => $city, 'state' => $zoneState]);
         }
-        $gatherVerbs = [$this->say('signup_plans_header', $lang)];
-        foreach ($plans as $index => $plan) {
-            $gatherVerbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
-        }
-        $gatherVerbs[] = $this->say('signup_plan_prompt', $lang);
+        // One <Say> for the whole screen: header, every plan, the prompt.
         $verbs[] = $this->xml->gather(
             $this->xml->actionUrl('signup_plan'),
-            [
-                'numDigits' => '1',
-                'input' => $this->menuInput(),
+            $this->gatherAttrs('signup_plan', '1', $lang, [
                 'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
-                'digitEndTimeout' => $this->digitEndTimeout('1'),
-            ],
-            implode('', $gatherVerbs)
+            ]),
+            $this->planLines($plans, 'signup_plans_header', 'signup_plan_prompt', $lang)
         );
         $this->save($state, 'signup_plan', $key);
         return $this->xml->response($verbs);
@@ -7090,12 +7276,13 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             if ($cap > 0) {
                 $weeks = array_slice($weeks, 0, min(8, $cap));
             }
-            $verbs[] = $this->say('signup_start_header', $lang);
-            foreach (array_values($weeks) as $index => $week) {
-                $vars = ['number' => (string)($index + 1), 'date' => $this->fmtDate($week['date'])];
-                $verbs[] = $this->say($week['label'] !== '' ? 'add_start_item_named' : 'add_start_item', $lang, $vars);
-            }
-            $verbs[] = $this->gatherDtmf('signup_start', '1', 'signup_start_prompt', $lang);
+            $verbs[] = $this->xml->gather(
+                $this->xml->actionUrl('signup_start'),
+                $this->gatherAttrs('signup_start', '1', $lang, [
+                    'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+                ]),
+                $this->startWeekLines($weeks, $lang)
+            );
             $this->save($state, 'signup_start', $key);
             return $this->xml->response($verbs);
         }
@@ -7103,11 +7290,13 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($plans === []) {
             return $this->startSignup($state, $key);
         }
-        $verbs[] = $this->say('signup_plans_header', $lang);
-        foreach ($plans as $index => $plan) {
-            $verbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
-        }
-        $verbs[] = $this->gatherDtmf('signup_plan', '1', 'signup_plan_prompt', $lang);
+        $verbs[] = $this->xml->gather(
+            $this->xml->actionUrl('signup_plan'),
+            $this->gatherAttrs('signup_plan', '1', $lang, [
+                'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+            ]),
+            $this->planLines($plans, 'signup_plans_header', 'signup_plan_prompt', $lang)
+        );
         $this->save($state, 'signup_plan', $key);
         return $this->xml->response($verbs);
     }
@@ -7119,20 +7308,13 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($plans === []) {
             return $this->startSignup($state, $key);
         }
-        $gatherVerbs = [$this->say('signup_plans_header', $lang)];
-        foreach ($plans as $index => $plan) {
-            $gatherVerbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
-        }
-        $gatherVerbs[] = $this->say('signup_plan_prompt', $lang);
+        // One <Say> for the whole screen: header, every plan, the prompt.
         $verbs[] = $this->xml->gather(
             $this->xml->actionUrl('signup_plan'),
-            [
-                'numDigits' => '1',
-                'input' => $this->menuInput(),
+            $this->gatherAttrs('signup_plan', '1', $lang, [
                 'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
-                'digitEndTimeout' => $this->digitEndTimeout('1'),
-            ],
-            implode('', $gatherVerbs)
+            ]),
+            $this->planLines($plans, 'signup_plans_header', 'signup_plan_prompt', $lang)
         );
         $this->save($state, 'signup_plan', $key);
         return $this->xml->response($verbs);
@@ -7151,14 +7333,16 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($cap > 0) {
             $weeks = array_slice($weeks, 0, min(8, $cap));
         }
-        $verbs = [$this->say('signup_start_header', $lang)];
-        foreach (array_values($weeks) as $index => $week) {
-            $vars = ['number' => (string)($index + 1), 'date' => $this->fmtDate($week['date'])];
-            $verbs[] = $this->say($week['label'] !== '' ? 'add_start_item_named' : 'add_start_item', $lang, $vars);
-        }
-        $verbs[] = $this->gatherDtmf('signup_start', '1', 'signup_start_prompt', $lang);
         $this->save($state, 'signup_start', $key);
-        return $this->xml->response($verbs);
+        return $this->xml->response([
+            $this->xml->gather(
+                $this->xml->actionUrl('signup_start'),
+                $this->gatherAttrs('signup_start', '1', $lang, [
+                    'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+                ]),
+                $this->startWeekLines($weeks, $lang)
+            ),
+        ]);
     }
 
     /** @param array<string,mixed> $state */
@@ -7211,15 +7395,20 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         // The account is created under exactly this text, so it is read back
         // before anything else is asked.
         $this->save($state, 'signup_name_confirm', $key);
-        $inner = $this->say('signup_name_readback', $lang, ['name' => $name])
-            . $this->say('signup_name_confirm_prompt', $lang);
+        // Read back and question are one sentence in one <Say>: two verbs in
+        // one Gather is how a read-back goes unspoken.
+        $inner = $this->sayLines([
+            ['key' => 'signup_name_readback', 'vars' => ['name' => $name]],
+            ['key' => 'signup_name_confirm_prompt', 'vars' => []],
+        ], $lang);
         return $this->xml->response([
-            $this->xml->gather($this->xml->actionUrl('signup_name_confirm'), [
-                'numDigits' => '1',
-                'input' => $this->menuInput(),
-                'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
-                'digitEndTimeout' => $this->digitEndTimeout('1'),
-            ], $inner),
+            $this->xml->gather(
+                $this->xml->actionUrl('signup_name_confirm'),
+                $this->gatherAttrs('signup_name_confirm', '1', $lang, [
+                    'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+                ]),
+                $inner
+            ),
         ]);
     }
 
