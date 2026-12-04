@@ -6458,11 +6458,21 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($city !== '' && $zoneState !== '') {
             $verbs[] = $this->say('address_zip_found', $lang, ['zip' => $digits, 'city' => $city, 'state' => $zoneState]);
         }
-        $verbs[] = $this->say('signup_plans_header', $lang);
+        $gatherVerbs = [$this->say('signup_plans_header', $lang)];
         foreach ($plans as $index => $plan) {
-            $verbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
+            $gatherVerbs[] = $this->say($this->planItemVerb($plan, $index + 1, $lang), $lang, $this->planVars($plan, $index + 1));
         }
-        $verbs[] = $this->gatherDtmf('signup_plan', '1', 'signup_plan_prompt', $lang);
+        $gatherVerbs[] = $this->say('signup_plan_prompt', $lang);
+        $verbs[] = $this->xml->gather(
+            $this->xml->actionUrl('signup_plan'),
+            [
+                'numDigits' => '1',
+                'input' => $this->menuInput(),
+                'timeout' => (string)$this->config->get('gather.timeout_seconds', '8'),
+                'digitEndTimeout' => $this->digitEndTimeout('1'),
+            ],
+            implode('', $gatherVerbs)
+        );
         $this->save($state, 'signup_plan', $key);
         return $this->xml->response($verbs);
     }
