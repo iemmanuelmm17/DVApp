@@ -167,43 +167,19 @@ final class Flow
     /** @param array<string,string> $vars */
     private function renderText(string $template, array $vars): string
     {
-        $map = [];
-        foreach ($vars as $k => $v) {
-            $value = (string)$v;
-            // "399 USD" is not speech: a caller should hear "399 dollars".
-            if ($k === 'currency') {
-                $value = $this->spokenCurrency($value);
-            }
-            // A card's last four is a label, not a number: 4242 is "4 2 4 2".
-            if (in_array($k, ['last_four', 'last4'], true) || ($k === 'card' && preg_match('/^\d{2,6}$/', $value) === 1)) {
-                $value = $this->speakDigits($value);
-            }
-            $map['{' . $k . '}'] = $value;
-        }
-        return strtr($template, $map);
+        return FlowFormatter::renderText($template, $vars);
     }
 
     /** USD -> "dollars", ILS -> "shekels": what a person says out loud. */
     private function spokenCurrency(string $code): string
     {
-        $name = match (strtoupper(trim($code))) {
-            'USD' => 'dollars',
-            'ILS' => 'shekels',
-            'EUR' => 'euros',
-            'GBP' => 'pounds',
-            'CAD' => 'Canadian dollars',
-            'AUD' => 'Australian dollars',
-            'ZAR' => 'rand',
-            default => '',
-        };
-        return $name !== '' ? $name : $code;
+        return FlowFormatter::spokenCurrency($code);
     }
 
     /** "4242" -> "4 2 4 2" */
     private function speakDigits(string $value): string
     {
-        $digits = (string)preg_replace('/\D/', '', $value);
-        return $digits === '' ? $value : implode(' ', str_split($digits));
+        return FlowFormatter::speakDigits($value);
     }
 
     /**
@@ -383,9 +359,7 @@ final class Flow
     /** "Change My Address." -> "change my address" */
     private function normaliseSpeech(string $speech): string
     {
-        $text = mb_strtolower(trim($speech));
-        $text = preg_replace('/[^\p{L}\p{N}\s]+/u', ' ', $text) ?? $text;
-        return trim(preg_replace('/\s+/u', ' ', $text) ?? $text);
+        return SpeechHelper::normaliseSpeech($speech);
     }
 
     /**
@@ -419,12 +393,7 @@ final class Flow
     /** Whole-word (or whole-phrase) match, so "card" never matches "cardigan". */
     private function saidPhrase(string $text, string $phrase): bool
     {
-        $phrase = $this->normaliseSpeech($phrase);
-        if ($phrase === '') {
-            return false;
-        }
-        $pattern = '/\b' . str_replace(' ', '\s+', preg_quote($phrase, '/')) . '\b/u';
-        return preg_match($pattern, $text) === 1;
+        return SpeechHelper::saidPhrase($text, $phrase);
     }
 
     /**
@@ -502,33 +471,17 @@ final class Flow
 
     private function fmtDate(string $date): string
     {
-        $ts = strtotime($date);
-        return $ts === false ? $date : date('F j, Y', $ts);
+        return FlowFormatter::fmtDate($date);
     }
 
     private function fmtMoney(mixed $amount): string
     {
-        if (!is_numeric($amount)) {
-            return (string)$amount;
-        }
-        $value = (float)$amount;
-        // "399" reads as three hundred ninety-nine; "399.00" reads as a
-        // currency code to some engines and as two extra words to the caller.
-        return abs($value - round($value)) < 0.005
-            ? number_format($value, 0)
-            : number_format($value, 2);
+        return FlowFormatter::fmtMoney($amount);
     }
 
     private function fmtAddress(array $delivery): string
     {
-        $parts = array_filter([
-            (string)($delivery['address_line_1'] ?? ''),
-            (string)($delivery['address_line_2'] ?? ''),
-            (string)($delivery['city'] ?? ''),
-            (string)($delivery['state'] ?? ''),
-            (string)($delivery['zip'] ?? ''),
-        ], static fn (string $s): bool => trim($s) !== '');
-        return implode(', ', $parts);
+        return FlowFormatter::fmtAddress($delivery);
     }
 
     // -- Terminal actions --------------------------------------------------

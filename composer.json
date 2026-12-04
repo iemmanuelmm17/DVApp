@@ -1,0 +1,17 @@
+{
+    "name": "iemmanuelmm17/dvapp",
+    "description": "NetSapiens Web Responder IVR and Admin Dashboard for Dee Voch",
+    "type": "project",
+    "require": {
+        "php": ">=8.2"
+    },
+    "scripts": {
+        "lint": "php -r \"foreach (glob('{src,public,tools,tests}/*.php', GLOB_BRACE) as \\$f) { passthru('php -l ' . escapeshellarg(\\$f), \\$c); if (\\$c !== 0) exit(\\$c); }\"",
+        "test": [
+            "php tests/unit.php",
+            "php tests/regression.php",
+            "php tests/add-flow.php",
+            "php tests/voice-flow.php"
+        ]
+    }
+}
