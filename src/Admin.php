@@ -140,6 +140,7 @@ final class Admin
             . '<body><h1>DVApp — ' . $this->esc($title) . '</h1>'
             . '<nav><a href="index.php">Dashboard</a>'
             . '<a href="index.php?page=logs">Logs</a><a href="index.php?page=scripts">Scripts</a>'
+            . '<a href="index.php?page=prompts">Prompt settings</a>'
             . '<a href="index.php?page=flow">Call flow</a>'
             . '<a href="index.php?page=simulate">Call simulator</a>'
             . '<form method="post" action="index.php?page=logout" style="display:inline"><input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '"><button type="submit">Logout' . $user . '</button></form></nav><hr>'
@@ -258,6 +259,7 @@ final class Admin
         return match ($page) {
             'logs' => $this->logsPage(),
             'scripts' => $this->scriptsPage($method),
+            'prompts' => $this->promptsPage($method),
             'flow' => $this->flowPage(),
             'simulate' => $this->simulatePage($method),
             'cleanup' => $this->cleanupPage($method),
@@ -587,6 +589,289 @@ final class Admin
             . ($error !== '' ? '<p><strong>' . $this->esc($error) . '</strong></p>' : '');
 
         return $this->layout('Scripts', $flash . $uploadForm . $editor);
+    }
+
+    /**
+     * Per-prompt settings: how each screen listens, how patient it is, where a
+     * caller goes when that patience runs out, and what it says when the answer
+     * is wrong.
+     *
+     * Every row is one prompt. A field left blank means "use the built-in
+     * default", so an install that never opens this page behaves exactly as it
+     * did before the page existed. Saving writes config/ivr.json — data, read
+     * by PromptSettings, never generated as PHP.
+     */
+    private function promptsPage(string $method): string
+    {
+        $message = '';
+        $error = '';
+
+        if ($method === 'POST') {
+            if (!$this->auth->csrfValid((string)($_POST['csrf'] ?? ''))) {
+                $error = 'Invalid CSRF token.';
+            } else {
+                [$ok, $msg] = $this->savePromptSettingsFromPost();
+                if ($ok) {
+                    $message = $msg;
+                } else {
+                    $error = $msg;
+                }
+            }
+        }
+
+        // Every prompt the flow knows, in the order the flow numbers them.
+        $steps = Flow::steps();
+        $settings = $this->config->prompts();
+        $wavNames = [];
+        foreach ((array)glob(rtrim((string)$this->config->get('audio.upload_dir', __DIR__ . '/../public/audio'), '/\\') . DIRECTORY_SEPARATOR . '*.wav') as $file) {
+            $wavNames[] = basename((string)$file);
+        }
+        sort($wavNames);
+
+        // Script keys an operator can use as an error prompt: one per row, so
+        // a WAV error line is a choice and not a guess.
+        $scriptKeys = array_keys($this->scripts);
+        sort($scriptKeys);
+
+        // Which script key each step gathers with.
+        $promptKeyFor = self::promptKeysByStep();
+
+        $rows = '';
+        $configured = 0;
+        foreach ($steps as $key => $label) {
+            $key = (string)$key;
+            $own = $settings->for($key);
+            $isSet = $own !== [];
+            if ($isSet) {
+                $configured++;
+            }
+            $mode = (string)($own['mode'] ?? '');
+            $modeSelect = '<select name="set[' . $this->esc($key) . '][mode]">'
+                . '<option value=""' . ($mode === '' ? ' selected' : '') . '>default</option>';
+            foreach (PromptSettings::MODES as $value => $text) {
+                $modeSelect .= '<option value="' . $this->esc($value) . '"' . ($mode === $value ? ' selected' : '') . '>' . $this->esc($text) . '</option>';
+            }
+            $modeSelect .= '</select>';
+
+            $digit = (string)($own['digit_timeout'] ?? '');
+            $digitInput = '<input type="number" min="1" max="10" name="set[' . $this->esc($key) . '][digit_timeout]" value="'
+                . $this->esc($digit) . '" style="width:4.5rem" placeholder="—">';
+
+            $tries = (string)($own['tries'] ?? '');
+            $triesInput = '<input type="number" min="1" max="9" name="set[' . $this->esc($key) . '][tries]" value="'
+                . $this->esc($tries) . '" style="width:4rem" placeholder="—">';
+
+            // Failure route: the office, a hang-up, or any screen in the flow.
+            $onFail = (string)($own['on_fail'] ?? '');
+            $routeSelect = '<select name="set[' . $this->esc($key) . '][on_fail]">'
+                . '<option value=""' . ($onFail === '' ? ' selected' : '') . '>default (office)</option>'
+                . '<option value="office"' . ($onFail === 'office' ? ' selected' : '') . '>transfer to the office</option>'
+                . '<option value="hangup"' . ($onFail === 'hangup' ? ' selected' : '') . '>say goodbye and hang up</option>';
+            foreach ($steps as $target => $targetLabel) {
+                $target = (string)$target;
+                if (in_array($target, ['transfer', 'goodbye', 'language', 'lookup'], true)) {
+                    continue;   // not screens a caller is "sent back" to
+                }
+                $routeSelect .= '<option value="' . $this->esc($target) . '"' . ($onFail === $target ? ' selected' : '') . '>back to: '
+                    . $this->esc($targetLabel) . '</option>';
+            }
+            $routeSelect .= '</select>';
+
+            // Error line: any script key (TTS or WAV), or the shared default.
+            $errorKey = (string)($own['error_key'] ?? '');
+            $errorSelect = '<select name="set[' . $this->esc($key) . '][error_key]">'
+                . '<option value=""' . ($errorKey === '' ? ' selected' : '') . '>default (invalid_input)</option>';
+            foreach ($scriptKeys as $scriptKey) {
+                $scriptKey = (string)$scriptKey;
+                $errorSelect .= '<option value="' . $this->esc($scriptKey) . '"' . ($errorKey === $scriptKey ? ' selected' : '') . '>'
+                    . $this->esc($scriptKey) . '</option>';
+            }
+            $errorSelect .= '</select>';
+
+            // What the prompt currently is, so the row is recognisable: the
+            // first words of the English text, or the WAV it plays. The script
+            // key a step gathers with is read from the flow's own source, not
+            // guessed from the step name -- address_line1_prompt and
+            // main_menu_more_line are not <step>_prompt.
+            $says = '';
+            $shownKey = $promptKeyFor[$key] ?? '';
+            if ($shownKey !== '') {
+                $entry = $this->scripts[$shownKey]['en'] ?? null;
+                if (!is_array($entry)) {
+                    $entry = $this->scriptEntryAnyLang($shownKey);
+                }
+                if (is_array($entry)) {
+                    $says = (string)($entry['type'] ?? '') === 'wav'
+                        ? $shownKey . ' [WAV] ' . (string)($entry['file'] ?? '')
+                        : $shownKey . ': ' . $this->shorten((string)($entry['text'] ?? ''), 70);
+                } else {
+                    $says = $shownKey . ' (no text)';
+                }
+            }
+
+            $rows .= '<tr' . ($isSet ? ' style="background:#f6fbf6"' : '') . '>'
+                . '<td><code>' . $this->esc($key) . '</code><div class="muted">' . $this->esc($label) . '</div>'
+                . ($says !== '' ? '<div class="muted">“' . $this->esc($says) . '”</div>' : '') . '</td>'
+                . '<td>' . $modeSelect . '</td>'
+                . '<td>' . $digitInput . '</td>'
+                . '<td>' . $triesInput . '</td>'
+                . '<td>' . $routeSelect . '</td>'
+                . '<td>' . $errorSelect . '</td></tr>';
+        }
+
+        $flash = ($message !== '' ? '<p><strong style="color:#060">' . $this->esc($message) . '</strong></p>' : '')
+            . ($error !== '' ? '<p><strong style="color:#c00">' . $this->esc($error) . '</strong></p>' : '');
+
+        $body = $flash
+            . '<div class="card"><h2>Prompt settings</h2>'
+            . '<p>One row per screen. Every field is optional: <strong>default</strong> means the built-in '
+            . 'behaviour, so a blank row is a screen you have not changed.</p>'
+            . '<table><tr><th>Prompt</th><th>Listens for</th><th>Digit timeout (s)</th><th>Tries</th>'
+            . '<th>When the tries run out</th><th>Error message</th></tr>'
+            . $rows . '</table>'
+            . '<p class="muted">' . (int)$configured . ' of ' . count($steps) . ' prompts have their own settings. '
+            . 'Saved to <code>config/ivr.json</code> (a backup is kept as <code>config/ivr.json.bak</code>).</p>'
+            . '<form method="post" action="index.php?page=prompts">'
+            . '<input type="hidden" name="csrf" value="' . $this->esc($this->auth->csrfToken()) . '">'
+            . '<input type="hidden" name="action" value="save_prompts">'
+            . '<p><button type="submit">Save prompt settings</button></p></form></div>'
+
+            . '<div class="card"><h2>What the fields mean</h2><table>'
+            . '<tr><th>Listens for</th><td><code>speech</code> — the microphone only. <code>dtmf</code> — the keypad only. '
+            . '<code>dtmf speech</code> — either, which is what a menu on a switch with Voice Services wants. '
+            . 'On a switch that never transcribes, <code>speech</code> alone hears nothing at all: the live line '
+            . 'logged <code>has_speech:false</code> and <code>digits_len:0</code> while the caller was talking.</td></tr>'
+            . '<tr><th>Digit timeout</th><td>How long the switch waits after the last key before it takes the answer '
+            . '(the <code>digitEndTimeout</code> attribute). A single-key menu wants <strong>1</strong>; a ZIP, '
+            . 'phone number or spelled word wants <strong>3</strong>.</td></tr>'
+            . '<tr><th>Tries</th><td>How many times the screen may be asked — silence or an answer it did not '
+            . 'understand — before the failure route below runs.</td></tr>'
+            . '<tr><th>When the tries run out</th><td>The office, a goodbye, or any screen in the call. '
+            . 'Sending a caller back to the main menu instead of the office is the usual reason to set it.</td></tr>'
+            . '<tr><th>Error message</th><td>The line said when the answer is not understood. Any prompt in '
+            . '<a href="index.php?page=scripts">Scripts</a>, TTS or WAV — so the error can be a recorded voice. '
+            . 'A custom line still counts as a miss, so a caller who keeps getting it is still handed over '
+            . 'after the tries above.</td></tr>'
+            . '</table></div>';
+
+        return $this->layout('Prompt settings', $body);
+    }
+
+    /**
+     * Read the submitted rows, validate them through PromptSettings::cleanRow,
+     * merge into config/ivr.json and write it atomically.
+     * @return array{0:bool,1:string}
+     */
+    private function savePromptSettingsFromPost(): array
+    {
+        $posted = $_POST['set'] ?? null;
+        if (!is_array($posted)) {
+            return [false, 'No settings submitted.'];
+        }
+        $steps = Flow::steps();
+        $settings = $this->config->prompts();
+        $known = array_map('strval', array_keys($settings->all()));
+        $new = [];
+        $changed = 0;
+        foreach ($posted as $key => $row) {
+            $key = (string)$key;
+            if (!isset($steps[$key]) || !is_array($row)) {
+                continue;   // not a prompt this install has
+            }
+            $clean = PromptSettings::cleanRow($row);
+            if (is_string($clean)) {
+                return [false, $key . ': ' . $clean];
+            }
+            // A step target must exist, or a typo sends the caller nowhere.
+            if (isset($clean['on_fail'])
+                && !in_array($clean['on_fail'], ['office', 'hangup', 'goodbye'], true)
+                && !isset($steps[$clean['on_fail']])) {
+                return [false, $key . ': the failure route "' . $clean['on_fail'] . '" is not a screen in this call.'];
+            }
+            if ($clean !== []) {
+                $new[$key] = $clean;
+                $changed++;
+            }
+        }
+        // Keep rows this form did not render (a prompt added by a newer build
+        // while an old page was open) rather than dropping them.
+        foreach ($known as $key) {
+            if (!isset($new[$key]) && isset($posted[$key])) {
+                continue;   // submitted blank on purpose: cleared
+            }
+            if (!isset($new[$key])) {
+                $existing = $settings->for($key);
+                if ($existing !== [] && !array_key_exists($key, $posted)) {
+                    $new[$key] = $existing;
+                }
+            }
+        }
+
+        $file = __DIR__ . '/../config/ivr.json';
+        if (is_file($file)) {
+            @copy($file, $file . '.bak');
+        }
+        if (!dv_scripts_write($file, $new)) {
+            return [false, 'Could not write config/ivr.json. Check file permissions.'];
+        }
+        $this->config->setPrompts(new PromptSettings($new, array_keys($steps)));
+        $this->logger->info((string)$this->config->get('logging.admin_log', 'admin.log'), 'Prompt settings saved via web UI', [
+            'configured' => $changed,
+        ]);
+        return [true, 'Saved: ' . $changed . ' prompt(s) have their own settings. '
+            . 'Every other prompt uses the built-in default. (backup: config/ivr.json.bak)'];
+    }
+
+    /**
+     * The script key each screen gathers with, read once from the flow's own
+     * source: `$this->gatherDtmf('main_menu', '1', 'main_menu_more_line', ...)`
+     * and `$this->gatherSpeech('addr_line1', 'address_line1_prompt', ...)`.
+     *
+     * Reading the source is honest — the alternative is a hand-kept map that
+     * drifts the first time a prompt is renamed — and it only ever produces a
+     * label in the GUI.
+     *
+     * @return array<string,string>
+     */
+    private static function promptKeysByStep(): array
+    {
+        $file = __DIR__ . '/Flow.php';
+        $src = @file_get_contents($file);
+        if (!is_string($src)) {
+            return [];
+        }
+        $map = [];
+        $pattern = "/->(?:gatherDtmf|gatherSpeech)\(\s*'([a-z0-9_]+)'\s*,\s*'[^']*'\s*,\s*'([a-z0-9_]+)'/";
+        if (preg_match_all($pattern, $src, $m, PREG_SET_ORDER)) {
+            foreach ($m as $hit) {
+                // The first prompt a step gathers with is the one the caller
+                // hears when the screen opens.
+                $map[$hit[1]] = $map[$hit[1]] ?? $hit[2];
+            }
+        }
+        return $map;
+    }
+
+    /** @return array<string,string>|null a script entry in any language */
+    private function scriptEntryAnyLang(string $key): ?array
+    {
+        $byLang = $this->scripts[$key] ?? null;
+        if (!is_array($byLang)) {
+            return null;
+        }
+        foreach ($byLang as $entry) {
+            if (is_array($entry)) {
+                return $entry;
+            }
+        }
+        return null;
+    }
+
+    /** First $max characters of a line, with an ellipsis. */
+    private function shorten(string $text, int $max): string
+    {
+        $text = trim((string)preg_replace('/\s+/', ' ', $text));
+        return mb_strlen($text) <= $max ? $text : mb_substr($text, 0, $max - 1) . '…';
     }
 
     /** @return array{0:bool,1:string} */

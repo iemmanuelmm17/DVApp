@@ -1789,4 +1789,67 @@ $sim->store->save($sim->key, [
 $xml = $sim->dtmf('50' . '50');   // j-o j-o: letters, not the digits themselves
 check('a keyed street is not thrown away', nextStep($xml) !== 'addr_line1', said($xml));
 
+// ===========================================================================
+// 33. Prompt settings: how patient a screen is, where it sends a caller, and
+//     what it says when the answer is wrong
+// ===========================================================================
+/**
+ * A Sim whose Flow reads the given prompt settings. The Flow holds the Config,
+ * so it is handed the same object that carries them.
+ */
+function prompSim(array $settings): Sim
+{
+    $sim = new Sim();
+    $config = new Config(dv_merge_config(require __DIR__ . '/../config/config.sample.php', [
+        'deevoch_api' => ['base_url' => 'http://stub.invalid/v1', 'retry_readonly' => 0],
+        'state' => ['dir' => sys_get_temp_dir() . '/dvapp-test-state'],
+        'logging' => ['dir' => sys_get_temp_dir() . '/dvapp-test-logs', 'ivr_log' => 'ivr.log'],
+        'flow' => ['transfer_number' => '15550001111'],
+        'features' => ['add_subscription_enabled' => true],
+    ]));
+    $config->setPrompts(new PromptSettings($settings, array_keys(Flow::steps())));
+    $prop = new ReflectionProperty('Flow', 'config');
+    $prop->setAccessible(true);
+    $prop->setValue($sim->flow, $config);
+    $sim->store->save($sim->key, [
+        'step' => 'main_menu', 'language' => 'en', 'ani' => '7185550199',
+        'customer_id' => 12345, 'session_token' => 'tok-test',
+    ]);
+    return $sim;
+}
+
+// Two tries at the main menu, then back to the main menu instead of the office.
+$sim = prompSim(['main_menu' => ['tries' => '2', 'on_fail' => 'main_menu']]);
+$sim->dtmf('9');       // one prompt is just the opening screen
+$xml = $sim->dtmf(''); // miss 1
+check('a miss is still on the menu', str_contains($xml, 'step=main_menu'), nextStep($xml));
+$xml = $sim->dtmf(''); // miss 2 -> the route
+check('running out of tries does not hand a caller over', !hasForward($xml), $xml);
+check('it puts them back on the screen that was configured', str_contains($xml, 'step=main_menu'), nextStep($xml));
+check('and the menu talks again', str_contains(said($xml), 'more options'), said($xml));
+
+// The same, routed to the office on purpose.
+$sim = prompSim(['main_menu' => ['tries' => '1', 'on_fail' => 'office']]);
+$sim->dtmf('');
+$xml = $sim->dtmf('');
+check('an office route forwards', hasForward($xml), $xml);
+check('after saying why', str_contains(said($xml), 'trouble hearing'), said($xml));
+
+// A goodbye route closes the call.
+$sim = prompSim(['main_menu' => ['tries' => '1', 'on_fail' => 'hangup']]);
+$sim->dtmf('');
+$xml = $sim->dtmf('');
+check('a hangup route closes the call', str_contains($xml, '<Hangup'), $xml);
+check('and still says goodbye first', said($xml) !== '', $xml);
+
+// A prompt with its own error line says that line, and it still counts as a
+// miss -- otherwise a custom error would make a screen infinitely patient.
+$sim = prompSim(['main_menu' => ['error_key' => 'didnt_catch']]);
+$sim->dtmf('');
+$xml = $sim->dtmf('77');
+check('the configured error line is what the caller hears', str_contains(said($xml), "didn't catch"), said($xml));
+check('and not the shared one', !str_contains(said($xml), 'did not understand'), said($xml));
+$stored = $sim->state();
+eq('a custom error still counts as a miss', 1, (int)($stored['input_misses'] ?? 0));
+
 done();
