@@ -9,6 +9,8 @@ final class Config
 {
     /** @var array<string, mixed> */
     private array $data;
+    /** Per-prompt settings; empty until bootstrap or the GUI fills it. */
+    private ?PromptSettings $promptSettings = null;
 
     /** @param array<string, mixed> $data */
     public function __construct(array $data)
@@ -127,6 +129,26 @@ final class Config
             $language = trim((string)$this->get('audio.tts_default_language', 'en-US'));
         }
         return $language !== '' ? $language : 'en-US';
+    }
+
+    /**
+     * Per-prompt behaviour set from the admin GUI (config/ivr.json).
+     *
+     * Held on the Config so every component that already has one can ask a
+     * prompt how it listens, without a second dependency threaded through
+     * Flow, Admin and the tests.
+     */
+    public function prompts(): PromptSettings
+    {
+        if ($this->promptSettings === null) {
+            $this->promptSettings = new PromptSettings([], []);
+        }
+        return $this->promptSettings;
+    }
+
+    public function setPrompts(PromptSettings $prompts): void
+    {
+        $this->promptSettings = $prompts;
     }
 
     public function defaultLanguageKey(): string

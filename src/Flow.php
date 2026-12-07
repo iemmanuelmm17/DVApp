@@ -344,24 +344,6 @@ final class Flow
     }
 
     /**
-     * "Please speak after the beep" -- so there had better be a beep.
-     *
-     * gather.beep = 'wait' (the default) emits <Wait>, which NetSapiens plays
-     * as its own beep: no file, no second request, identical on every line.
-     * 'wav' plays public/audio/beep.wav (tools/make-beep.php) for a switch
-     * whose <Wait> is silent, and 'spoken' says the word from the scripts.
-     */
-    private function beep(string $lang): string
-    {
-        return match ((string)$this->config->get('gather.beep', 'wait')) {
-            'off', '' => '',
-            'spoken' => $this->say('beep_spoken', $lang),
-            'wav' => $this->xml->play($this->xml->wavUrl((string)$this->config->get('gather.beep_file', 'audio/beep.wav'))),
-            default => $this->xml->wait((string)$this->config->get('gather.beep_seconds', '1')),
-        };
-    }
-
-    /**
      * Build a Say/Play verb for a script key.
      * @param array<string,string> $vars
      */
@@ -414,13 +396,34 @@ final class Flow
      * moment one key is pressed; multi-digit entry (code, ZIP) waits for
      * the caller to finish typing.
      */
-    private function digitEndTimeout(string $numDigits): string
+    private function digitEndTimeout(string $numDigits, string $step = ''): string
     {
+        // The prompt's own setting first (the GUI), then the per-shape default.
+        if ($step !== '') {
+            $own = $this->config->prompts()->digitTimeout($step);
+            if ($own !== '') {
+                return $own;
+            }
+        }
         $isSingle = $numDigits !== '' && (int)$numDigits === 1;
         return (string)$this->config->get(
             $isSingle ? 'gather.digit_end_timeout_single' : 'gather.digit_end_timeout_multi',
             $isSingle ? '1' : '3'
         );
+    }
+
+    /**
+     * The line a screen says when the answer is not understood.
+     *
+     * A prompt may name its own (the GUI's "error message": any scripts.json
+     * key, TTS or WAV), and falls back to the shared `invalid_input` line when
+     * it has none. The key named here is also the one guardInput() counts as a
+     * rejection, so a custom error line still counts as a miss.
+     */
+    private function errorPrompt(string $defaultKey, string $lang, string $step = ''): string
+    {
+        $key = $step !== '' ? $this->config->prompts()->errorKey($step) : '';
+        return $this->say($key !== '' ? $key : $defaultKey, $lang);
     }
 
     /**
@@ -541,15 +544,7 @@ final class Flow
     private function gatherDtmf(string $step, string $numDigits, string $promptKey, string $lang, array $vars = [], array $extra = [], array $attrOverrides = []): string
     {
         $attrs = $this->gatherAttrs($step, $numDigits, $lang, $attrOverrides);
-        // A prompt that promises a beep gets one, and the beep is the last
-        // thing heard before the switch listens (bargein off, or a key or a
-        // word cuts it off mid-tone).
-        $inner = $this->say($promptKey, $lang, $vars);
-        if (str_contains($inner, 'beep')) {
-            $attrs['bargein'] = 'false';
-            $inner .= $this->beep($lang);
-        }
-        return $this->xml->gather($this->xml->actionUrl($step, $extra), $attrs, $inner);
+        return $this->xml->gather($this->xml->actionUrl($step, $extra), $attrs, $this->say($promptKey, $lang, $vars));
     }
 
     /**
@@ -574,11 +569,19 @@ final class Flow
         $input = $isMenu
             ? $this->menuInput()
             : (in_array($step, self::DICTATED_STEPS, true) ? $this->speechInput() : 'dtmf');
+        // A prompt the operator has configured wins over all of the above: the
+        // GUI is where "this screen listens for words", "this one only takes
+        // keys" and the digit timeout are actually decided.
+        $prompts = $this->config->prompts();
+        $configuredInput = $prompts->input($step);
+        if ($configuredInput !== '') {
+            $input = $configuredInput;
+        }
         $attrs = [
             'numDigits' => $numDigits,
             'input' => $input,
             'timeout' => (string)$this->config->get('gather.default_timeout', '3'),
-            'digitEndTimeout' => $this->digitEndTimeout($numDigits),
+            'digitEndTimeout' => $this->digitEndTimeout($numDigits, $step),
         ];
         if (str_contains($input, 'speech')) {
             $attrs = array_merge($attrs, $this->speechAttrs($lang));
@@ -692,18 +695,11 @@ final class Flow
             'input' => $this->speechInput(),
             'timeout' => (string)$this->config->get('gather.default_timeout', '3'),
         ]);
-        // The "speak after the beep" hint is a script like every other prompt:
-        // inline English here was read by the Yiddish/Hebrew voice on every
-        // dictated field, which is exactly what spokenLanguage() prevents.
-        // Prompt and hint in one <Say>: a Gather whose second verb is never
-        // reached tells the caller nothing at all.
+        // No hint line is added here. "Please speak after the beep" is a line
+        // an operator switches on when their switch really plays a beep
+        // (gather.speak_after_beep); adding it unasked made every dictated
+        // screen promise something the line did not do.
         $lines = [['key' => $promptKey, 'vars' => $vars]];
-        if ($this->scriptEntry('speak_after_beep', $lang) !== null) {
-            $lines[] = ['key' => 'speak_after_beep', 'vars' => []];
-        }
-        // No beep here: this gather gathers to a screen that asks again, and
-        // the beep is played there (once, in front of the question). A beep
-        // here too would be two.
         return $this->xml->gather($this->xml->actionUrl($step), $attrs, $this->sayLines($lines, $lang));
     }
 
@@ -896,20 +892,47 @@ final class Flow
      * forwarding as it always did. The check is in the office timezone, so a
      * host in UTC and a caller in Brooklyn agree on when "6 o'clock" is.
      */
+    /**
+     * The office clock.
+     *
+     * `office.assume_now` pins it ("2026-12-07 03:00") so the after-hours
+     * branch can be exercised on purpose: setting it is also how the office
+     * checks what a caller hears at 3am without waiting until 3am. Unset, it
+     * is the real local time in office.timezone.
+     */
+    private function clock(): \DateTimeImmutable
+    {
+        $zone = trim((string)$this->config->get('office.timezone', ''));
+        $tz = null;
+        if ($zone !== '') {
+            try {
+                $tz = new \DateTimeZone($zone);
+            } catch (\Throwable) {
+                $tz = null;
+            }
+        }
+        $fixed = trim((string)$this->config->get('office.assume_now', ''));
+        if ($fixed !== '') {
+            try {
+                return new \DateTimeImmutable($fixed, $tz);
+            } catch (\Throwable) {
+                // A typo in a test setting must never cost a caller a person.
+            }
+        }
+        return new \DateTimeImmutable('now', $tz);
+    }
+
     private function officeOpen(?\DateTimeImmutable $now = null): bool
     {
+        if ($now === null) {
+            $now = $this->clock();
+        }
         $start = trim((string)$this->config->get('office.hours_start', ''));
         $end = trim((string)$this->config->get('office.hours_end', ''));
         if ($start === '' || $end === '') {
             return true;
         }
-        $zone = trim((string)$this->config->get('office.timezone', ''));
-        try {
-            $clock = $now ?? new \DateTimeImmutable('now', $zone !== '' ? new \DateTimeZone($zone) : null);
-        } catch (\Throwable) {
-            // A bad timezone must never cost a caller a person.
-            return true;
-        }
+        $clock = $now;
         $today = (int)$clock->format('N'); // 1 = Monday
         $days = array_map('intval', (array)$this->config->get('office.hours_days', []));
         $days = array_values(array_filter($days, static fn(int $d): bool => $d >= 1 && $d <= 7));
@@ -1005,6 +1028,65 @@ final class Flow
         $verbs = [$this->say('goodbye', $lang), $this->xml->hangup()];
         // State is closed and removed centrally in handle().
         return $this->respond($verbs);
+    }
+
+    /**
+     * Where a prompt sends the caller when its tries run out.
+     *
+     * '' means "not configured here": the caller gets the built-in hand-over,
+     * which is what every screen did before the GUI existed. A configured
+     * route is honoured literally — the office, a goodbye, or a named screen —
+     * because that is the whole point of setting it per prompt.
+     *
+     * @param array<string,mixed> $state
+     */
+    private function failureRoute(array $state, string $key, string $step, string $route, int $misses): ?string
+    {
+        if ($route === '') {
+            return null;
+        }
+        $logFile = (string)$this->config->get('logging.ivr_log', 'ivr.log');
+        if ($route === 'office') {
+            return $this->transfer($state, $key, 'no input for ' . $misses . ' prompt(s) at ' . $step,
+                false, 'trouble_hearing_transfer');
+        }
+        if ($route === 'hangup' || $route === 'goodbye') {
+            return $this->goodbye($state, $key);
+        }
+        // A screen. Forget the miss count so the screen it lands on is not
+        // already one attempt down, and say where the caller is going.
+        $state['input_misses'] = 0;
+        $state['miss_step'] = '';
+        $state['step'] = $route;
+        $this->state->save($key, $state);
+        $this->logger->info($logFile, 'Sent back to a screen after no input', [
+            'from' => $step,
+            'to' => $route,
+            'misses' => $misses,
+        ]);
+        // A greeting for the screen we are returning to, then the screen
+        // itself: the caller asked for nothing but is being moved anyway.
+        return $this->replayStep($state, $route, $key);
+    }
+
+    /**
+     * Run a screen again without input, for a route that lands on a menu.
+     * Only the menu screens this feature targets are listed: anything else is
+     * left to the next request, which is the saved step anyway.
+     *
+     * @param array<string,mixed> $state
+     */
+    private function replayStep(array $state, string $step, string $key): string
+    {
+        return match ($step) {
+            'main_menu' => $this->stepMainMenu($state, '', $key),
+            'menu_more' => $this->stepMenuMore($state, '', $key),
+            'back' => $this->stepBack($state, '', $key),
+            'contact_menu' => $this->stepContactMenu($state, '', $key),
+            'sub_select' => $this->stepSubSelect($state, '', $key),
+            'auto_menu' => $this->stepAutoMenu($state, '', $key),
+            default => $this->stepMainMenu($state, '', $key),
+        };
     }
 
     /**
@@ -1332,6 +1414,13 @@ final class Flow
             'card_entry_failed',
             'verification_retry',
         ];
+        // A prompt with its own error line counts the same as the shared one:
+        // the caller was told the answer was wrong, so this is a miss however
+        // the sentence was worded.
+        $ownError = $this->config->prompts()->errorKey($step);
+        if ($ownError !== '') {
+            $rejectedKeys[] = $ownError;
+        }
         foreach ($rejectedKeys as $promptKey) {
             if (str_contains($xml, $this->say($promptKey, $lang))) {
                 $rejected = true;
@@ -1354,11 +1443,18 @@ final class Flow
         // does not gather, such as lookup) starts the count again, and any
         // answer that is not silence or a rejection resets it.
         $carried = (string)($stored['miss_step'] ?? '') === $step ? (int)($stored['input_misses'] ?? 0) : 0;
-        $prompts = (int)($stored['prompt_count'] ?? 0) + 1;
+        $promptCount = (int)($stored['prompt_count'] ?? 0) + 1;
         // The first prompt of a call is not a miss: the caller has not had a
         // chance to answer yet (the opening request arrives with no input).
         $misses = ($silent || $rejected) && $promptsBefore >= 1 ? $carried + 1 : 0;
-        $maxMisses = max(1, (int)$this->config->get('flow.max_input_misses', 3));
+        // A prompt may set its own patience (the GUI's "number of tries"), and
+        // where a call goes when that patience runs out. Both override the
+        // global flow.max_input_misses and the office transfer below.
+        $prompts = $this->config->prompts();
+        $ownTries = $prompts->tries($step);
+        $maxMisses = $ownTries > 0
+            ? $ownTries
+            : max(1, (int)$this->config->get('flow.max_input_misses', 3));
         $maxPrompts = max(10, (int)$this->config->get('flow.max_prompts_per_call', 60));
         $maxMinutes = max(1, (int)$this->config->get('flow.max_call_minutes', 20));
         $minutes = (time() - (int)($stored['call_started'] ?? time())) / 60;
@@ -1373,12 +1469,19 @@ final class Flow
             return $this->transfer($stored, $key, 'call time budget (' . $maxMinutes . ' min) reached at ' . $step,
                 false, 'call_time_limit');
         }
-        if ($misses >= $maxMisses || $prompts >= $maxPrompts) {
-            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'No progress on this call, transferring', [
+        if ($misses >= $maxMisses || $promptCount >= $maxPrompts) {
+            $onFail = $prompts->onFail($step);
+            $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'No progress on this call', [
                 'step' => $step,
                 'misses' => $misses,
-                'prompts' => $prompts,
+                'prompts' => $promptCount,
+                'route' => $onFail !== '' ? $onFail : 'office',
             ]);
+            // The prompt's own failure route, when it has one.
+            $routed = $this->failureRoute($stored, $key, $step, $onFail, $misses);
+            if ($routed !== null) {
+                return $routed;
+            }
             // Say why: a caller who has been sitting in silence is owed the
             // reason, and it is the one hand-over where the reason is useful.
             return $this->transfer($stored, $key, 'no input for ' . $misses . ' prompt(s) at ' . $step,
@@ -1405,7 +1508,7 @@ final class Flow
         }
         $stored['input_misses'] = $misses;
         $stored['miss_step'] = $step;
-        $stored['prompt_count'] = $prompts;
+        $stored['prompt_count'] = $promptCount;
         // What "*"/"repeat" replays. Only a real prompt updates this: a replay
         // is flagged by handle() so that "star" can never replay a replay.
         if (!$isReplay) {
@@ -1493,7 +1596,7 @@ final class Flow
             // A key that is not on the language menu: say so instead of
             // silently replaying the question (which also hides the loop from
             // the no-progress guard).
-            $verbs[] = $this->say('invalid_input', $lang);
+            $verbs[] = $this->errorPrompt('invalid_input', $lang, 'language');
         }
         // The opening screen is the language question and nothing else. A
         // greeting used to be stacked in front of it and a star hint after it:
@@ -1613,7 +1716,7 @@ final class Flow
         }
         $this->save($state, 'after_hours', $key);
         return $this->respond([
-            $this->say('invalid_input', $lang),
+            $this->errorPrompt('invalid_input', $lang, 'after_hours'),
             $this->gatherDtmf('after_hours', '1', 'after_hours_prompt', $lang),
         ]);
     }
@@ -1699,7 +1802,7 @@ final class Flow
         if ($digits !== '1') {
             $this->save($state, 'after_hours_callback_confirm', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'after_hours_callback_confirm'),
                 $this->gatherDtmf('after_hours_callback_confirm', '1', 'after_hours_callback_readback', $lang, [
                     'number' => $this->speakDigits((string)($state['callback_number'] ?? '')),
                 ]),
@@ -1754,7 +1857,7 @@ final class Flow
         }
         $this->save($state, 'not_customer', $key);
         return $this->respond([
-            $this->say('invalid_input', $lang),
+            $this->errorPrompt('invalid_input', $lang, 'not_customer'),
             $this->gatherDtmf('not_customer', '1', $this->signupEnabled() ? 'not_customer_prompt' : 'not_customer_prompt_office', $lang),
         ]);
     }
@@ -1793,7 +1896,7 @@ final class Flow
         if (!preg_match('/^\d{10}$/', $number)) {
             $this->save($state, 'other_phone', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'other_phone'),
                 $this->gatherPhone('other_phone_prompt', $lang),
             ]);
         }
@@ -1914,7 +2017,7 @@ final class Flow
         if ($digits !== '1') {
             $this->save($state, 'verify_email_confirm', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'verify_email_confirm'),
                 $this->gatherDtmf('verify_email_confirm', '1', 'verify_email_readback', $lang, [
                     'email' => $this->spellOut($email),
                 ]),
@@ -2112,7 +2215,7 @@ final class Flow
         if (!isset($kinds[$digits])) {
             $this->save($state, 'delivery_issue', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'delivery_issue'),
                 $this->gatherDtmf('delivery_issue', '1', 'delivery_issue_prompt', $lang),
             ]);
         }
@@ -2152,7 +2255,7 @@ final class Flow
         }
         $this->save($state, 'verify_retry', $key);
         return $this->respond([
-            $this->say('invalid_input', $lang),
+            $this->errorPrompt('invalid_input', $lang, 'verify_retry'),
             $this->gatherDtmf('verify_retry', '1', 'verification_retry_prompt', $lang),
         ]);
     }
@@ -2293,7 +2396,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         if (!preg_match('/^\d+$/', $typed)) {
             $this->save($state, 'enter_code', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'enter_code'),
                 $this->gatherCode($codeLength, 'enter_code', $lang),
             ]);
         }
@@ -2416,7 +2519,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         }
         $this->save($state, 'choose_customer', $key);
         return $this->respond([
-            $this->say('invalid_input', $lang),
+            $this->errorPrompt('invalid_input', $lang, 'choose_customer'),
             $this->gatherDtmf('choose_customer', '1', 'choose_customer', $lang, ['options' => implode('. ', $options)]),
         ]);
     }
@@ -2514,13 +2617,13 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
     /** @param array<string,mixed> $state */
     private function stepMenuMore(array $state, string $digits, string $key): string
     {
-        return $this->menuAnswer($state, $digits, $key);
+        return $this->menuAnswer($state, $digits, $key, 'menu_more');
     }
 
     /** @param array<string,mixed> $state */
     private function stepMainMenu(array $state, string $digits, string $key): string
     {
-        return $this->menuAnswer($state, $digits, $key);
+        return $this->menuAnswer($state, $digits, $key, 'main_menu');
     }
 
     /**
@@ -2528,7 +2631,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
      * this install can honour is honoured.
      * @param array<string,mixed> $state
      */
-    private function menuAnswer(array $state, string $digits, string $key): string
+    private function menuAnswer(array $state, string $digits, string $key, string $step = 'main_menu'): string
     {
         $lang = (string)$state['language'];
         $state['menu_loops'] = (int)($state['menu_loops'] ?? 0);
@@ -2601,7 +2704,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         }
         $this->save($state, 'main_menu', $key);
         return $this->respond([
-            $this->say('invalid_input', $lang),
+            $this->errorPrompt('invalid_input', $lang, $step),
             $this->gatherDtmf('main_menu', '1', 'main_menu_more_line', $lang),
         ]);
     }
@@ -3214,7 +3317,7 @@ private function stepEnterCode(array $state, string $digits, string $key): strin
         }
         $this->save($state, 'renew_now', $key);
         return $this->respond([
-            $this->say('invalid_input', $lang),
+            $this->errorPrompt('invalid_input', $lang, 'renew_now'),
             $this->gatherDtmf('renew_now', '1', 'renew_now_prompt', $lang),
         ]);
     }
@@ -3339,7 +3442,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if ($digits !== '5' && $digits !== '') {
             $this->save($state, 'sub_action', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'sub_action'),
                 $this->gatherDtmf('sub_action', '1', $this->subActionMenuKey($sub), $lang),
             ]);
         }
@@ -3394,7 +3497,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if (!preg_match('/^\d{5}$/', $digits)) {
             $this->save($state, 'add_zip', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'add_zip'),
                 $this->gatherDtmf('add_zip', '5', 'add_zip_prompt', $lang),
             ]);
         }
@@ -3574,7 +3677,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if (!isset($plans[$index])) {
             $this->save($state, 'add_plan', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'add_plan'),
                 $this->gatherDtmf('add_plan', '1', 'add_plan_prompt', $lang),
             ]);
         }
@@ -3671,7 +3774,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if (!isset($weeks[$index])) {
             $this->save($state, 'add_start', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'add_start'),
                 $this->gatherDtmf('add_start', '1', 'add_start_prompt', $lang),
             ]);
         }
@@ -4242,7 +4345,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if (!isset($options[$index])) {
             $this->save($state, 'add_card', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'add_card'),
                 $this->gatherDtmf('add_card', '1', 'add_card_menu', $lang),
             ]);
         }
@@ -4403,7 +4506,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             return $this->transfer($state, $key);
         }
         return $this->respond([
-            $this->say('invalid_input', $lang),
+            $this->errorPrompt('invalid_input', $lang, 'card_offer'),
             $this->gatherDtmf('card_offer', '1', 'card_offer_prompt', $lang),
         ]);
     }
@@ -4814,7 +4917,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
             $prompt = $card === '' ? 'add_confirm_prompt_generic' : 'add_confirm_prompt';
             $this->save($state, 'add_confirm', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'add_confirm'),
                 $this->gatherDtmf('add_confirm', '1', $prompt, $lang, ['card' => $card]),
             ]);
         }
@@ -5187,7 +5290,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if (!preg_match('/^\d{5}$/', $digits)) {
             $this->save($state, 'addr_zip', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'addr_zip'),
                 $this->gatherDtmf('addr_zip', '5', 'address_zip_prompt', $lang),
             ]);
         }
@@ -5247,7 +5350,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if (trim($speech) === '') {
             $this->save($state, 'addr_line1', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'addr_line1'),
                 $this->gatherSpeech('addr_line1', 'address_line1_prompt', $lang),
             ]);
         }
@@ -5278,7 +5381,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if (trim($speech) === '') {
             $this->save($state, 'addr_city', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'addr_city'),
                 $this->gatherSpeech('addr_city', 'address_city_prompt', $lang),
             ]);
         }
@@ -5296,7 +5399,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if (!preg_match('/^[A-Z]{2}$/', $value)) {
             $this->save($state, 'addr_state', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'addr_state'),
                 $this->gatherSpeech('addr_state', 'address_state_prompt', $lang),
             ]);
         }
@@ -5359,7 +5462,7 @@ private function stepSubAction(array $state, string $digits, string $key): strin
         if ($digits !== '1') {
             $this->save($state, 'addr_confirm', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'addr_confirm'),
                 $this->gatherDtmf('addr_confirm', '1', 'address_confirm', $lang, ['address' => $this->fmtAddress($draft)]),
             ]);
         }
@@ -5450,7 +5553,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($digits !== '1' && $digits !== '2') {
             $this->save($state, 'auto_menu', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'auto_menu'),
                 $this->gatherDtmf('auto_menu', '1', 'auto_renew_menu', $lang),
             ]);
         }
@@ -6165,7 +6268,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $prompt = $card === '' ? 'renew_confirm_prompt_generic' : 'renew_confirm_prompt';
             $this->save($state, 'renew_confirm', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'renew_confirm'),
                 $this->gatherDtmf('renew_confirm', '1', $prompt, $lang, ['card' => $card]),
             ]);
         }
@@ -6366,7 +6469,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if (!isset($cards[$index])) {
             $this->save($state, 'card_choose', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'card_choose'),
                 $this->gatherDtmf('card_choose', '1', $this->cardChoosePrompt($cards !== [], $lang), $lang, ['last' => (string)max(1, count($cards))]),
             ]);
         }
@@ -6406,7 +6509,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($digits !== '1') {
             $this->save($state, 'card_change_confirm', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'card_change_confirm'),
                 $this->gatherDtmf('card_change_confirm', '1', 'card_change_confirm', $lang, [
                     'last_four' => $this->speakDigits((string)($pending['last_four'] ?? '')),
                     'card' => $this->speakDigits((string)($pending['last_four'] ?? '')),
@@ -6498,7 +6601,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if (!isset($cards[$index])) {
             $this->save($state, 'card_remove', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'card_remove'),
                 $this->gatherDtmf('card_remove', '1', 'card_remove_prompt', $lang),
             ]);
         }
@@ -6629,7 +6732,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         $this->save($state, 'contact_menu', $key);
         return $this->respond([
-            $this->say('invalid_input', $lang),
+            $this->errorPrompt('invalid_input', $lang, 'contact_menu'),
             $this->gatherDtmf('contact_menu', '1', 'contact_menu', $lang),
         ]);
     }
@@ -6774,7 +6877,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($digits !== '1') {
             $this->save($state, 'contact_email_confirm', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'contact_email_confirm'),
                 $this->gatherDtmf('contact_email_confirm', '1', 'contact_email_readback', $lang, ['email' => $this->spellOut($email)]),
             ]);
         }
@@ -6842,7 +6945,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($digits !== '1') {
             $this->save($state, 'contact_phone_confirm', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'contact_phone_confirm'),
                 $this->gatherDtmf('contact_phone_confirm', '1', 'contact_phone_readback', $lang, [
                     'phone' => $this->spellDigits((string)($draft['phone'] ?? '')),
                 ]),
@@ -6882,7 +6985,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($digits !== '1' && $digits !== '2') {
             $this->save($state, 'contact_newsletter', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'contact_newsletter'),
                 $this->gatherDtmf('contact_newsletter', '1', 'contact_newsletter_prompt', $lang),
             ]);
         }
@@ -7331,7 +7434,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if (!preg_match('/^\d{5}$/', $digits)) {
             $this->save($state, 'signup_zip', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'signup_zip'),
                 $this->gatherDtmf('signup_zip', '5', 'signup_zip_prompt', $lang),
             ]);
         }
@@ -7446,7 +7549,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         }
         $this->save($state, 'signup_zip_unavailable', $key);
         return $this->respond([
-            $this->say('invalid_input', $lang),
+            $this->errorPrompt('invalid_input', $lang, 'signup_zip_unavailable'),
             $this->gatherDtmf('signup_zip_unavailable', '1', 'signup_zip_unavailable_prompt', $lang),
         ]);
     }
@@ -7470,7 +7573,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if (!isset($plans[$index])) {
             $this->save($state, 'signup_plan', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'signup_plan'),
                 $this->gatherDtmf('signup_plan', '1', 'signup_plan_prompt', $lang),
             ]);
         }
@@ -7584,7 +7687,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if (!isset($weeks[$index])) {
             $this->save($state, 'signup_start', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'signup_start'),
                 $this->gatherDtmf('signup_start', '1', 'signup_start_prompt', $lang),
             ]);
         }
@@ -7593,13 +7696,12 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     }
 
     /**
-     * The name, and the question the beep belongs to.
+     * The name, and the question that goes with it.
      *
      * $promptKey lets the same screen re-ask: the first time it is the
      * question, after a missed attempt it is the question plus what to press
      * ("...or press 2 to spell it on the keypad"). Both are the same screen, so
-     * there is one place where the name is asked and one place where a beep is
-     * played.
+     * there is one place where the name is asked.
      * @param array<string,mixed> $state
      */
     private function showSignupName(array $state, string $key, string $promptKey = 'signup_name_prompt'): string
@@ -7630,8 +7732,8 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             $name = $this->lettersFromKeys($digits);
         }
         if ($name === '' || mb_strlen($name) < 2) {
-            // Nothing usable: say what to do, and play the beep that the first
-            // prompt promised and that the caller never heard.
+            // Nothing usable: say what to do, in the re-ask that offers the
+            // keypad as well.
             $this->save($state, 'signup_name', $key);
             $this->say('didnt_catch', $lang);
             return $this->showSignupName($state, $key, 'signup_name_prompt_again');
@@ -7674,7 +7776,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($digits !== '1') {
             $this->save($state, 'signup_name_confirm', $key);
             $name = (string)($signup['name'] ?? '');
-            $verbs = [$this->say('invalid_input', $lang)];
+            $verbs = [$this->errorPrompt('invalid_input', $lang, 'signup_name_confirm')];
             if ($name !== '') {
                 $verbs[] = $this->say('signup_name_readback', $lang, ['name' => $name]);
             }
@@ -7738,7 +7840,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($digits !== '1') {
             $this->save($state, 'signup_phone_confirm', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'signup_phone_confirm'),
                 $this->say('signup_phone_confirm_readback', $lang, ['phone' => $this->spellDigits((string)($signup['phone'] ?? ''))]),
                 $this->gatherDtmf('signup_phone_confirm', '1', 'signup_phone_confirm_prompt', $lang),
             ]);
@@ -7816,7 +7918,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($digits !== '1') {
             $this->save($state, 'signup_email_confirm', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'signup_email_confirm'),
                 $this->gatherDtmf('signup_email_confirm', '1', 'contact_email_readback', $lang, ['email' => $this->spellOut($email)]),
             ]);
         }
@@ -8092,7 +8194,7 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         if ($digits !== '1') {
             $this->save($state, 'signup_terms', $key);
             return $this->respond([
-                $this->say('invalid_input', $lang),
+                $this->errorPrompt('invalid_input', $lang, 'signup_terms'),
                 $this->gatherDtmf('signup_terms', '1', 'signup_terms_prompt', $lang),
             ]);
         }

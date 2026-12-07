@@ -7,6 +7,7 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/PromptSettings.php';
 require_once __DIR__ . '/Config.php';
 require_once __DIR__ . '/Logger.php';
 require_once __DIR__ . '/DeeVochApi.php';
@@ -249,6 +250,17 @@ function dv_load(): array
     }
 
     $scripts = dv_merge_scripts($sampleScripts, $localScripts);
+
+    // Per-prompt behaviour written by the admin GUI. Plain JSON, read as data
+    // and never generated as PHP. Anything unreadable is treated as "no
+    // settings", which is the pre-GUI behaviour for every prompt.
+    $ivrFile = $configDir . '/ivr.json';
+    $ivrRaw = is_file($ivrFile) ? @file_get_contents($ivrFile) : false;
+    $ivrData = is_string($ivrRaw) && trim($ivrRaw) !== '' ? json_decode($ivrRaw, true) : [];
+    $config->setPrompts(new PromptSettings(
+        is_array($ivrData) ? $ivrData : [],
+        array_keys(Flow::steps())
+    ));
 
     return ['config' => $config, 'scripts' => $scripts, 'logger' => $logger];
 }

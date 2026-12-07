@@ -1134,6 +1134,7 @@ $sim = new Sim(['office' => [
     'hours_end' => '17:00',
     'hours_days' => [1, 2, 3, 4],
     'after_hours' => ['enabled' => true],
+    'assume_now' => '2026-12-07 03:00',
 ]]);
 $sim->store->save($sim->key, [
     'step' => 'main_menu', 'language' => 'en', 'ani' => '7185550199',
@@ -1155,6 +1156,7 @@ check('and hung up', str_contains($xml, '<Hangup'), $xml);
 $sim = new Sim(['office' => [
     'timezone' => 'America/New_York', 'hours_start' => '09:00', 'hours_end' => '17:00',
     'hours_days' => [1, 2, 3, 4], 'after_hours' => ['enabled' => true],
+    'assume_now' => '2026-12-07 03:00',
 ]]);
 $sim->store->save($sim->key, ['step' => 'main_menu', 'language' => 'en', 'ani' => '7185550199']);
 $xml = $sim->dtmf('0');
@@ -1171,6 +1173,7 @@ check('nothing is charged or forwarded', !hasForward($xml), $xml);
 $sim = new Sim(['office' => [
     'timezone' => 'America/New_York', 'hours_start' => '09:00', 'hours_end' => '17:00',
     'hours_days' => [1, 2, 3, 4], 'after_hours' => ['enabled' => true],
+    'assume_now' => '2026-12-07 03:00',
 ]]);
 $sim->store->save($sim->key, ['step' => 'main_menu', 'language' => 'en', 'ani' => '7185550199']);
 $sim->dtmf('0');
@@ -1181,6 +1184,7 @@ check('0 overrules our hours and forwards', hasForward($xml), $xml);
 $hours = ['office' => [
     'timezone' => 'America/New_York', 'hours_start' => '00:00', 'hours_end' => '23:59',
     'hours_days' => [], 'after_hours' => ['enabled' => true],
+    'assume_now' => '2026-12-07 03:00',
 ]];
 $sim = new Sim($hours);
 $sim->store->save($sim->key, ['step' => 'main_menu', 'language' => 'en', 'ani' => '7185550199']);
@@ -1587,9 +1591,11 @@ $xml = $sim->dtmf('0');
 check('a hand-over still says what it says', str_contains(said($xml), 'office'), said($xml));
 
 // ===========================================================================
-// 30. "Please speak after the beep" -- so there is a beep
-// The report: the name prompt says "after the beep" and no beep is heard.
-// NetSapiens plays <Wait> as its own beep; the gather was emitting none.
+// 30. No beep, and no promise of one
+// The report after the beep was added: "now it's not working. remove the beep
+// and wait." <Wait> was silent on the live line, so a promise of a beep was a
+// promise the line did not keep. Nothing emits <Wait> or <Play> for a beep any
+// more, and no prompt says "after the beep".
 // ===========================================================================
 function speechScreen(array $overrides = []): string
 {
@@ -1603,21 +1609,21 @@ function speechScreen(array $overrides = []): string
 }
 
 $xml = speechScreen();
-check('the name prompt still promises a beep', str_contains(said($xml), 'after the beep'), said($xml));
-check('and the beep is really there', str_contains($xml, '<Wait'), $xml);
-check('the beep comes last, after the words', strrpos($xml, '<Wait') > strrpos($xml, 'after the beep'), $xml);
-check('speech cannot cut it off mid-tone', str_contains($xml, 'bargein="false"'), $xml);
-oneVoicePerGather('and the beep is inside the Gather, not beside it', $xml);
+check('no screen waits for a beep', !str_contains($xml, '<Wait'), $xml);
+check('and no prompt promises one', !str_contains(strtolower(said($xml)), 'after the beep'), said($xml));
+check('the name screen still tells the caller what to do', str_contains(said($xml), 'full name'), said($xml));
+check('and it listens for words at the same time', str_contains($xml, 'input="speech dtmf"'), $xml);
+oneVoicePerGather('and everything it says is in the one Gather', $xml);
 
-$xml = speechScreen(['gather' => ['beep' => 'spoken']]);
-check('a switch whose <Wait> is silent can hear the word instead', str_contains(said($xml), 'Beep'), said($xml));
-check('and no <Wait> is sent in that mode', !str_contains($xml, '<Wait'), $xml);
+// The old beep settings are inert, not fatal: an install whose config still has
+// them keeps working and hears nothing extra.
+foreach ([['gather' => ['beep' => 'spoken']], ['gather' => ['beep' => 'wav']], ['gather' => ['beep' => 'wait']]] as $legacy) {
+    $xml = speechScreen($legacy);
+    check('a leftover beep setting (' . $legacy['gather']['beep'] . ') sends no verb', !str_contains($xml, '<Wait') && !str_contains($xml, 'beep.wav'), $xml);
+}
 
-$xml = speechScreen(['gather' => ['beep' => 'wav']]);
-check('a recorded beep is played from public/audio', str_contains($xml, '<Play') && str_contains($xml, 'beep.wav'), $xml);
-
-$xml = speechScreen(['gather' => ['beep' => 'off']]);
-check('an install that does not promise one sends none', !str_contains($xml, '<Wait') && !str_contains($xml, '<Play'), $xml);
+// The hint line is opt-in, and off by default.
+check('"speak after the beep" is off unless an install turns it on', !str_contains(strtolower(said(speechScreen())), 'beep'), '');
 
 // NetSapiens listens for 8 seconds at most; a longer prompt is a dead wait.
 $xml = speechScreen(['gather' => ['default_timeout' => '15']]);
@@ -1687,7 +1693,6 @@ function nameScreen(array $overrides = []): Sim
 $sim = nameScreen();
 $xml = $sim->step([]);
 check('the name screen listens for words and keys', str_contains($xml, 'input="speech dtmf"'), $xml);
-check('and it has its beep', str_contains($xml, '<Wait'), $xml);
 oneVoicePerGather('and everything it says is inside the Gather', $xml);
 
 // Typed, multi-tap: peter = p(7) e(33) t(8) e(33) r(777)
@@ -1742,7 +1747,6 @@ check('two typed words are read back with a space', str_contains(said($xml), 'pe
 $sim = nameScreen();
 $xml = $sim->step([]);
 check('a miss re-asks with the keypad offered', str_contains(said($xml), 'spell it on the keypad'), said($xml));
-check('and that re-ask has its own beep', str_contains($xml, '<Wait'), $xml);
 oneVoicePerGather('and the re-ask is answerable while it plays', $xml);
 
 // "2" at the read-back asks for the spelling, on the same keypad screen.

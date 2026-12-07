@@ -2,7 +2,7 @@
   "signup_name_prompt_again": {
     "en": {
       "type": "tts",
-      "text": "Sorry, I didn't catch the name. What is your full name, first and last? Please speak after the beep, or press 2 and spell it on the keypad."
+      "text": "Sorry, I didn't catch the name. What is your full name, first and last? Say it, or press 2 and spell it on the keypad."
     },
     "yi": {
       "type": "tts",
@@ -25,20 +25,6 @@
     "he": {
       "type": "tts",
       "text": "אייתו את השם הפרטי ושם המשפחה במקלדת. הקישו 7 ארבע פעמים עבור S, 0 עבור רווח בין השמות, או 1 עבור רווח, ואז הקישו סולמית."
-    }
-  },
-  "beep_spoken": {
-    "en": {
-      "type": "tts",
-      "text": "Beep."
-    },
-    "yi": {
-      "type": "tts",
-      "text": "ביפ."
-    },
-    "he": {
-      "type": "tts",
-      "text": "ביפ."
     }
   },
   "language_menu": {
@@ -2952,7 +2938,7 @@
   "speak_after_beep": {
     "en": {
       "type": "tts",
-      "text": "Please speak after the beep, or spell it on the keypad, and press pound when finished."
+      "text": "Say it, or spell it on the keypad, then press pound when finished."
     }
   },
   "repeat_limit_reached": {

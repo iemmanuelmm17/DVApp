@@ -222,18 +222,11 @@ return [
         // twice while the caller was speaking -- and a typed name is better
         // than a hand-over. Set 'speech' only where ASR is proven.
         'speech_input' => 'speech dtmf',
-        // "Please speak after the beep" -- so there is a beep. 'wait' emits
-        // <Wait timeout="1"/>, which NetSapiens plays as its own beep (no file,
-        // no extra request, the same on every line). 'spoken' says the word
-        // "beep" from the scripts instead (beep_spoken), for a switch whose
-        // <Wait> is silent. 'off' says nothing -- only for an install whose
-        // prompt does not promise a beep.
-        'beep' => 'wait',
-        'beep_seconds' => '1',
-        // Only for 'beep' => 'wav': a recorded beep, fetched by Core with an
-        // absolute URL (audio.wav_base_url / app.public_base_url). Generate it
-        // with: php tools/make-beep.php  (mono, 8 kHz, 16-bit PCM)
-        'beep_file' => 'audio/beep.wav',
+        // "Please speak after the beep" is a line some switches earn and some
+        // do not. There is no beep verb here: <Wait> was silent on the live
+        // line and a promised beep that never came is worse than no promise.
+        // Turn the hint on only for a switch whose prompts really end in one.
+        'speak_after_beep' => false,
         // digitEndTimeout: how long to wait after the last digit.
         // Menus / single-digit choices end instantly (1s).
         'digit_end_timeout_single' => '1', // single-digit menus, yes/no
@@ -682,6 +675,10 @@ return [
     // transfer line stays as it was.
     // ------------------------------------------------------------------
     'office' => [
+        // "Now" for the after-hours branch, as "YYYY-MM-DD HH:MM" in
+        // office.timezone. Empty = the real clock. Set it to hear what a caller
+        // gets at 3am without waiting until 3am.
+        'assume_now' => '',
         'hours_text' => '', // e.g. '9 to 5, Monday to Thursday, and 9 to 1 on Friday'
         // When the office is closed, a caller who asks for a person can leave
         // their name and number instead of being forwarded into a voicemail
