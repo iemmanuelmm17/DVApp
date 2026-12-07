@@ -1667,4 +1667,122 @@ $sim->speech('Peter Thompson');
 $xml = $sim->dtmf('1');
 eq('a press still works on the first try', 'signup_phone', nextStep($xml));
 
+// ===========================================================================
+// 32. A field that hears nothing can still be typed
+// Live line, 2026-12-07: the name screen logged has_speech:false AND
+// digits_len:0 twice while the caller was talking -- the switch was
+// transcribing nothing at all -- and the call was handed over.
+// ===========================================================================
+function nameScreen(array $overrides = []): Sim
+{
+    $sim = new Sim(array_replace_recursive([
+        'features' => ['new_customer_signup_enabled' => true, 'card_taking_enabled' => true],
+        'cards' => ['allow_unencrypted_state' => true],
+        'signup' => ['enabled' => true],
+    ], $overrides));
+    $sim->store->save($sim->key, ['step' => 'signup_name', 'language' => 'en', 'ani' => '7185550199', 'signup' => []]);
+    return $sim;
+}
+
+$sim = nameScreen();
+$xml = $sim->step([]);
+check('the name screen listens for words and keys', str_contains($xml, 'input="speech dtmf"'), $xml);
+check('and it has its beep', str_contains($xml, '<Wait'), $xml);
+oneVoicePerGather('and everything it says is inside the Gather', $xml);
+
+// Typed, multi-tap: peter = p(7) e(33) t(8) e(33) r(777)
+$xml = $sim->dtmf('733833777');
+eq('a typed name reaches the read-back', 'signup_name_confirm', nextStep($xml));
+check('and it is read back as the name, not the keys', str_contains(said($xml), 'I have the name peter'), said($xml));
+
+// The decoder itself, against a table. The keys are built from the name by
+// the inverse rule (key n, pressed 1-4 times, in order), so the expectation
+// and the input cannot drift apart.
+$dec = new ReflectionMethod(Flow::class, 'lettersFromKeys');
+$dec->setAccessible(true);
+$decoder = new Sim();
+$groups = ['2' => 'abc', '3' => 'def', '4' => 'ghi', '5' => 'jkl', '6' => 'mno', '7' => 'pqrs', '8' => 'tuv', '9' => 'wxyz'];
+$keysFor = static function (string $word) use ($groups): string {
+    $keys = '';
+    foreach (str_split($word) as $letter) {
+        if ($letter === ' ') {
+            $keys .= '0';
+            continue;
+        }
+        foreach ($groups as $digit => $letters) {
+            $at = strpos($letters, $letter);
+            if ($at !== false) {
+                // Two letters on the same key need a pound between them.
+                if ($keys !== '' && !str_ends_with($keys, '0')) {
+                    $prev = substr($keys, -1);
+                    if ($prev === (string)$digit) {
+                        $keys .= '#';
+                    }
+                }
+                $keys .= str_repeat((string)$digit, $at + 1);
+                break;
+            }
+        }
+    }
+    return $keys;
+};
+foreach (['peter', 'peter thom', 'hello', 'moshe klein', 'a c'] as $word) {
+    eq('multi-tap ' . $keysFor($word) . ' spells "' . $word . '"', $word, $dec->invoke($decoder->flow, $keysFor($word)));
+}
+eq('a group of four letters repeats correctly', 's', $dec->invoke($decoder->flow, '7777'));
+eq('and four presses of 2 is c', 'c', $dec->invoke($decoder->flow, '2222'));
+
+// Spaces: 0 between two words; 1 is a space too.
+$sim = nameScreen();
+$sim->store->save($sim->key, ['step' => 'signup_name', 'language' => 'en', 'ani' => '7185550199', 'signup' => []]);
+$xml = $sim->dtmf($keysFor('peter thom'));   // 0 between the words
+check('two typed words are read back with a space', str_contains(said($xml), 'peter thom'), said($xml));
+
+// A second try after a miss offers the keypad in words.
+$sim = nameScreen();
+$xml = $sim->step([]);
+check('a miss re-asks with the keypad offered', str_contains(said($xml), 'spell it on the keypad'), said($xml));
+check('and that re-ask has its own beep', str_contains($xml, '<Wait'), $xml);
+oneVoicePerGather('and the re-ask is answerable while it plays', $xml);
+
+// "2" at the read-back asks for the spelling, on the same keypad screen.
+$sim = nameScreen();
+$sim->dtmf('733833777');
+$xml = $sim->dtmf('2');
+eq('2 at the read-back re-opens the name screen', 'signup_name', nextStep($xml));
+check('and it asks for the spelling', str_contains(strtolower(said($xml)), 'spell'), said($xml));
+check('and it still listens for words too', str_contains($xml, 'input="speech dtmf"'), $xml);
+
+// The whole signup with a caller the switch never transcribes: every text
+// field arrives as keys. This is the live call (07:14) that was handed over.
+$sim = signupSim();
+$sim->api->queue('zones/11219', StubApi::ok(zonePayload()));
+$sim->dtmf('7');
+$sim->dtmf('11219');
+$sim->dtmf('2');
+$xml = $sim->dtmf($keysFor('david klein'));
+eq('a typed name still reaches the read-back', 'signup_name_confirm', nextStep($xml));
+check('and it reads as the name', str_contains(said($xml), 'david klein'), said($xml));
+$sim->dtmf('1');
+$sim->dtmf('7185550100');
+$sim->dtmf('1');
+$xml = $sim->dtmf('0');             // "press 0 for none": a keyed skip
+eq('a keyed skip at the email keeps the flow moving', 'addr_line1', nextStep($xml));
+$xml = $sim->dtmf($keysFor('main'));
+eq('a keyed street moves on to the second line', 'addr_line2', nextStep($xml));
+$sim->dtmf('0');   // 0 at the spare line: nothing there
+$sim->api->queue('quote', StubApi::ok(['total' => 399, 'currency' => 'USD', 'start' => '2026-12-07']));
+$xml = $sim->dtmf('0');   // 0 at the promo: none
+check('a keyed no-promo reads the total', str_contains(said($xml), '399'), said($xml));
+eq('and the terms are asked', 'signup_terms', nextStep($xml));
+
+// A keyed street is accepted the same way.
+$sim = new Sim();
+$sim->store->save($sim->key, [
+    'step' => 'addr_line1', 'language' => 'en', 'ani' => '7185550199',
+    'address_draft' => ['zip' => '11219', 'city' => 'Brooklyn', 'state' => 'NY'],
+]);
+$xml = $sim->dtmf('50' . '50');   // j-o j-o: letters, not the digits themselves
+check('a keyed street is not thrown away', nextStep($xml) !== 'addr_line1', said($xml));
+
 done();

@@ -215,6 +215,13 @@ return [
         // for; a longer <Gather timeout> is ignored (or truncated by the
         // switch), so the value sent is capped here.
         'max_timeout' => 8,
+        // What a dictated field (a name, a street) listens for. 'speech dtmf'
+        // keeps the keypad open beside the microphone: on a switch whose Voice
+        // Services does not transcribe, input="speech" delivers neither words
+        // nor digits -- the live line logged has_speech:false, digits_len:0
+        // twice while the caller was speaking -- and a typed name is better
+        // than a hand-over. Set 'speech' only where ASR is proven.
+        'speech_input' => 'speech dtmf',
         // "Please speak after the beep" -- so there is a beep. 'wait' emits
         // <Wait timeout="1"/>, which NetSapiens plays as its own beep (no file,
         // no extra request, the same on every line). 'spoken' says the word

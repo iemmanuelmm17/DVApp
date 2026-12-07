@@ -9,6 +9,14 @@ Everything below is keypad **or** speech: every menu listens for the words in
 `choices.<step>` as well as the digits, and `0` is the office on every screen
 unless it says otherwise. `*` replays what the caller just heard.
 
+The screens that ask for **text** — a name, a street, an email, a promo code —
+take the microphone *and* the keypad. On a switch whose Voice Services is not
+transcribing, `input="speech"` returns nothing at all, so those screens send
+`input="speech dtmf"` and read a keyed answer as letters: `733833777` is *peter*
+(7=p, 33=e, 8=t, 33=e, 777=r), `0` is a space, `#` separates two letters on the
+same key (`6#666` = *mo*), and `#` at the end finishes. A bare `0` on an optional
+field means *none* (no email, no promo).
+
 ---
 
 ## 1. The first ten seconds
@@ -98,8 +106,9 @@ immediately before the charge; a moved total is re-confirmed. `POST
 /customers/{id}/subscriptions` with a fresh Idempotency-Key, the card, and the
 expected total.
 
-**Sign up** — menu `7`: ZIP → plans → name (read back) → phone (read back) →
-email (optional, spelled and read back) → street/suite → promo code (unknown or
+**Sign up** — menu `7`: ZIP → plans → name (spoken **or typed**, read back) →
+phone (read back) → email (optional, spelled and read back; `0` for none) →
+street/suite (spoken or typed) → promo code (`0` for none; unknown or
 ineligible is said kindly and the order carries on) → `POST /quote` with the total
 read in words → **terms** (*"Your confirmation will go to d a v i d at example
 dot com"*, then the agreement; `2` reads the API's own terms, once) → card number,

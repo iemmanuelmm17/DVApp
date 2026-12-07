@@ -62,6 +62,45 @@ evidence for each one, and this section is the operator's summary.
 - **`choices.signup_name_confirm`** maps *yes / right / correct / okay* to 1 and
   *no / wrong / again* to 2, so the read-back can be answered with a word.
 
+### The caller nobody transcribes — 1.13.5 revision
+
+The live line on 7 December at 07:14 was this: the caller dialled, the name
+screen was read out, the caller spoke, and the log recorded
+`signup_name digits_len: 0 has_speech: false` **twice** — no words and no keys —
+and then *"no input for 2 prompts"* and a hand-over to the office. The caller
+said: *"there was no beep and it didn't hear me either."* Both halves of that are
+true, and neither is the caller's fault.
+
+- **The silence is upstream.** `input="speech"` on a switch whose Voice Services
+  is not running the recogniser accepts the call, asks for nothing, and returns
+  an empty result. Nothing in the IVR can make that ASR appear. What the IVR can
+  do is stop depending on it: every dictated screen now sends
+  **`input="speech dtmf"`** (`gather.speech_input`), so a transcription *or* a
+  keypad answer moves the call forward. A field can still be completed on a line
+  with no speech recognition at all.
+- **A name can be typed.** The name screen takes multi-tap letters:
+  `733833777` is **peter** (7=p, 33=e, 8=t, 33=e, 777=r), `0` is the space
+  between the names, and `#` separates two letters that share a key
+  (`6#666` = *mo*, where `6666` would read as a single *o*). `#` at the end
+  finishes. Typing `43556` still spells *hello*, the way a phone always read one
+  press per letter. The prompt says it out loud, and after one miss the re-ask
+  says *"or press 2 and spell it on the keypad"*.
+- **The typed name is read back** just like a spoken one, and `2` at that
+  read-back re-opens the same screen asking for the spelling.
+- **Optional fields take a keyed `0` for "none"** — no email, no promo code, no
+  spare address line. A caller with no speech can therefore finish a signup
+  without ever hitting a field where there is nothing to press.
+- **The beep is on the screen that promises it.** A prompt containing the word
+  "beep" gets `<Wait timeout="1"/>` (or the configured `gather.beep` variant) as
+  the last thing inside its `<Gather>`, with `bargein="false"`. A re-ask is its
+  own prompt, so it carries its own beep: the name screen can no longer say
+  "after the beep" without one.
+- **`gather.beep` remains switch-dependent.** If `<Wait>` is silent on your
+  build, set `gather.beep` to `wav` (the committed `public/audio/beep.wav`) or
+  `spoken` (the word "beep" from `scripts.json`). That is a one-line change in
+  `config/config.php`, and the right value is the one the office can hear on the
+  line that was failing.
+
 ### One screen, one Gather — 1.13.3 revision
 
 - **The bug this fixes:** at the name-confirm screen a caller pressed a key,

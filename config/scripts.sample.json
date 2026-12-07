@@ -1,4 +1,32 @@
 {
+  "signup_name_prompt_again": {
+    "en": {
+      "type": "tts",
+      "text": "Sorry, I didn't catch the name. What is your full name, first and last? Please speak after the beep, or press 2 and spell it on the keypad."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "איך האב נישט געהערט דעם נאמען. וואס איז אייער פולער נאמען, ערשטער און לעצטער? רעדט ביטע נאך דעם ביפּ, אדער דרוקט 2 עס אויסלייגן אויף דער קלאוויאטור."
+    },
+    "he": {
+      "type": "tts",
+      "text": "לא שמעתי את השם. מה שמך המלא, פרטי ומשפחה? דברו בבקשה אחרי הצפצוף, או הקישו 2 כדי לאיית אותו במקלדת."
+    }
+  },
+  "signup_name_spell_prompt": {
+    "en": {
+      "type": "tts",
+      "text": "Spell the first and last name on the keypad. Press a key once for each letter, press pound between two letters that share a key, press 0 for a space between the names, then press pound when finished."
+    },
+    "yi": {
+      "type": "tts",
+      "text": "לייגט אויס דעם ערשטן און לעצטן נאמען אויף דער קלאוויאטור. דרוקט 7 פיר מאל פאר S, 0 פאר א לערע צווישן די נעמען, אדער 1 פאר א לערע, און דערנאך דרוקט אַ סאָף."
+    },
+    "he": {
+      "type": "tts",
+      "text": "אייתו את השם הפרטי ושם המשפחה במקלדת. הקישו 7 ארבע פעמים עבור S, 0 עבור רווח בין השמות, או 1 עבור רווח, ואז הקישו סולמית."
+    }
+  },
   "beep_spoken": {
     "en": {
       "type": "tts",
@@ -356,7 +384,7 @@
   "address_line1_prompt": {
     "en": {
       "type": "tts",
-      "text": "Please say the street address."
+      "text": "Please say the street address, or spell it on the keypad."
     },
     "yi": {
       "type": "tts",
@@ -2330,7 +2358,7 @@
   "signup_email_prompt": {
     "en": {
       "type": "tts",
-      "text": "Would you like a confirmation by email? Spell the address, or say skip."
+      "text": "Would you like a confirmation by email? Spell the address on the keypad, or press 0 for none."
     },
     "yi": {
       "type": "tts",
@@ -2360,7 +2388,7 @@
   "signup_promo_prompt": {
     "en": {
       "type": "tts",
-      "text": "Do you have a promo code? Say it, or say skip."
+      "text": "Do you have a promo code? Spell it on the keypad, or press 0 for none."
     },
     "yi": {
       "type": "tts",
@@ -2924,7 +2952,7 @@
   "speak_after_beep": {
     "en": {
       "type": "tts",
-      "text": "Please speak after the beep, and press pound when finished."
+      "text": "Please speak after the beep, or spell it on the keypad, and press pound when finished."
     }
   },
   "repeat_limit_reached": {

@@ -47,6 +47,12 @@ final class Flow
      * handle(); see the fallback in guardInput().
      */
     private string $menuInputCall = '';
+    /**
+     * Letters keyed so far while a dictated field had no speech (multi-tap).
+     * The call state carries it between requests; this only holds it while a
+     * response is being built.
+     */
+    private string $typedLetters = '';
 
     /** @param array<string,mixed> $scripts */
     public function __construct(
@@ -260,6 +266,84 @@ final class Flow
     }
 
     /**
+     * What a dictated field actually got: the words, or -- when the switch
+     * transcribed nothing -- the letters keyed into it.
+     * @param array<string,mixed> $state
+     */
+    private function fieldText(array $state, string $speech): string
+    {
+        $spoken = trim($speech);
+        if ($spoken !== '') {
+            return $spoken;
+        }
+        return $this->lettersFromKeys((string)($state['_digits'] ?? ''));
+    }
+
+    /**
+     * The "none of it" answer typed on a keypad, for a field that is optional.
+     *
+     * The prompt says "press 0 for none": 0 alone is a decision, while 0 with
+     * letters around it is a space ("david0klein"). Speech keeps its own words
+     * ("skip", "no", "none"), handled where the field is.
+     * @param array<string,mixed> $state
+     */
+    private function keysSayNone(array $state): bool
+    {
+        $digits = trim((string)($state['_digits'] ?? ''));
+        return $digits !== '' && trim($digits, '01#') === '';
+    }
+
+    /**
+     * The letters a multi-tap keypad can produce: the phone is the one kind of
+     * "speaking" every switch understands, so a field with no speech can still
+     * be filled in.
+     * @return array<string,string>
+     */
+    private function keypadLetters(): array
+    {
+        return [
+            '2' => 'abc', '3' => 'def', '4' => 'ghi', '5' => 'jkl',
+            '6' => 'mno', '7' => 'pqrs', '8' => 'tuv', '9' => 'wxyz',
+        ];
+    }
+
+    /**
+     * Keyed letters into words. Key n is pressed 1-4 times for its letter
+     * (7,7 = q; 7,7,7,7 = s), 0 separates words and 1 is a space. A digit with
+     * no letter group (0, 1) only ever separates.
+     */
+    private function lettersFromKeys(string $digits): string
+    {
+        $groups = $this->keypadLetters();
+        $out = '';
+        // "#" separates two letters that live on the same key (m = 6,
+        // o = 666: "6#666", or the two would run together as 6666 = o). The
+        // trailing # that ends the field was already stripped by handle().
+        foreach (explode('#', $digits) as $chunk) {
+            $chunk = (string)preg_replace('/\D/', '', $chunk);
+            $length = strlen($chunk);
+            for ($i = 0; $i < $length; $i++) {
+                $digit = $chunk[$i];
+                if ($digit === '0' || $digit === '1') {
+                    $out .= ' ';
+                    continue;
+                }
+                if (!isset($groups[$digit])) {
+                    continue;
+                }
+                $run = 1;
+                while ($i + $run < $length && $chunk[$i + $run] === $digit) {
+                    $run++;
+                }
+                $letters = $groups[$digit];
+                $out .= $letters[min($run, strlen($letters)) - 1];
+                $i += $run - 1;
+            }
+        }
+        return trim((string)preg_replace('/\s+/', ' ', $out));
+    }
+
+    /**
      * "Please speak after the beep" -- so there had better be a beep.
      *
      * gather.beep = 'wait' (the default) emits <Wait>, which NetSapiens plays
@@ -457,7 +541,15 @@ final class Flow
     private function gatherDtmf(string $step, string $numDigits, string $promptKey, string $lang, array $vars = [], array $extra = [], array $attrOverrides = []): string
     {
         $attrs = $this->gatherAttrs($step, $numDigits, $lang, $attrOverrides);
-        return $this->xml->gather($this->xml->actionUrl($step, $extra), $attrs, $this->say($promptKey, $lang, $vars));
+        // A prompt that promises a beep gets one, and the beep is the last
+        // thing heard before the switch listens (bargein off, or a key or a
+        // word cuts it off mid-tone).
+        $inner = $this->say($promptKey, $lang, $vars);
+        if (str_contains($inner, 'beep')) {
+            $attrs['bargein'] = 'false';
+            $inner .= $this->beep($lang);
+        }
+        return $this->xml->gather($this->xml->actionUrl($step, $extra), $attrs, $inner);
     }
 
     /**
@@ -476,7 +568,12 @@ final class Flow
         if ($isMenu) {
             $numDigits = (string)$this->config->get('gather.menu_num_digits', '1');
         }
-        $input = $isMenu ? $this->menuInput() : 'dtmf';
+        // A dictated field (a name, a street, an email) keeps the microphone and
+        // the keypad open even when it is asked through gatherDtmf; anything
+        // else that is not a menu (a code, a ZIP, a card) stays keypad-only.
+        $input = $isMenu
+            ? $this->menuInput()
+            : (in_array($step, self::DICTATED_STEPS, true) ? $this->speechInput() : 'dtmf');
         $attrs = [
             'numDigits' => $numDigits,
             'input' => $input,
@@ -511,6 +608,20 @@ final class Flow
      * on a live line looks exactly like a caller who presses nothing. A call
      * that hits that is pinned to `dtmf` for the rest of its life (guardInput).
      */
+    /**
+     * What a dictated field listens for: the recogniser and the keypad.
+     *
+     * speech-only is only safe on a line whose ASR is proven to transcribe. With
+     * no Voice Services the switch accepts input="speech" and delivers neither
+     * speech nor digits, which on a live line is a caller talking into silence
+     * and then being handed over. gather.speech_input widens or narrows it.
+     */
+    private function speechInput(): string
+    {
+        $value = trim((string)$this->config->get('gather.speech_input', 'speech dtmf'));
+        return $value !== '' ? $value : 'speech dtmf';
+    }
+
     private function menuInput(): string
     {
         // A call that failed on a speech menu is pinned to the keypad, and a
@@ -573,10 +684,12 @@ final class Flow
     /** @param array<string,string> $vars */
     private function gatherSpeech(string $step, string $promptKey, string $lang, array $vars = []): string
     {
-        // Built by the one builder every other gather uses, so the timeout cap
-        // and the recogniser attributes can never be forgotten here.
+        // Keypad as well as voice, always: on a switch whose Voice Services is
+        // not transcribing, input="speech" hands back nothing at all (the live
+        // line logged has_speech:false and digits_len:0 twice while the caller
+        // was talking), and a name is the one field a caller can type.
         $attrs = $this->gatherAttrs($step, '', $lang, [
-            'input' => 'speech',
+            'input' => $this->speechInput(),
             'timeout' => (string)$this->config->get('gather.default_timeout', '3'),
         ]);
         // The "speak after the beep" hint is a script like every other prompt:
@@ -588,14 +701,20 @@ final class Flow
         if ($this->scriptEntry('speak_after_beep', $lang) !== null) {
             $lines[] = ['key' => 'speak_after_beep', 'vars' => []];
         }
-        // The beep is the last thing heard before the recogniser opens, so a
-        // key or a word cannot cut it off mid-tone.
-        $attrs['bargein'] = 'false';
-        $inner = $this->sayLines($lines, $lang) . $this->beep($lang);
-        return $this->xml->gather($this->xml->actionUrl($step), $attrs, $inner);
+        // No beep here: this gather gathers to a screen that asks again, and
+        // the beep is played there (once, in front of the question). A beep
+        // here too would be two.
+        return $this->xml->gather($this->xml->actionUrl($step), $attrs, $this->sayLines($lines, $lang));
     }
 
     // -- Spoken options ----------------------------------------------------
+
+    /** Steps whose answer can be spoken as well as keyed. */
+    private const DICTATED_STEPS = [
+        'signup_name', 'addr_line1', 'addr_line2', 'addr_city', 'addr_state',
+        'signup_email', 'signup_promo', 'contact_email', 'callback_name',
+        'verify_email', 'after_hours_message', 'after_hours_callback',
+    ];
 
     /** Steps whose answer is dictated/typed text, never a menu choice. */
     private const TEXT_STEPS = [
@@ -1039,6 +1158,10 @@ final class Flow
         // A menu takes a press or a word. Resolved once, here, so every step
         // sees the same kind of answer.
         $digits = $this->menuChoice($step, $digits, $speech);
+        // A step that normally reads speech also gets the keys that arrived,
+        // so a field can be spelled on a keypad when the switch transcribes
+        // nothing. Never overrides speech: words win.
+        $state['_digits'] = $digits;
 
         $this->logger->info($logFile, 'IVR step', [
             'step' => $step,
@@ -5119,6 +5242,8 @@ private function stepSubAction(array $state, string $digits, string $key): strin
     private function stepAddrLine1(array $state, string $speech, string $key): string
     {
         $lang = (string)$state['language'];
+        // Spoken, or spelled on the keypad when the switch transcribes nothing.
+        $speech = $this->fieldText($state, $speech);
         if (trim($speech) === '') {
             $this->save($state, 'addr_line1', $key);
             return $this->respond([
@@ -7467,35 +7592,57 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         return $this->showSignupName($state, $key);
     }
 
-    /** @param array<string,mixed> $state */
-    private function showSignupName(array $state, string $key): string
+    /**
+     * The name, and the question the beep belongs to.
+     *
+     * $promptKey lets the same screen re-ask: the first time it is the
+     * question, after a missed attempt it is the question plus what to press
+     * ("...or press 2 to spell it on the keypad"). Both are the same screen, so
+     * there is one place where the name is asked and one place where a beep is
+     * played.
+     * @param array<string,mixed> $state
+     */
+    private function showSignupName(array $state, string $key, string $promptKey = 'signup_name_prompt'): string
     {
         $lang = (string)$state['language'];
         $this->save($state, 'signup_name', $key);
+        $prompt = $this->scriptEntry($promptKey, $lang) !== null
+            ? $promptKey
+            : 'signup_name_prompt';
         return $this->respond([
-            $this->gatherSpeech('signup_name', 'signup_name_prompt', $lang),
+            $this->gatherDtmf('signup_name', '', $prompt, $lang),
         ]);
     }
 
-    /** @param array<string,mixed> $state */
+    /**
+     * The spoken name, or -- when the switch transcribes nothing -- the name
+     * keyed in. A name is two words, and two words fit on a keypad: each word
+     * is its letters (7,3,8,3,7 = peter; 0 between words; 1 for a space).
+     * @param array<string,mixed> $state
+     */
     private function stepSignupName(array $state, string $speech, string $key): string
     {
         $lang = (string)$state['language'];
+        $digits = trim((string)($state['_digits'] ?? ''));
         $name = trim($speech);
+        $typed = $digits !== '';
+        if ($name === '' && $typed) {
+            $name = $this->lettersFromKeys($digits);
+        }
         if ($name === '' || mb_strlen($name) < 2) {
-            return $this->respond([
-                $this->say('didnt_catch', $lang),
-                $this->gatherSpeech('signup_name', 'signup_name_prompt', $lang),
-            ]);
+            // Nothing usable: say what to do, and play the beep that the first
+            // prompt promised and that the caller never heard.
+            $this->save($state, 'signup_name', $key);
+            $this->say('didnt_catch', $lang);
+            return $this->showSignupName($state, $key, 'signup_name_prompt_again');
         }
         $signup = is_array($state['signup'] ?? null) ? $state['signup'] : [];
         $signup['name'] = $name;
+        $signup['name_typed'] = $typed;
         $state['signup'] = $signup;
         // The account is created under exactly this text, so it is read back
         // before anything else is asked.
         $this->save($state, 'signup_name_confirm', $key);
-        // Read back and question are one sentence in one <Say>: two verbs in
-        // one Gather is how a read-back goes unspoken.
         $inner = $this->sayLines([
             ['key' => 'signup_name_readback', 'vars' => ['name' => $name]],
             ['key' => 'signup_name_confirm_prompt', 'vars' => []],
@@ -7520,10 +7667,9 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
             return $this->transfer($state, $key);
         }
         if ($digits === '2') {
-            $this->save($state, 'signup_name', $key);
-            return $this->respond([
-                $this->gatherSpeech('signup_name', 'signup_name_prompt', $lang),
-            ]);
+            // Spell it again: the same name screen, opened with the spelling
+            // question rather than the voice one.
+            return $this->showSignupName($state, $key, 'signup_name_spell_prompt');
         }
         if ($digits !== '1') {
             $this->save($state, 'signup_name_confirm', $key);
@@ -7607,7 +7753,12 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
     private function stepSignupEmail(array $state, string $speech, string $key): string
     {
         $lang = (string)$state['language'];
-        $value = trim($speech);
+        $value = $this->fieldText($state, $speech);
+        // 0 on its own: no email, as the prompt says. A 0 inside a spelled
+        // address is a space, so this only fires when nothing else was keyed.
+        if ($this->keysSayNone($state) && trim($speech) === '') {
+            return $this->showSignupAddress($state, $key);
+        }
         if ($value === '') {
             // Nothing said: the email is optional, so move on rather than
             // blocking a signup on a mailbox.
@@ -7719,6 +7870,13 @@ private function stepAutoMenu(array $state, string $digits, string $key): string
         $logFile = (string)$this->config->get('logging.ivr_log', 'ivr.log');
         $value = trim($speech);
         $signup = is_array($state['signup'] ?? null) ? $state['signup'] : [];
+        // A bare keyed 0 is "none", as the prompt says; a spelled code keeps
+        // the 0s that are part of it.
+        if ($this->keysSayNone($state) && trim($speech) === '') {
+            $signup['promo_code'] = '';
+            $state['signup'] = $signup;
+            return $this->showSignupQuote($state, $key);
+        }
         if ($value === '' || in_array(mb_strtolower($value), ['skip', 'no', 'none', 'no thanks', 'without'], true)) {
             $signup['promo_code'] = '';
             $state['signup'] = $signup;
