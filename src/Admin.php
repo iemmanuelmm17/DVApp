@@ -601,6 +601,16 @@ final class Admin
      * did before the page existed. Saving writes config/ivr.json — data, read
      * by PromptSettings, never generated as PHP.
      */
+    /** The screens a caller can be sent back to when a prompt runs out of tries. */
+    private const BACK_ROUTES = [
+        'main_menu' => '1. Main menu',
+        'menu_more' => '2. Main menu, second page',
+        'back' => '3. Back menu',
+        'contact_menu' => '4. Contact details menu',
+        'sub_select' => '5. Their subscriptions',
+        'auto_menu' => '6. Auto-renew menu',
+    ];
+
     private function promptsPage(string $method): string
     {
         $message = '';
@@ -661,32 +671,32 @@ final class Admin
             $triesInput = '<input type="number" min="1" max="9" name="set[' . $this->esc($key) . '][tries]" value="'
                 . $this->esc($tries) . '" style="width:4rem" placeholder="—">';
 
-            // Failure route: the office, a hang-up, or any screen in the flow.
+            // Failure route: the office, a hang-up, or one of the screens a
+            // caller can sensibly be sent back to. Sending someone who could not
+            // answer "which plan?" to a plan list is not a route; sending them
+            // to the menu is. config/ivr.json still accepts any screen name.
             $onFail = (string)($own['on_fail'] ?? '');
             $routeSelect = '<select name="set[' . $this->esc($key) . '][on_fail]">'
                 . '<option value=""' . ($onFail === '' ? ' selected' : '') . '>default (office)</option>'
                 . '<option value="office"' . ($onFail === 'office' ? ' selected' : '') . '>transfer to the office</option>'
                 . '<option value="hangup"' . ($onFail === 'hangup' ? ' selected' : '') . '>say goodbye and hang up</option>';
-            foreach ($steps as $target => $targetLabel) {
-                $target = (string)$target;
-                if (in_array($target, ['transfer', 'goodbye', 'language', 'lookup'], true)) {
-                    continue;   // not screens a caller is "sent back" to
-                }
+            foreach (self::BACK_ROUTES as $target => $targetLabel) {
                 $routeSelect .= '<option value="' . $this->esc($target) . '"' . ($onFail === $target ? ' selected' : '') . '>back to: '
                     . $this->esc($targetLabel) . '</option>';
             }
+            if ($onFail !== '' && !in_array($onFail, ['office', 'hangup'], true) && !isset(self::BACK_ROUTES[$onFail])) {
+                // A route set in the file that this page does not offer still
+                // shows, so saving cannot silently change it.
+                $routeSelect .= '<option value="' . $this->esc($onFail) . '" selected>back to: ' . $this->esc($onFail) . '</option>';
+            }
             $routeSelect .= '</select>';
 
-            // Error line: any script key (TTS or WAV), or the shared default.
+            // Error line: any script key (TTS or WAV), typed with the shared
+            // datalist below as the list of choices. One datalist for the page
+            // rather than three hundred options inside every row.
             $errorKey = (string)($own['error_key'] ?? '');
-            $errorSelect = '<select name="set[' . $this->esc($key) . '][error_key]">'
-                . '<option value=""' . ($errorKey === '' ? ' selected' : '') . '>default (invalid_input)</option>';
-            foreach ($scriptKeys as $scriptKey) {
-                $scriptKey = (string)$scriptKey;
-                $errorSelect .= '<option value="' . $this->esc($scriptKey) . '"' . ($errorKey === $scriptKey ? ' selected' : '') . '>'
-                    . $this->esc($scriptKey) . '</option>';
-            }
-            $errorSelect .= '</select>';
+            $errorSelect = '<input list="script-keys" name="set[' . $this->esc($key) . '][error_key]" value="'
+                . $this->esc($errorKey) . '" placeholder="invalid_input" style="width:11rem">';
 
             // What the prompt currently is, so the row is recognisable: the
             // first words of the English text, or the WAV it plays. The script
@@ -694,7 +704,13 @@ final class Admin
             // guessed from the step name -- address_line1_prompt and
             // main_menu_more_line are not <step>_prompt.
             $says = '';
+            // A step whose gather names its prompt in a variable (the name
+            // screen, the code screen) falls back to the <step>_prompt
+            // convention, which is what most of the flow uses.
             $shownKey = $promptKeyFor[$key] ?? '';
+            if ($shownKey === '' && isset($this->scripts[$key . '_prompt'])) {
+                $shownKey = $key . '_prompt';
+            }
             if ($shownKey !== '') {
                 $entry = $this->scripts[$shownKey]['en'] ?? null;
                 if (!is_array($entry)) {
@@ -726,6 +742,9 @@ final class Admin
             . '<div class="card"><h2>Prompt settings</h2>'
             . '<p>One row per screen. Every field is optional: <strong>default</strong> means the built-in '
             . 'behaviour, so a blank row is a screen you have not changed.</p>'
+            . '<datalist id="script-keys">'
+            . implode('', array_map(fn(string $k): string => '<option value="' . $this->esc($k) . '">', $scriptKeys))
+            . '</datalist>'
             . '<table><tr><th>Prompt</th><th>Listens for</th><th>Digit timeout (s)</th><th>Tries</th>'
             . '<th>When the tries run out</th><th>Error message</th></tr>'
             . $rows . '</table>'
@@ -748,8 +767,9 @@ final class Admin
             . 'understand — before the failure route below runs.</td></tr>'
             . '<tr><th>When the tries run out</th><td>The office, a goodbye, or any screen in the call. '
             . 'Sending a caller back to the main menu instead of the office is the usual reason to set it.</td></tr>'
-            . '<tr><th>Error message</th><td>The line said when the answer is not understood. Any prompt in '
-            . '<a href="index.php?page=scripts">Scripts</a>, TTS or WAV — so the error can be a recorded voice. '
+            . '<tr><th>Error message</th><td>The line said when the answer is not understood. Any prompt name from '
+            . '<a href="index.php?page=scripts">Scripts</a> (start typing to see them all), TTS or WAV — so the '
+            . 'error can be a recorded voice. Blank means the shared <code>invalid_input</code> line. '
             . 'A custom line still counts as a miss, so a caller who keeps getting it is still handed over '
             . 'after the tries above.</td></tr>'
             . '</table></div>';
@@ -841,7 +861,12 @@ final class Admin
             return [];
         }
         $map = [];
-        $pattern = "/->(?:gatherDtmf|gatherSpeech)\(\s*'([a-z0-9_]+)'\s*,\s*'[^']*'\s*,\s*'([a-z0-9_]+)'/";
+        // gatherDtmf(step, numDigits, promptKey, lang) and
+        // gatherSpeech(step, promptKey, lang) -- the prompt key is the last
+        // quoted argument before the language. The step is captured with "no
+        // following quote" so a call whose step is a variable
+        // (gatherCardDigits($step, ...)) does not swallow the next call's name.
+        $pattern = "/->(?:gatherDtmf|gatherSpeech)\(\s*'([a-z0-9_]+)'(?!\w)(?:\s*,\s*'[^']*')*\s*,\s*'([a-z0-9_]+)'\s*,/";
         if (preg_match_all($pattern, $src, $m, PREG_SET_ORDER)) {
             foreach ($m as $hit) {
                 // The first prompt a step gathers with is the one the caller

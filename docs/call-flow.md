@@ -9,6 +9,12 @@ Everything below is keypad **or** speech: every menu listens for the words in
 `choices.<step>` as well as the digits, and `0` is the office on every screen
 unless it says otherwise. `*` replays what the caller just heard.
 
+Nothing is played before a prompt: there is no beep, and no prompt asks the
+caller to wait for one. Every screen's "listens for", digit timeout, number of
+tries, failure route and error line can be changed in the admin under
+**Prompt settings** (`index.php?page=prompts`) without touching code; the
+table below describes the shipped defaults.
+
 The screens that ask for **text** — a name, a street, an email, a promo code —
 take the microphone *and* the keypad. On a switch whose Voice Services is not
 transcribing, `input="speech"` returns nothing at all, so those screens send

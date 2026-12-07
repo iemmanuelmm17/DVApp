@@ -38,16 +38,50 @@ says so, and no cancel call exists to make.
 Every finding in `docs/flow-review.md` is applied; that document carries the
 evidence for each one, and this section is the operator's summary.
 
+### The beep is gone, and every prompt has its own settings — 1.13.6 revision
+
+**Remove the beep and the wait.** That is exactly what happened. `gather.beep`,
+`gather.beep_seconds`, `gather.beep_file`, `tools/make-beep.php` and
+`public/audio/beep.wav` are gone; nothing emits `<Wait>` or `<Play>` for a beep,
+and no prompt says *"after the beep"* any more. A `config.php` that still carries
+the old keys keeps working and simply hears nothing extra. If a future switch
+really does play a beep, `gather.speak_after_beep` turns the hint line back on —
+it is off by default.
+
+**Six settings per prompt, and a page to set them.** `Prompt settings` in the
+admin menu (or `index.php?page=prompts`) lists every screen the flow has. For
+each one:
+
+| Setting | What it does | Stored as |
+|---|---|---|
+| Listens for | `speech` (microphone only), `digits` (keypad only), `dtmf speech` (either) | `<Gather input>` |
+| Digit timeout | seconds after the last key before the answer is taken | `<Gather digitEndTimeout>` |
+| Tries | how many times the screen may be asked before the failure route runs | replaces `flow.max_input_misses` for that screen |
+| When the tries run out | the office, a goodbye, or any screen in the call | transfer · hangup · a step name |
+| Error message | the line said when the answer is not understood — **any prompt in Scripts, TTS or WAV** | `scripts.json` key |
+| (the prompt itself) | its current English text or WAV is shown beside each row | read from the flow's own gathers |
+
+Every field is optional: **blank means the built-in default**, so a screen nobody
+has opened behaves exactly as it did before this page existed. Settings live in
+`config/ivr.json` — plain data, written atomically, never generated as PHP, never
+committed (it is this server's choices, like `scripts.json`).
+
+This is also the answer to *"add settings for each prompt"* on the one setting
+that matters most on a live line: on a switch whose Voice Services does not
+transcribe, `speech` alone hears nothing at all, and `digits` or `dtmf speech`
+keeps the call moving. That is now a dropdown, not a code change.
+
+**A test-only clock.** `office.assume_now` pins the office time, so the
+after-hours branch can be exercised on purpose — and so the after-hours tests
+stop passing only when the suite happens to run outside business hours.
+
 ### The beep, and the caller who talks — 1.13.4 revision
 
-- **"Please speak after the beep" now has a beep.** `<Wait timeout="1"/>` is the
-  beep NetSapiens plays before it listens — no file, no second request, the same
-  on every line. It is emitted at the end of every dictated-field prompt, inside
-  the `<Gather>`, with `bargein="false"` so a key or a word cannot cut it off
-  mid-tone. `gather.beep` chooses the variant: `wait` (default), `wav` (plays
-  `public/audio/beep.wav`, which `php tools/make-beep.php` writes — mono, 8 kHz,
-  16-bit PCM, the only format Core plays), `spoken` (the word "beep" from
-  `scripts.json`, for a switch whose `<Wait>` is silent), or `off`.
+- ~~"Please speak after the beep" now has a beep.~~ **Reversed in 1.13.6:** the
+  `<Wait>` this revision added was silent on the live line, so the promise was
+  removed instead of the beep being added a second time. See **The beep is
+  gone** below. The reasoning that put it there is kept here because it is the
+  right answer on a switch whose `<Wait>` really plays.
 - **The `<Gather timeout>` is capped at 8 seconds.** That is where NetSapiens
   stops listening whatever the prompt asks for; asking for 15 put the caller in
   a wait the switch had already abandoned.
@@ -90,16 +124,8 @@ true, and neither is the caller's fault.
 - **Optional fields take a keyed `0` for "none"** — no email, no promo code, no
   spare address line. A caller with no speech can therefore finish a signup
   without ever hitting a field where there is nothing to press.
-- **The beep is on the screen that promises it.** A prompt containing the word
-  "beep" gets `<Wait timeout="1"/>` (or the configured `gather.beep` variant) as
-  the last thing inside its `<Gather>`, with `bargein="false"`. A re-ask is its
-  own prompt, so it carries its own beep: the name screen can no longer say
-  "after the beep" without one.
-- **`gather.beep` remains switch-dependent.** If `<Wait>` is silent on your
-  build, set `gather.beep` to `wav` (the committed `public/audio/beep.wav`) or
-  `spoken` (the word "beep" from `scripts.json`). That is a one-line change in
-  `config/config.php`, and the right value is the one the office can hear on the
-  line that was failing.
+- ~~The beep is on the screen that promises it.~~ **Undone in 1.13.6** — the beep
+  is gone entirely, along with every prompt that promised one.
 
 ### One screen, one Gather — 1.13.3 revision
 

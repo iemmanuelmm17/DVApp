@@ -24,6 +24,7 @@ php tests/voice-flow.php
 ## Documentation
 
 - [Full Reference Manual](docs/manual.md) — Complete setup, NetSapiens Dial Translation, security hardening, audio conversion, and API details.
+- **Admin → Prompt settings** (`index.php?page=prompts`) — per-screen "listens for", digit timeout, tries, failure route and error line. Blank means the built-in default; saved to `config/ivr.json`.
 - [English Scripts](docs/scripts-en.md) — Prompt inventory and wording reference.
 - [The Call, Step by Step](docs/call-flow.md) — what the caller hears and presses, in order, including the after-hours path and the delivery-problem route.
 - [Call Flow Diagram (Technical)](docs/flow.mmd) & [Call Flow Diagram (End-User)](docs/flow-enduser.mmd).
