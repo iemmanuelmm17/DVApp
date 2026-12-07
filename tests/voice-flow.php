@@ -1852,4 +1852,17 @@ check('and not the shared one', !str_contains(said($xml), 'did not understand'),
 $stored = $sim->state();
 eq('a custom error still counts as a miss', 1, (int)($stored['input_misses'] ?? 0));
 
+// A dictated screen (input="speech dtmf") gets the same keypad-only fallback as
+// a menu when the switch delivers nothing at all. Live line 07:14: the name
+// screen logged has_speech:false and digits_len:0 and was handed over.
+$sim = nameScreen();
+$xml = $sim->step([]);          // the first prompt, no input: not a miss
+$xml = $sim->step([]);          // silent again: the switch falls back to keys
+check('a dictated screen falls back to the keypad when nothing arrives', str_contains($xml, 'input="dtmf"'), $xml);
+check('and its prompt is still heard', said($xml) !== '', $xml);
+check('and nobody is transferred for it', !hasForward($xml), $xml);
+check('and it is not counted as a miss', (int)($sim->state()['input_misses'] ?? 0) === 0, json_encode($sim->state()['input_misses'] ?? null));
+$xml = $sim->dtmf($keysFor('david klein'));
+eq('and a name typed next is still read back', 'signup_name_confirm', nextStep($xml));
+
 done();

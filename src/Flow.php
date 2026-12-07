@@ -1386,8 +1386,12 @@ final class Flow
         // arrives with no input at all, which is not the caller failing to
         // answer a question they were never asked.
         $promptsBefore = (int)($stored['prompt_count'] ?? 0);
-        if ($silent && $promptsBefore >= 1 && preg_match('/<Gather[^>]*input="dtmf speech"[^>]*>/', $xml, $gm) === 1) {
-            $xml = str_replace($gm[0], str_replace('input="dtmf speech"', 'input="dtmf"', $gm[0]), $xml);
+        // Either order: menus send "dtmf speech", the dictated screens send
+        // "speech dtmf". Only matching the menus left a caller on a name screen
+        // pressing keys into a gather that had already proven it heard nothing.
+        if ($silent && $promptsBefore >= 1
+            && preg_match('/<Gather[^>]*input="(dtmf speech|speech dtmf)"[^>]*>/', $xml, $gm) === 1) {
+            $xml = str_replace($gm[0], str_replace('input="' . $gm[1] . '"', 'input="dtmf"', $gm[0]), $xml);
             $stored['last_prompt'] = $xml;
             $stored['menu_input'] = 'dtmf';
             $stored['input_misses'] = 0;
@@ -1396,7 +1400,7 @@ final class Flow
             $this->state->save($key, $stored);
             $this->logger->warning((string)$this->config->get('logging.ivr_log', 'ivr.log'), 'No input from a speech menu: keypad only for this call', [
                 'step' => $step,
-                'menu_input' => 'dtmf speech -> dtmf',
+                'menu_input' => (string)$gm[1] . ' -> dtmf',
             ]);
             return $xml;
         }
